@@ -1,0 +1,5 @@
+apiVersion: v2
+name: admin-web
+description: 서울·대전 관리자가 함께 사용하는 모두타 관리자 웹
+type: application
+version: 0.1.0

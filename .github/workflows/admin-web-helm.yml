@@ -1,0 +1,54 @@
+name: Admin web Helm
+on:
+  pull_request:
+    branches: [develop, main]
+    paths:
+      - charts/admin-web/**
+      - .github/workflows/admin-web-helm.yml
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Helm / admin-web
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.22.2
+      - name: Lint chart and render defaults
+        run: |
+          helm lint --strict charts/admin-web
+          helm template admin-web charts/admin-web
+      - name: Verify image override and Service routing
+        env:
+          # These values exercise Helm rendering only. No image is pulled or published.
+          TEST_REPOSITORY: registry.example.invalid/ci/admin-web
+          TEST_TAG: "012345"
+        run: |
+          helm template admin-web charts/admin-web \
+            --set-string image.repository="$TEST_REPOSITORY" \
+            --set-string image.tag="$TEST_TAG" > "$RUNNER_TEMP/admin-web.yaml"
+
+          ruby -ryaml - "$RUNNER_TEMP/admin-web.yaml" <<'RUBY'
+          resources = YAML.load_stream(File.read(ARGV.fetch(0)))
+          specs = resources.to_h { |resource| [resource.fetch("kind"), resource.fetch("spec")] }
+          pod = specs.fetch("Deployment").fetch("template")
+          service = specs.fetch("Service")
+          container = pod.dig("spec", "containers").find { |c| c["name"] == "admin-web" }
+          expected = "#{ENV.fetch('TEST_REPOSITORY')}:#{ENV.fetch('TEST_TAG')}"
+          abort "Deployment image must be #{expected}" unless container.fetch("image") == expected
+
+          selector = service.fetch("selector")
+          labels = pod.dig("metadata", "labels")
+          abort "Service must select the admin-web Pods" if selector.empty? || !selector.all? { |k, v| labels[k] == v }
+          abort "Service must be internal" unless service.fetch("type") == "ClusterIP"
+          target = service.fetch("ports").first.fetch("targetPort")
+          abort "Service must route to container port 3000" unless container.fetch("ports").any? { |p| p["name"] == target && p["containerPort"] == 3000 }
+          puts "Verified Deployment image #{expected} and ClusterIP routing to port 3000"
+          RUBY

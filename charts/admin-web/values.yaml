@@ -1,0 +1,10 @@
+replicaCount: 1
+
+# 렌더링 검증용 예시입니다. 배포 시 ECR 저장소와 발행된 이미지 태그를 지정하세요.
+image:
+  repository: example.invalid/moduta/admin-web
+  tag: "validation-only"
+
+containerPort: 3000
+service:
+  port: 80
