@@ -2,6 +2,8 @@
 
 배포 인프라 · Kubernetes, Helm, Ingress, Vault, 통합 테스트
 
+도시별 워크로드 배치, 이미지 태그 변경과 배포 승인 절차는 [도시별 배포 전략 초안](docs/deployment.md)을 참고하세요.
+
 공통 이슈·브랜치·커밋·PR 규칙은 [협업 가이드](https://github.com/MoDuTa/.github/blob/0f73a1af1716771f4b8ea62055ce777ae361db1b/CONTRIBUTING.md)를 참고하세요.
 
 ## 협업과 검증
