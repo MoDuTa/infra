@@ -19,13 +19,15 @@
 | 서울 백엔드 | 기본 2대, 자동 확장 설계 예시 최소 2대·최대 4대 | 서울 대여 2 + 서울 반납 2 = 4개 |
 | 대전 백엔드 | 2대 | 대전 대여 2 + 대전 반납 2 = 4개 |
 | 공용 AI | 두 AZ에 총 2대 | `seoul-predict` 2 + `daejeon-predict` 2 = 4개. 각 서비스는 S3에서 해당 도시 모델을 읽는다. |
-| 플랫폼 | 미정 | Argo CD, Prometheus, Grafana, Cluster Autoscaler. 구성 요소별 복제 수는 미정이다. |
+| 플랫폼 | 미정 | Prometheus, Grafana, Cluster Autoscaler는 각각 대상 EKS의 플랫폼 워커에 배치한다. 구성 요소별 복제 수는 미정이다. |
 
 대여·반납은 두 도시 합계 **8개 Pod**다. AI 4개를 더하면 복제 수를 정한 워크로드는 **12개 Pod**다. 백엔드 기능 17개 중 대여·반납 외 기능은 배포 단위와 복제 수를 별도로 정한다.
 
+**Argo CD의 설치 위치는 미정이다.** 현재 아키텍처 그림은 배포 대상 EKS 내부의 플랫폼 워커에 두는 안을 보여 준다. 12월 4일 멘토링에서는 관리 대상 클러스터 외부에 두는 안이 제안됐다. 어느 위치에 설치하든 Argo CD는 `infra/main`을 읽어 배포 설정을 대상 EKS에 동기화한다.
+
 | 제어할 대상 | 설정 위치와 역할 |
 | --- | --- |
-| 워커 선택 | EKS 노드 그룹에 도시·역할 라벨을 붙인다. Helm이 생성하는 Deployment의 `spec.template.spec.nodeSelector`로 서울·대전 백엔드는 해당 도시 그룹, AI와 플랫폼은 각각의 역할 그룹을 선택한다. |
+| 워커 선택 | EKS 노드 그룹에 도시·역할 라벨을 붙인다. Helm이 생성하는 Deployment의 `spec.template.spec.nodeSelector`로 서울·대전 백엔드는 해당 도시 그룹을, 예측 서비스는 공용 AI 그룹을, Prometheus·Grafana·Cluster Autoscaler는 플랫폼 그룹을 선택한다. |
 | AZ 분산 | 대상 노드 그룹이 두 AZ에 배치 가능한 용량을 갖추도록 구성한다. Pod의 `topologySpreadConstraints`에 `topology.kubernetes.io/zone`을 쓰고, 도시·서비스별 Pod 라벨을 선택한다. 두 AZ 모두 배치 가능할 때 `maxSkew: 1`과 `whenUnsatisfiable: DoNotSchedule`로 대여·반납·예측 서비스마다 복제본 2개를 AZ당 1개씩 배치한다. |
 | Pod 수와 자원 | 도시·서비스별 Helm values로 Deployment의 `spec.replicas`와 컨테이너의 `resources.requests.cpu`·`resources.requests.memory`를 설정한다. 스케줄러는 이 요청량을 기준으로 여유가 있는 워커를 선택한다. |
 | EC2 워커 수 | 서울 EKS 노드 그룹의 `scalingConfig`에 초기 `desiredSize=2`, 설계 예시 `minSize=2`·`maxSize=4`를 둔다. Cluster Autoscaler는 이 범위에서 워커 수를 조절한다. |
@@ -34,7 +36,8 @@
 
 - **API 요청**은 CloudFront → API Gateway → VPC Link → 내부 ALB → 대상 도시의 서비스 순서로 전달한다. 요청에서 도시를 식별하는 방법과 라우팅 규칙은 미정이다.
 - **페이지 요청**은 CloudFront → Next.js SSR 서버로 전달한다. SSR 서버가 데이터를 조회할 때는 API Gateway를 호출해 같은 내부 API 경로를 따른다. Next.js 서버의 호스팅 위치는 미정이다.
-- **데이터**는 RDS에 업무 데이터를, ElastiCache에 대여소 현황 캐시를, S3에 도시별 AI 모델 파일을 둔다. Kafka는 전용 EC2에서 운영하는 초안이다.
+- **데이터**는 RDS에 업무 데이터를, ElastiCache에 대여소 현황 캐시를, S3에 도시별 AI 모델 파일을 둔다.
+- **Kafka 브로커**는 전용 EC2에서 운영하는 안과 Kubernetes에서 운영하는 안을 함께 검토한다. 브로커의 최종 배치 위치는 수정 아키텍처 검토 때 결정한다.
 - **시민·기사 네이티브 앱**의 빌드와 배포는 각 앱 저장소가 담당한다.
 
 ## GitOps 변경과 배포 승인
@@ -55,10 +58,11 @@
 
 **완료 확인.** Argo CD가 승인한 `infra/main` 커밋에 `Synced`인지, 대상 Deployment에서 새 이미지의 Pod가 지정한 수만큼 `Ready`인지, 해당 도시의 API가 기대한 응답을 주는지 순서대로 확인한다.
 
-**복구.** 실패한 도시·서비스의 `image.tag`를 직전 정상 SHA로 되돌리는 infra PR을 연다. 같은 리뷰·머지·동기화 절차를 거치고 해당 도시의 Pod와 API 응답을 다시 확인한다.
+**이미지 롤백.** 대상 도시·서비스의 `image.tag`를 직전 정상 SHA로 되돌리는 작업 PR을 `infra/develop`에 Squash merge한다. 이어서 `develop → main` 복구 PR을 머지하기 전에 리뷰어는 **`main` 대비 전체 diff**를 확인한다. 대상 태그를 직전 정상 SHA로 되돌리는 변경만 포함됐을 때 승인한다. 예를 들어 서울 대여 API를 복구하려는데 대전 반납 API의 미배포 변경도 포함돼 있으면 머지를 보류한다. 승인 후 Merge commit으로 반영하고 Argo CD 동기화, 해당 도시의 Pod 준비 상태와 API 응답을 다시 확인한다.
 
 ## 배포 전 팀이 결정할 항목
 
 - **배치와 용량** — 나머지 백엔드 기능의 배포 단위·복제 수, 플랫폼 워커 수·구성 요소별 복제 수, EC2 인스턴스 사양, 서비스별 CPU·메모리 요청량, HPA 적용 여부와 기준, 서울 워커 확장 범위의 최종값
 - **트래픽** — Next.js SSR 호스팅 위치, 도시 식별 방식과 API 라우팅 규칙
-- **저장소와 운영** — 공통 차트·도시별 values의 최종 경로, Kafka 전용 EC2 운영안 채택 여부
+- **저장소** — 공통 차트·도시별 values의 최종 경로
+- **운영 구성** — 수정 아키텍처 검토 때 Argo CD의 설치 위치(대상 EKS 내부 플랫폼 워커 또는 클러스터 외부)와 Kafka 브로커의 최종 배치 위치(전용 EC2 또는 Kubernetes)를 결정한다.
