@@ -28,9 +28,11 @@
 | 제어할 대상 | 설정 위치와 역할 |
 | --- | --- |
 | 워커 선택 | EKS 노드 그룹에 도시·역할 라벨을 붙인다. Helm이 생성하는 Deployment의 `spec.template.spec.nodeSelector`로 서울·대전 백엔드는 해당 도시 그룹을, 예측 서비스는 공용 AI 그룹을, Prometheus·Grafana·Cluster Autoscaler는 플랫폼 그룹을 선택한다. |
-| AZ 분산 | 대상 노드 그룹이 두 AZ에 배치 가능한 용량을 갖추도록 구성한다. Pod의 `topologySpreadConstraints`에 `topology.kubernetes.io/zone`을 쓰고, 도시·서비스별 Pod 라벨을 선택한다. 두 AZ 모두 배치 가능할 때 `maxSkew: 1`과 `whenUnsatisfiable: DoNotSchedule`로 대여·반납·예측 서비스마다 복제본 2개를 AZ당 1개씩 배치한다. |
+| AZ 분산 | 대상 노드 그룹의 두 AZ에 배치 가능한 용량을 확보한다. 대여·반납·예측 서비스의 `topologySpreadConstraints`에 도시·서비스별 `labelSelector`, `topologyKey: topology.kubernetes.io/zone`, `maxSkew: 1`, `whenUnsatisfiable: DoNotSchedule`을 설정한다. |
 | Pod 수와 자원 | 도시·서비스별 Helm values로 Deployment의 `spec.replicas`와 컨테이너의 `resources.requests.cpu`·`resources.requests.memory`를 설정한다. 스케줄러는 이 요청량을 기준으로 여유가 있는 워커를 선택한다. |
 | EC2 워커 수 | 서울 EKS 노드 그룹의 `scalingConfig`에 초기 `desiredSize=2`, 설계 예시 `minSize=2`·`maxSize=4`를 둔다. Cluster Autoscaler는 이 범위에서 워커 수를 조절한다. |
+
+**롤링 업데이트의 AZ 분산.** 도시·서비스 라벨만으로 기존 Pod와 새 Pod를 함께 세면, 기존 Pod가 종료된 뒤 새 복제본 2개가 같은 AZ에 남을 수 있다. 위 분산 조건에 `matchLabelKeys: [pod-template-hash]`를 추가해 같은 ReplicaSet의 Pod끼리 분산하는 안을 제안한다. 이 기능은 Kubernetes v1.27부터 베타로 기본 활성화됐다. 팀 EKS 버전은 미정이므로 선정한 버전에서 필드를 지원하고 `MatchLabelKeysInPodTopologySpread`가 활성화돼 있는지 확인한 뒤 적용한다. [Kubernetes Pod 분산 제약 공식 문서](https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/#spread-constraint-definition)
 
 ### 요청 경로와 데이터
 
@@ -56,9 +58,14 @@
 | 대전 | 대여 API | `values/daejeon/rental.yaml` | v1 | v1 |
 | 대전 | 반납 API | `values/daejeon/return.yaml` | v1 | v1 |
 
-**완료 확인.** Argo CD가 승인한 `infra/main` 커밋에 `Synced`인지, 대상 Deployment에서 새 이미지의 Pod가 지정한 수만큼 `Ready`인지, 해당 도시의 API가 기대한 응답을 주는지 순서대로 확인한다.
+**배포 완료 확인(향후 운영 시).** Argo CD가 승인한 `infra/main` 커밋에 `Synced`인지, 대상 Deployment의 Pod가 지정한 수만큼 `Ready`인지 확인한다. 대여·반납·예측 서비스는 두 AZ에 배치 가능한 용량이 있는 상태에서 롤아웃이 끝나면, 새 ReplicaSet에 속한 `Ready` Pod 2개와 각 Pod가 실행 중인 노드를 조회한다. 노드의 `topology.kubernetes.io/zone` 라벨로 두 AZ에 1개씩 배치됐는지 확인한 뒤, 해당 도시 API를 실제로 호출해 기대한 응답을 확인한다.
 
-**이미지 롤백.** 대상 도시·서비스의 `image.tag`를 직전 정상 SHA로 되돌리는 작업 PR을 `infra/develop`에 Squash merge한다. 이어서 `develop → main` 복구 PR을 머지하기 전에 리뷰어는 **`main` 대비 전체 diff**를 확인한다. 대상 태그를 직전 정상 SHA로 되돌리는 변경만 포함됐을 때 승인한다. 예를 들어 서울 대여 API를 복구하려는데 대전 반납 API의 미배포 변경도 포함돼 있으면 머지를 보류한다. 승인 후 Merge commit으로 반영하고 Argo CD 동기화, 해당 도시의 Pod 준비 상태와 API 응답을 다시 확인한다.
+**장애 원인별 복구(향후 운영 시).** 장애 원인에 따라 작업 PR에서 되돌릴 범위를 정한다.
+
+- **이미지**가 원인이면 대상 도시·서비스의 `image.tag`만 직전 정상 SHA로 되돌린다.
+- **Helm 차트나 values**가 원인이면 장애를 일으킨 설정 변경을 되돌린다. 공통 차트는 먼저 해당 차트를 사용하는 도시·서비스를 파악하고, 어느 배포의 렌더링 결과가 달라지는지 확인한다.
+
+작업 PR을 `infra/develop`에 Squash merge한 다음 `develop → main` 복구 PR을 연다. 승인 전에 **`main` 대비 전체 diff**를 확인하고 복구에 필요한 변경만 포함됐을 때 Merge commit으로 반영한다. 서울 대여 API를 복구하려는데 대전 반납 API의 미배포 변경도 포함돼 있으면 머지를 보류한다. 복구 후에는 Argo CD가 복구 커밋에 동기화됐는지, 영향받은 서비스의 Pod가 `Ready`인지, 해당 도시 API가 실제 요청에 기대한 응답을 주는지 확인한다.
 
 ## 배포 전 팀이 결정할 항목
 
@@ -66,3 +73,4 @@
 - **트래픽** — Next.js SSR 호스팅 위치, 도시 식별 방식과 API 라우팅 규칙
 - **저장소** — 공통 차트·도시별 values의 최종 경로
 - **운영 구성** — 수정 아키텍처 검토 때 Argo CD의 설치 위치(대상 EKS 내부 플랫폼 워커 또는 클러스터 외부)와 Kafka 브로커의 최종 배치 위치(전용 EC2 또는 Kubernetes)를 결정한다.
+- **장애 서비스 단독 롤백** — 운영 배포 전에 팀이 절차에 합의하고 다음 시나리오로 검증한다. 대전 반납 API 변경이 `develop`에서 대기 중일 때 서울 대여 API만 직전 정상 버전으로 복구하고 대전 운영 버전은 유지한다. 현재 배포 규칙은 `develop → main`만 허용한다. `main`에서 복구 브랜치를 만들어 배포한 뒤 `develop`에 동기화하는 방식은 규칙 변경에 대한 팀 합의가 필요한 후보다.
