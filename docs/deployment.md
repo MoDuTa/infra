@@ -1,0 +1,64 @@
+# 모두타 도시별 배포 전략 초안
+
+서비스 담당자는 **서비스 저장소**에서 코드를 바꾸고 배포할 이미지를 만든다. **`MoDuTa/infra`는 공통 Config 저장소**로, 각 도시·서비스가 사용할 이미지 태그를 관리한다. 실제 배포를 연결한 뒤에는 팀이 `infra/develop → main` PR에서 배포할 변경 전체를 승인하고, Argo CD가 `infra/main`의 설정을 EKS에 동기화한다.
+
+## 현재 GitHub에서 검증하는 범위
+
+- 서울·대전 공용 관리자 웹 차트는 Deployment 1개와 ClusterIP Service를 렌더링한다. 기본값은 Pod 1개와 검증용 이미지 `example.invalid/moduta/admin-web:validation-only`다. [admin-web 차트](../charts/admin-web) · [기본값](../charts/admin-web/values.yaml)
+- 차트 또는 Helm 워크플로를 바꾸는 `develop`·`main` 대상 PR은 `helm lint --strict`와 `helm template`을 실행한다. 덮어쓴 이미지 태그가 Deployment에 들어가는지, Service가 해당 Pod의 3000번 포트를 가리키는지 검사한다. [Helm 검증 워크플로](../.github/workflows/admin-web-helm.yml)
+- 관리자 웹 저장소의 CI는 Next.js 빌드를 검사하고, PR에서는 Docker 이미지를 빌드해 컨테이너의 `GET /` 응답을 확인한다. ECR 발행, 도시별 운영 values, Argo CD와 EKS 연결은 후속 작업이다. [admin-web CI](https://github.com/MoDuTa/admin-web/blob/develop/.github/workflows/ci.yml)
+
+## 실제 배포 때 연결할 구성
+
+### 한 EKS 클러스터의 배치
+
+서울·대전은 서비스 대상 지자체다. 한 AWS 리전의 EKS 클러스터에서 네 EC2 노드 그룹을 나누고, 가용 영역(AZ) 두 곳을 사용한다.
+
+| EC2 노드 그룹 | 워커 수 | 배치할 워크로드와 Pod 수 |
+| --- | --- | --- |
+| 서울 백엔드 | 기본 2대, 자동 확장 설계 예시 최소 2대·최대 4대 | 서울 대여 2 + 서울 반납 2 = 4개 |
+| 대전 백엔드 | 2대 | 대전 대여 2 + 대전 반납 2 = 4개 |
+| 공용 AI | 두 AZ에 총 2대 | `seoul-predict` 2 + `daejeon-predict` 2 = 4개. 각 서비스는 S3에서 해당 도시 모델을 읽는다. |
+| 플랫폼 | 미정 | Argo CD, Prometheus, Grafana, Cluster Autoscaler. 구성 요소별 복제 수는 미정이다. |
+
+대여·반납은 두 도시 합계 **8개 Pod**다. AI 4개를 더하면 복제 수를 정한 워크로드는 **12개 Pod**다. 백엔드 기능 17개 중 대여·반납 외 기능은 배포 단위와 복제 수를 별도로 정한다.
+
+| 제어할 대상 | 설정 위치와 역할 |
+| --- | --- |
+| 워커 선택 | EKS 노드 그룹에 도시·역할 라벨을 붙인다. Helm이 생성하는 Deployment의 `spec.template.spec.nodeSelector`로 서울·대전 백엔드는 해당 도시 그룹, AI와 플랫폼은 각각의 역할 그룹을 선택한다. |
+| AZ 분산 | 대상 노드 그룹이 두 AZ에 배치 가능한 용량을 갖추도록 구성한다. Pod의 `topologySpreadConstraints`에 `topology.kubernetes.io/zone`을 쓰고, 도시·서비스별 Pod 라벨을 선택한다. 두 AZ 모두 배치 가능할 때 `maxSkew: 1`과 `whenUnsatisfiable: DoNotSchedule`로 대여·반납·예측 서비스마다 복제본 2개를 AZ당 1개씩 배치한다. |
+| Pod 수와 자원 | 도시·서비스별 Helm values로 Deployment의 `spec.replicas`와 컨테이너의 `resources.requests.cpu`·`resources.requests.memory`를 설정한다. 스케줄러는 이 요청량을 기준으로 여유가 있는 워커를 선택한다. |
+| EC2 워커 수 | 서울 EKS 노드 그룹의 `scalingConfig`에 초기 `desiredSize=2`, 설계 예시 `minSize=2`·`maxSize=4`를 둔다. Cluster Autoscaler는 이 범위에서 워커 수를 조절한다. |
+
+### 요청 경로와 데이터
+
+- **API 요청**은 CloudFront → API Gateway → VPC Link → 내부 ALB → 대상 도시의 서비스 순서로 전달한다. 요청에서 도시를 식별하는 방법과 라우팅 규칙은 미정이다.
+- **페이지 요청**은 CloudFront → Next.js SSR 서버로 전달한다. SSR 서버가 데이터를 조회할 때는 API Gateway를 호출해 같은 내부 API 경로를 따른다. Next.js 서버의 호스팅 위치는 미정이다.
+- **데이터**는 RDS에 업무 데이터를, ElastiCache에 대여소 현황 캐시를, S3에 도시별 AI 모델 파일을 둔다. Kafka는 전용 EC2에서 운영하는 초안이다.
+- **시민·기사 네이티브 앱**의 빌드와 배포는 각 앱 저장소가 담당한다.
+
+## GitOps 변경과 배포 승인
+
+1. 서비스 저장소에서 작업 브랜치 → `develop`은 Squash로, `develop` → `main`은 Merge commit으로 합친다. 서비스 `main` 머지 후 GitHub Actions가 테스트·빌드하고, 성공한 커밋의 SHA를 이미지 태그로 사용해 ECR에 발행한다.
+2. `infra/develop`에서 작업 브랜치를 만들고 **대상 도시·서비스의 values에서 `image.tag`만** 새 SHA로 바꾸는 PR을 연다. 팀 리뷰 후 `develop`에 Squash merge한다.
+3. **배포 승인 시점은 `infra/develop → main` PR 리뷰다.** PR 본문에 **대상 도시·서비스, 이전/신규 태그, 함께 반영되는 변경, 확인 방법**을 적는다. 리뷰어는 `main`과의 전체 diff를 보고 배포 범위를 확인한다. 작성자 외 승인권자 1명 이상의 승인, 리뷰 대화 해결, 필수 검사 통과 후 Merge commit으로 반영한다. [팀 협업 규칙](https://github.com/MoDuTa/.github/blob/main/CONTRIBUTING.md)
+4. Argo CD가 `infra/main`을 EKS에 동기화하면 EKS 워커가 ECR에서 지정된 태그의 이미지를 pull해 Pod를 실행한다.
+
+**서울 대여 API만 v2로 올리는 예시.** 공통 Helm 템플릿 경로로 `charts/backend/templates/deployment.yaml`을 제안한다. 아래 values 경로도 제안이며, v1·v2는 실제 배포에서 사용할 커밋 SHA 태그를 읽기 쉽게 쓴 표기다.
+
+| 도시 | 서비스 | values 경로 예시 | 이전 태그 | 배포 후 태그 |
+| --- | --- | --- | --- | --- |
+| 서울 | 대여 API | `values/seoul/rental.yaml` | v1 | **v2** |
+| 서울 | 반납 API | `values/seoul/return.yaml` | v1 | v1 |
+| 대전 | 대여 API | `values/daejeon/rental.yaml` | v1 | v1 |
+| 대전 | 반납 API | `values/daejeon/return.yaml` | v1 | v1 |
+
+**완료 확인.** Argo CD가 승인한 `infra/main` 커밋에 `Synced`인지, 대상 Deployment에서 새 이미지의 Pod가 지정한 수만큼 `Ready`인지, 해당 도시의 API가 기대한 응답을 주는지 순서대로 확인한다.
+
+**복구.** 실패한 도시·서비스의 `image.tag`를 직전 정상 SHA로 되돌리는 infra PR을 연다. 같은 리뷰·머지·동기화 절차를 거치고 해당 도시의 Pod와 API 응답을 다시 확인한다.
+
+## 배포 전 팀이 결정할 항목
+
+- **배치와 용량** — 나머지 백엔드 기능의 배포 단위·복제 수, 플랫폼 워커 수·구성 요소별 복제 수, EC2 인스턴스 사양, 서비스별 CPU·메모리 요청량, HPA 적용 여부와 기준, 서울 워커 확장 범위의 최종값
+- **트래픽** — Next.js SSR 호스팅 위치, 도시 식별 방식과 API 라우팅 규칙
+- **저장소와 운영** — 공통 차트·도시별 values의 최종 경로, Kafka 전용 EC2 운영안 채택 여부
