@@ -1,37 +1,244 @@
-<div align="center">
+# 모두타 인프라
 
-<img src="docs/assets/infra-overview.png" alt="모두타 인프라 v2 · 서울과 대전이 대여 서비스의 기본 설정을 함께 사용합니다." width="100%">
+모두타는 여러 지자체의 공공자전거를 한곳에서 운영하는 플랫폼입니다. 이 저장소는 시민 앱, 재배치 기사 앱, 관리자 웹을 지원하는 **AWS 인프라와 지자체별 서비스 배포 설정**을 관리합니다.
 
-**모두타 인프라**는 공공자전거 통합 플랫폼의 AWS 자원과 지자체별 서비스 배포 설정을 관리합니다.<br>
-서울과 대전이 같은 서비스 설정을 공유하고, 각 지역에서 달라지는 값만 따로 관리합니다.
+서울과 대전은 AWS 서울 리전의 EKS 클러스터 하나를 공유하도록 설계했습니다. 계정·결제 등 중앙 서비스는 한 번만 배포하고, 대여·반납과 대여소 관리는 지자체별로 배포합니다. 서울의 대여 서비스만 업데이트해도 대전은 기존 버전을 유지합니다.
 
-[**폴더 구조와 파일별 역할**](docs/infra-v2.md) · [**구조도 PDF**](docs/MoDuTa-Infra-Structure-v2.pdf) · [배포 순서](#배포-순서) · [협업 규칙](https://github.com/MoDuTa/.github/blob/main/CONTRIBUTING.md)
+> **개발 현황 · 2026년 12월 18일**<br>
+> 현재 GitHub Actions에서 PR 규칙과 관리자 웹 Helm 차트를 검사합니다. Terraform·Kustomize·Argo CD 연동은 구현 예정입니다. 부트캠프 AWS에는 **2027년 1월 12일로 예정된 코드 동결이 끝난 뒤** 배포합니다.
 
-</div>
+[처음 시작하기](#처음-시작하기) · [폴더 구조](#폴더-구조) · [요청 경로](#요청이-서비스에-도달하는-과정) · [서울만 변경하기](#서울만-변경하기) · [배포 확인과 복구](#배포-확인과-복구) · [비용 관리](#비용-관리)
 
-## 어디를 수정하나요?
+## 구축할 인프라
 
-아래 경로는 **v2 설계 기준**입니다. Terraform과 Kustomize 설정은 구현 예정입니다.
+Terraform으로 AWS 자원을 만들고, Kubernetes 설정으로 각 서비스가 사용할 이미지와 실행 위치를 지정합니다. 앱 소스와 이미지 빌드는 각 서비스 저장소에서 관리합니다.
 
-| 작업 | 수정할 경로 | 확인할 내용 |
+| Terraform 모듈 | 구성할 자원 | 모두타에서 맡는 역할 |
 | --- | --- | --- |
-| 모든 지역의 대여 서비스 상태 검사 변경 | `kubernetes/base/rental/deployment.yaml` | 기본값을 쓰는 모든 지역에 반영되는지 |
-| 서울의 대여 서비스 버전만 변경 | `kubernetes/overlays/seoul/kustomization.yaml` | 대전의 배포 설정이 그대로인지 |
-| 대전 대여 API 경로 변경 | `kubernetes/overlays/daejeon/patch-ingress.yaml` | 대전의 대여 서비스로 연결되는지 |
-| 새 지자체 추가 | `kubernetes/overlays/`와 `argocd/apps/` | 기존 지역 영향과 노드 여유 용량 |
+| `network/` | VPC, 서브넷, 라우팅, 보안 그룹 | 두 가용 영역에 워커와 데이터 저장소를 배치할 네트워크 구성 |
+| `iam/` | IAM 역할과 정책 | 배포 작업과 실행 중인 서비스에 필요한 권한 구분 |
+| `eks/` | EKS 클러스터와 노드 그룹 | 중앙·서울·대전·AI·플랫폼 워크로드 배치 |
+| `gateway/` | CloudFront, API Gateway, VPC Link | 웹 페이지 요청과 API 요청을 구분하고 내부 ALB에 연결 |
+| `rds/` | RDS for PostgreSQL | 회원, 대여·반납 이력, 처리 대기 이벤트 저장 |
+| `redis/` | ElastiCache for Redis | 지자체·대여소별 자전거 현황 캐시 |
+| `kafka/` | Kafka 전용 EC2와 EBS | 반납 완료 이벤트를 후속 처리 서비스에 전달 |
+| `ecr/` | ECR | 서비스별 컨테이너 이미지를 커밋 단위로 보관 |
+| `s3/` | S3 | 검증을 통과한 예측·추천 모델을 버전별로 보관 |
 
-## 배포 순서
+모듈 경로는 `terraform/modules/` 기준입니다. 이 문서에서는 **AWS 실행 환경**을 `sandbox`와 `demo`로, **서비스를 제공할 지자체**를 `seoul`과 `daejeon`으로 구분합니다.
 
-1. **Terraform**으로 사전 검증용 `sandbox`와 실제 시연용 `demo` 환경을 분리합니다.
-2. **Kustomize**로 서비스 기본 설정과 지역별 변경값을 합칩니다. PR에서 각 지역의 최종 YAML을 비교합니다.
-3. **Argo CD**는 배포 연동 후 `main`에 반영된 설정을 읽어 해당 지역의 EKS 네임스페이스에 적용합니다.
+## 처음 시작하기
 
-## 협업과 검증
+| 단계 | 작업 장소 | 진행할 일 | 다음 단계로 넘어가는 기준 |
+| --- | --- | --- | --- |
+| 기능 개발 중 | 로컬·GitHub Actions | Terraform 모듈과 배포 YAML 작성 | 코드 형식과 구성을 검사하고 지역별 최종 YAML 비교 |
+| 동결 전 사전 검증 | 팀원 개인 AWS 계정 · `sandbox` | 사용 가능 서비스와 크레딧 확인 후 VPC·서브넷 등 최소 자원만 시험 | 생성 후 다시 실행한 `plan`에서 변경 0건 확인 |
+| 사전 검증 직후 | `sandbox` | 시험 자원 삭제, 잔여 자원·비용 확인 | 검증한 커밋과 결과를 기록하고 동결까지 대기 |
+| 2027년 1월 12일 예정 | GitHub | 기능 구현 완료 확인, 변경분 재검증 | 배포할 서비스·인프라 커밋과 모델 버전 확정 |
+| 코드 동결 후 | 부트캠프 AWS · `demo` | 권한·할당량 확인, 새 실행 계획 검토, EKS와 데이터 계층 구축 | 서비스 배포 후 기능·지역 격리·부하·복구 시험 통과 |
 
-`develop`에서 작업 브랜치를 만들고 `develop`으로 PR을 엽니다. 리뷰어 1명 이상의 승인과 필수 검사 통과, 리뷰 의견 해결 후 Squash merge합니다. 배포 승인은 별도 `develop → main` PR에서 진행합니다.
+두 계정은 인증 정보와 Terraform 상태를 분리합니다. `sandbox`에서 만든 실행 계획은 `demo`에서 재사용하지 않습니다. EKS와 실제 서비스 연동은 동결 후에 검증합니다.
 
-- 문서 작업 예시 · `docs/infra-v2` · `docs: 지자체별 배포 구조 정리`
-- 관련 이슈는 PR 본문에서 연결합니다. WBS·Jira 링크는 필요한 경우에만 첨부합니다.
-- 현재 [관리자 웹 Helm 차트](https://github.com/MoDuTa/infra/tree/develop/charts/admin-web)와 [검사 워크플로](https://github.com/MoDuTa/infra/blob/develop/.github/workflows/admin-web-helm.yml)는 검증용입니다. v2 배포에는 Kustomize를 사용합니다.
+### 지금 실행할 수 있는 검사
 
-이전 논의는 [도시별 배포 전략 초안](https://github.com/MoDuTa/infra/blob/7f48fcc34d909b5fa04533a989600ae5b268f220/docs/deployment.md)과 [협업 규칙 개정 기록](https://github.com/MoDuTa/.github/pull/1)에서 확인할 수 있습니다.
+저장소 루트에서 Helm으로 기존 관리자 웹 차트를 검증할 수 있습니다. 이 명령은 클러스터에 배포하지 않습니다.
+
+```sh
+helm lint --strict charts/admin-web
+helm template admin-web charts/admin-web
+```
+
+[관리자 웹 차트 검사](https://github.com/MoDuTa/infra/blob/develop/.github/workflows/admin-web-helm.yml)는 차트나 검사 파일을 변경한 PR에서 실행됩니다. 이미지 태그 변경과 Service의 대상 포트를 확인합니다. **v2 서비스 배포에는 Kustomize를 사용합니다.**
+
+### Terraform과 Kustomize 구현 후 실행할 검사
+
+아래는 해당 디렉터리를 구현한 뒤 깨끗한 작업 사본에서 실행할 예시입니다. 초기화할 때 공급자와 모듈을 내려받을 수 있어야 합니다.
+
+```sh
+terraform fmt -check -recursive terraform
+terraform -chdir=terraform/environments/sandbox init -backend=false
+terraform -chdir=terraform/environments/sandbox validate
+terraform -chdir=terraform/environments/demo init -backend=false
+terraform -chdir=terraform/environments/demo validate
+
+kubectl kustomize kubernetes/overlays/seoul
+kubectl kustomize kubernetes/overlays/daejeon
+```
+
+정적 검사를 마친 뒤 실제 계정에서 작업할 때는 대상 계정과 상태 저장 위치를 확인하고 해당 환경의 백엔드를 초기화합니다. 자원 생성 전에는 생성·변경·삭제 목록을 검토합니다.
+
+## 폴더 구조
+
+[폴더별 역할과 YAML 예시](https://github.com/MoDuTa/infra/blob/162a03e62f2658be4d46d287670977f346fedebe/docs/infra-v2.md) · [v2 폴더 구조도 PDF](https://github.com/MoDuTa/infra/blob/162a03e62f2658be4d46d287670977f346fedebe/docs/MoDuTa-Infra-Structure-v2.pdf)
+
+아래 표는 v2에서 사용할 경로입니다. 기존 `charts/admin-web/`은 관리자 웹 차트 검증용으로 유지합니다.
+
+| 경로 | 관리할 내용 |
+| --- | --- |
+| `terraform/bootstrap/` | 공유 상태 저장소가 없을 때 최초 한 번 준비 |
+| `terraform/environments/sandbox/` | 사전 검증에 쓸 모듈과 계정별 상태 설정 |
+| `terraform/environments/demo/` | 실제 배포에 쓸 전체 모듈과 상태 설정 |
+| `terraform/modules/` | 두 환경에서 재사용할 AWS 자원별 코드 |
+| `kubernetes/common/` | 관리자 웹과 중앙 API처럼 한 번만 배포하는 서비스 |
+| `kubernetes/base/{rental,station}/` | 지자체마다 배포할 서비스의 기본 Deployment, Service, Ingress |
+| `kubernetes/overlays/{seoul,daejeon}/` | 각 지역이 사용할 서비스, 네임스페이스, 이미지 태그, 노드 조건, 요청 경로 |
+| `kubernetes/ingress/` | 관리자 웹과 중앙 API의 공통 진입 규칙 |
+| `kubernetes/ai/` | 서울·대전 수요 예측과 공용 마일리지 추천 서비스의 모델 경로 |
+| `kubernetes/monitoring/` | Prometheus 수집 설정과 Grafana 대시보드 |
+| `argocd/apps/` | Argo CD가 읽을 Git 경로와 배포 대상 네임스페이스 |
+| `.github/workflows/` | 기존 PR 검사와 추가 예정인 Terraform·지역별 YAML 검사 |
+| `scripts/` | 초기 설치와 배포 후 응답 확인 자동화 |
+| `docs/` | 설계 기준, 검증 결과, 배포·복구 절차 |
+
+각 Terraform 환경에서 `main.tf`는 모듈을 연결하고, `variables.tf`는 입력값을, `outputs.tf`는 다른 구성에서 사용할 출력값을 정의합니다. `backend.tf`에는 해당 환경의 상태 저장 위치를 지정합니다.
+
+## 요청이 서비스에 도달하는 과정
+
+```mermaid
+flowchart TD
+    U["시민 앱 · 기사 앱 · 관리자 웹"] --> CF["CloudFront"]
+    CF -->|"API 요청"| GW["API Gateway"]
+    CF -->|"관리자 웹 페이지"| WEB["VPC 오리진"]
+    GW --> VL["VPC Link"]
+    VL --> ALB["내부 ALB"]
+    WEB --> ALB
+    RULE["Ingress 규칙"] -.-> CTRL["AWS Load Balancer Controller"]
+    CTRL -.->|"라우팅 규칙 반영"| ALB
+    ALB -->|"웹"| NEXT["관리자 웹 · Next.js"]
+    ALB -->|"공통 API"| COMMON["중앙 서비스"]
+    ALB -->|"서울 코드"| SEOUL["서울 서비스"]
+    ALB -->|"대전 코드"| DAEJEON["대전 서비스"]
+```
+
+서울에서 자전거를 대여할 때의 요청 경로입니다. 예시에서 서울의 지자체 코드는 `001`입니다.
+
+1. 시민 앱이 `/api/t/001/rentals`로 요청합니다. CloudFront가 API 요청을 API Gateway로 보냅니다.
+2. API Gateway가 인증과 호출량을 제어하고 VPC Link를 통해 내부 ALB로 전달합니다.
+3. 내부 ALB는 서울 대여 경로와 일치하는 규칙을 찾아 해당 Service에 연결된 Pod로 요청을 보냅니다.
+4. 백엔드는 요청자에게 허용된 지자체와 업무 범위를 확인한 뒤 대여를 처리합니다.
+
+Ingress에는 경로와 대상 Service의 관계를 선언합니다. AWS Load Balancer Controller가 이 규칙을 ALB에 반영합니다. 위 그림에서 점선은 설정 반영, 실선은 사용자 요청을 뜻합니다. 관리자 웹이 서버에서 데이터를 조회할 때도 API Gateway를 호출합니다.
+
+## EKS 워크로드 배치
+
+| 노드 그룹 | 주요 워크로드 | 배치 기준 |
+| --- | --- | --- |
+| 중앙 | 계정, 테넌트, 정책, 결제, 정산, 마일리지 | 지자체가 공통으로 사용하는 기능 |
+| 서울 | 대여·반납, 대여소, 자전거, 현장 운영, 신고, 외부 연동 | 서울 네임스페이스와 서울 워커 선택 조건 |
+| 대전 | 대여·반납, 대여소, 자전거, 현장 운영, 신고, 외부 연동 | 대전 네임스페이스와 대전 워커 선택 조건 |
+| AI | 서울 수요 예측, 대전 수요 예측, 마일리지 추천 | 모델별로 버전과 배포 대상 구분 |
+| 플랫폼 | Argo CD, Prometheus, Grafana, Cluster Autoscaler | 배포, 관측, 워커 확장 관리 |
+
+네임스페이스는 리소스를 구분하고 노드 선택 조건은 Pod의 실행 위치를 정합니다. 복제본이 두 개이고 각 가용 영역에 여유 워커가 있을 때는 서로 다른 영역에 배치되는지 확인합니다. Kafka 전용 EC2는 EKS 워커 수에서 제외합니다.
+
+## 지자체별 배포
+
+`common/`은 한 번 배포해 함께 쓰는 서비스입니다. `base/`는 지역마다 따로 배포할 서비스의 공통 정의입니다. 서울과 대전의 `kustomization.yaml`은 같은 대여 서비스 기본 폴더를 참조하고, 지역별로 달라지는 값만 지정합니다.
+
+### 서울만 변경하기
+
+예를 들어 대여 서비스의 새 이미지가 ECR에 올라오면 `kubernetes/overlays/seoul/kustomization.yaml`에서 해당 이미지의 `newTag`만 변경합니다.
+
+```yaml
+# 서울 대여 서비스 설정 예시
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: seoul
+resources:
+  - ../../base/rental
+images:
+  - name: rental
+    newTag: "a1b2c3d"
+patches:
+  - path: patch-node.yaml
+  - path: patch-ingress.yaml
+```
+
+`rental`과 `a1b2c3d`는 예시입니다. 실제로는 기본 Deployment에 쓴 이미지 이름과 ECR에 발행한 커밋 태그를 사용합니다. `argocd/apps/seoul.yaml`의 배포 경로는 `kubernetes/overlays/seoul`입니다.
+
+| 변경하려는 내용 | 수정 위치 | PR에서 확인할 결과 |
+| --- | --- | --- |
+| 서울 대여 서비스 버전 | `overlays/seoul/kustomization.yaml` | 서울 대여 이미지만 변경되고 대전의 최종 YAML은 동일 |
+| 모든 지역의 기본 상태 검사 주기 | `base/rental/deployment.yaml` | 기본값을 쓰는 지역에만 반영되고 개별 지정값은 유지 |
+| 대전의 요청 경로 | `overlays/daejeon/patch-ingress.yaml` | 대전 대여 서비스에만 연결되고 서울 경로는 유지 |
+| 새 지자체 참여 | 해당 지역의 overlay와 Argo CD Application | 기존 지역 설정은 유지되고 새 지역의 경로·격리·노드 용량 충족 |
+
+위 표의 상대 경로는 `kubernetes/` 기준입니다. 지역별로 값을 지정하면 해당 값이 기본값보다 우선합니다. PR마다 각 지역의 최종 YAML을 생성하고 변경 전후를 비교하도록 `.github/workflows/manifests-check.yml`을 추가할 예정입니다.
+
+신규 지역은 테넌트 등록과 데이터·정책 연동도 확인합니다. 전용 워커가 필요하면 Terraform의 노드 그룹 설정도 함께 검토합니다.
+
+## 배포 연동 후 빌드와 승인 절차
+
+1. **이미지 발행** — 서비스 저장소에서 `main` 병합 후 GitHub Actions가 테스트와 빌드를 수행하고 커밋 SHA를 태그로 붙여 ECR에 발행합니다.
+2. **배포 설정 검토** — `infra/develop`에서 작업 브랜치를 만들고 대상 서비스의 태그를 변경합니다. PR에 대상 지역, 이전·신규 태그, 다른 지역의 변경 여부를 적습니다.
+3. **변경 통합** — 작성자 외 리뷰어 1명 이상이 승인하고 필수 검사와 리뷰 대화 해결을 마치면 작업 PR을 `develop`에 Squash merge합니다.
+4. **배포 승인** — 별도 `develop → main` PR에서 전체 차이를 검토합니다. 함께 배포하면 안 되는 변경이 없는지 확인한 뒤 Merge commit으로 병합합니다.
+5. **클러스터 반영** — Argo CD가 `infra/main`의 승인된 설정을 EKS에 동기화합니다. 워커가 해당 이미지를 ECR에서 내려받아 새 Pod를 실행합니다.
+
+Terraform으로 관리하는 AWS 자원 변경은 해당 환경에서 실행 계획과 적용 결과를 따로 확인합니다. 위 GitOps 절차는 Kubernetes 서비스 배포에 적용합니다.
+
+## 데이터와 AI 모델
+
+**반납 이벤트 처리 예시**<br>
+반납 이력과 발행 대기 이벤트를 PostgreSQL의 한 트랜잭션에 저장합니다. Kafka로 이벤트를 전달한 뒤 적립 조건을 확인합니다. Kafka 장애 중에는 반납이 완료돼도 마일리지는 적립 대기 상태가 될 수 있습니다. 복구 후 같은 이벤트를 다시 받아도 한 번만 적립되는지 검증합니다.
+
+**대여소 현황**<br>
+Redis에서는 지자체 코드와 대여소 ID를 함께 사용합니다. 서울과 대전에 같은 번호의 대여소가 있어도 한쪽의 대여·반납이 다른 쪽의 재고에 영향을 주지 않아야 합니다.
+
+**수요 예측과 마일리지 추천**<br>
+AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 기록합니다. 배포 연동 후에는 GitHub Actions가 검증을 통과한 모델을 S3의 버전별 경로에 올리고, EKS의 예측·추천 서비스가 지정된 버전을 읽습니다.
+
+예를 들어 서울 모델만 교체할 때는 `kubernetes/ai/`에서 서울 모델 경로만 `models/seoul/v3/`로 변경합니다. 앱 이미지, 대전 수요 예측 모델, 공용 마일리지 추천 모델은 그대로 둡니다. 학습 데이터와 실험 기록은 배포 대상에서 제외합니다.
+
+## 배포 확인과 복구
+
+### 배포 완료 기준
+
+- [ ] Argo CD에서 확인한 배포 커밋이 승인된 `infra/main` 커밋과 일치하고, 동기화 상태는 `Synced`, 리소스 상태는 `Healthy`입니다.
+- [ ] 대상 Deployment의 롤아웃이 끝났고 새 버전의 Pod가 목표 수만큼 `Ready`입니다.
+- [ ] 새 Pod가 지정한 이미지를 사용하고 대상 노드 그룹에 배치됐습니다. 두 가용 영역을 사용하는 시험에서는 새 복제본의 분산 배치도 확인했습니다. AI 서비스는 실제로 불러온 모델 버전도 확인했습니다.
+- [ ] 관리자 웹과 대상 지역 API의 응답이 정상이고, 변경하지 않은 지역의 서비스 버전은 동일합니다.
+
+기존 Pod가 응답하는 동안에도 API 검사는 성공할 수 있습니다. 새 버전의 준비 상태를 먼저 확인한 후 `scripts/smoke-test.sh`로 실제 요청을 검사합니다.
+
+### 통합 테스트
+
+| 시나리오 | 통과 기준 |
+| --- | --- |
+| 서울 대여와 반납 | 같은 대여소의 자전거 재고가 5대 → 4대 → 5대로 변경 |
+| 지자체 격리 | 서울의 재고 변경이 대전에 반영되지 않고, 서울 전용 관리자 권한으로 대전 관리 API 접근 불가 |
+| 이벤트 재처리 | Kafka 복구 후 누락된 이벤트가 처리되고 동일 반납 건의 마일리지는 한 번만 적립 |
+| 부하와 회복 | Prometheus와 Grafana에서 응답 시간·오류율·Pod 수·워커 수가 부하 해제 후 기준 수준으로 복귀 |
+
+부하 시험에서는 HPA의 Pod 복제본 수와 Cluster Autoscaler의 워커 수를 구분해 관찰합니다. 응답 시간과 오류율의 수치 기준은 시험 전에 확정합니다.
+
+### 장애가 발생하면
+
+| 원인 | 되돌릴 변경 | 복구 후 확인 |
+| --- | --- | --- |
+| 특정 지역의 새 이미지 | 해당 지역의 이미지 태그를 직전 정상 SHA로 복원 | 해당 지역의 롤아웃과 API 응답 |
+| 공통 YAML 변경 | 문제가 된 `base/` 변경을 복원 | 모든 지역의 최종 YAML과 영향받은 서비스 |
+| AI 모델 교체 | 해당 모델의 S3 경로를 직전 검증 버전으로 복원 | 로드한 모델 버전과 예측 결과 |
+
+복구 PR에서도 `main`과의 전체 차이를 확인합니다. 다른 지역의 미배포 변경이 섞여 있으면 병합을 보류합니다. 복구 후에는 같은 배포 완료 기준을 다시 검사합니다.
+
+## 비용 관리
+
+2026년 12월 17일 작성한 AWS 사용 신청 견적은 **세금 제외 277.13 USD**입니다. 이 금액은 2026년 12월 22일부터 2027년 1월 21일까지 총 171시간을 가정한 신청용 수치입니다. 코드 동결 후 실제 사용 기간이 정해지면 다시 산정합니다.
+
+| 구분 | 견적에 사용한 가정 | 예상 비용 |
+| --- | --- | ---: |
+| 일반 사용 | 155시간, EKS 워커 최대 5대와 Kafka 전용 EC2 1대 | 82.59 USD |
+| 부하 테스트 | 16시간, EKS 워커 10대와 Kafka 전용 EC2 1대 | 16.45 USD |
+| 공통 인프라 | EKS, 네트워크, RDS, 내부 ALB 등 공통 비용 1회 합산 | 178.09 USD |
+
+부하 테스트 비용에는 추가 워커 5대가 포함됩니다. 분산 배치 시험은 노드 그룹마다 두 가용 영역에 워커를 한 대씩 확보한 구간에서 진행합니다. 이 수량은 견적 산정 기준이며 실제 워커 수와 자동 확장 한도는 배포 전에 확정합니다.
+
+## 협업과 운영 원칙
+
+- AWS 인증 정보, 실제 비밀 값, Terraform 상태 파일과 저장한 실행 계획은 Git에 올리지 않습니다.
+- 사전 검증을 마치면 시험 자원을 정리하고 남은 로드 밸런서, 볼륨, 공인 IP와 비용을 확인합니다.
+- 공통 YAML 변경 PR에는 전체 지자체의 변경 결과를 첨부합니다. 지역별 변경 PR에는 다른 지역에 영향이 없음을 기록합니다.
+- 기존 [도시별 배포 전략 초안](https://github.com/MoDuTa/infra/blob/7f48fcc34d909b5fa04533a989600ae5b268f220/docs/deployment.md)의 Helm 예시는 이전 설계입니다. 새 서비스의 배포 설정은 v2의 Kustomize 구조를 따릅니다.
+
+[팀 협업 규칙](https://github.com/MoDuTa/.github/blob/main/CONTRIBUTING.md) · [관리자 웹 CI](https://github.com/MoDuTa/admin-web/blob/develop/.github/workflows/ci.yml) · [AI 모델 관리](https://github.com/MoDuTa/ai-backend/blob/develop/README.md)
