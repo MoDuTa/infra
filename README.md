@@ -2,9 +2,9 @@
 
 모두타는 여러 지자체의 공공자전거를 한곳에서 운영하는 플랫폼입니다. 이 저장소는 시민 앱, 재배치 기사 앱, 관리자 웹을 지원하는 **AWS 인프라와 지자체별 서비스 배포 설정**을 관리합니다.
 
-서울과 대전은 AWS 서울 리전의 EKS 클러스터 하나를 공유하도록 설계했습니다. 중앙 서비스는 전국 중복 대여 확인과 이용권 처리를 맡고, 지자체별 서비스는 자전거 대여·반납과 대여소 관리를 맡습니다. 서울의 대여 서비스만 업데이트하면 대전과 중앙은 기존 버전을 유지합니다.
+서울과 대전은 AWS 서울 리전의 EKS 클러스터 하나를 공유하도록 설계했습니다. 중앙 서비스는 전국 중복 대여 확인, 이용권·미납 청구와 결제를 맡고, 지자체별 서비스는 자전거 대여·반납과 대여소 관리를 맡습니다. 서울의 대여 서비스만 업데이트하면 대전과 중앙은 기존 버전을 유지합니다.
 
-> **개발 현황 · 2026년 12월 18일**<br>
+> **클라우드 아키텍처 v0.34 · 2026년 12월 18일**<br>
 > 현재 GitHub Actions에서 PR 규칙과 관리자 웹 Helm 차트를 검사합니다. Terraform·Kustomize·Argo CD 연동은 구현 예정입니다. 부트캠프 AWS에는 **2027년 1월 12일로 예정된 코드 동결이 끝난 뒤** 배포합니다.
 
 [처음 시작하기](#처음-시작하기) · [폴더 구조](#폴더-구조) · [요청 경로](#요청이-서비스에-도달하는-과정) · [서울만 변경하기](#서울만-변경하기) · [배포 확인과 복구](#배포-확인과-복구) · [비용 관리](#비용-관리)
@@ -18,10 +18,10 @@ Terraform으로 AWS 자원을 만들고, Kubernetes 설정으로 각 서비스�
 | `network/` | VPC, 서브넷, 라우팅, 보안 그룹 | 두 가용 영역에 워커와 데이터 저장소를 배치할 네트워크 구성 |
 | `iam/` | IAM 역할과 정책 | 배포 작업과 실행 중인 서비스에 필요한 권한 구분 |
 | `eks/` | EKS 클러스터와 노드 그룹 | 중앙·서울·대전·AI·플랫폼 워크로드 배치 |
-| `gateway/` | CloudFront, API Gateway, VPC Link | 웹 페이지 요청과 API 요청을 구분하고 내부 ALB에 연결 |
+| `gateway/` | CloudFront, AWS WAF, VPC 오리진 | 요청 빈도와 `/ops` 접근을 제한하고 허용한 요청을 내부 ALB에 전달 |
 | `rds/` | RDS for PostgreSQL | 회원, 대여·반납 이력, 처리 대기 이벤트 저장 |
 | `redis/` | ElastiCache for Redis | 지자체·대여소별 자전거 현황 캐시 |
-| `kafka/` | Kafka 전용 EC2와 EBS | 반납 완료 이벤트를 후속 처리 서비스에 전달 |
+| `kafka/` | Kafka 전용 EC2와 gp3 볼륨 | 반납 이벤트를 전달하고 EC2 중지 중에도 로그를 보관 |
 | `ecr/` | ECR | 서비스별 컨테이너 이미지를 커밋 단위로 보관 |
 | `s3/` | S3 | 검증을 통과한 예측·추천 모델을 버전별로 보관 |
 
@@ -70,9 +70,9 @@ kubectl kustomize kubernetes/overlays/daejeon
 
 ## 폴더 구조
 
-[폴더별 역할과 YAML 예시](https://github.com/MoDuTa/infra/blob/162a03e62f2658be4d46d287670977f346fedebe/docs/infra-v2.md) · [v2 폴더 구조도 PDF](https://github.com/MoDuTa/infra/blob/162a03e62f2658be4d46d287670977f346fedebe/docs/MoDuTa-Infra-Structure-v2.pdf)
+[폴더별 역할과 YAML 예시](docs/infra-v2.md) · [v2 폴더 구조도 PDF](docs/MoDuTa-Infra-Structure-v2.pdf)
 
-아래 표는 v2에서 사용할 경로입니다. 기존 `charts/admin-web/`은 관리자 웹 차트 검증용으로 유지합니다.
+아래 표는 v0.34에 맞춰 정리한 폴더 구성안 v2의 예시 경로입니다. 기존 `charts/admin-web/`은 관리자 웹 차트 검증용으로 유지합니다.
 
 | 경로 | 관리할 내용 |
 | --- | --- |
@@ -80,14 +80,15 @@ kubectl kustomize kubernetes/overlays/daejeon
 | `terraform/environments/sandbox/` | 사전 검증에 쓸 모듈과 계정별 상태 설정 |
 | `terraform/environments/demo/` | 실제 배포에 쓸 전체 모듈과 상태 설정 |
 | `terraform/modules/` | 두 환경에서 재사용할 AWS 자원별 코드 |
-| `kubernetes/common/` | 관리자 웹, 중앙 Rental, Billing 등 한 번만 배포하는 서비스 |
-| `kubernetes/base/{rental,station}/` | 지자체마다 배포할 서비스의 기본 Deployment, Service, Ingress |
-| `kubernetes/overlays/{seoul,daejeon}/` | 각 지역이 사용할 서비스, 네임스페이스, 이미지 태그, 노드 조건, 요청 경로 |
-| `kubernetes/ingress/` | 중앙 API와 관리자 웹의 Ingress를 각각 정의하고 지역별 Ingress와 같은 내부 ALB 사용 |
+| `kubernetes/common/` | 관리자 웹, Spring Cloud Gateway, 중앙 Rental, Billing, Payment 등 공통 서비스 |
+| `kubernetes/common/gateway/routes.yaml` | 공통 API와 지자체 코드별 API를 담당 Service에 연결하는 게이트웨이 설정 |
+| `kubernetes/base/{rental,station}/` | 지자체마다 배포할 서비스의 기본 Deployment와 Service |
+| `kubernetes/overlays/{seoul,daejeon}/` | 각 지역이 사용할 서비스, 네임스페이스, 이미지 태그, 노드 조건 |
+| `kubernetes/ingress/` | 내부 ALB 하나에서 API는 Spring Cloud Gateway로, 웹 페이지는 Next.js로 연결 |
 | `kubernetes/ai/` | 서울·대전 수요 예측과 공용 마일리지 추천 서비스의 모델 경로 |
 | `kubernetes/monitoring/` | Prometheus 수집 설정과 Grafana 대시보드 |
 | `argocd/apps/` | Argo CD가 읽을 Git 경로와 배포 대상 네임스페이스 |
-| `.github/workflows/` | 기존 PR 검사와 추가 예정인 Terraform·지역별 YAML 검사 |
+| `.github/workflows/` | 기존 PR 검사와 추가 예정인 Terraform·중앙 및 지역별 YAML 검사 |
 | `scripts/` | 초기 설치와 배포 후 응답 확인 자동화 |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차 |
 
@@ -98,51 +99,47 @@ kubectl kustomize kubernetes/overlays/daejeon
 ```mermaid
 flowchart TD
     U["시민 앱 · 기사 앱 · 관리자 웹"] --> CF["CloudFront"]
-    CF -->|"API 요청"| GW["API Gateway"]
-    CF -->|"관리자 웹 페이지"| WEB["VPC 오리진"]
-    GW --> VL["VPC Link"]
-    VL --> ALB["내부 ALB"]
-    WEB --> ALB
-    RULE["Ingress 규칙"] -.-> CTRL["AWS Load Balancer Controller"]
-    CTRL -.->|"라우팅 규칙 반영"| ALB
-    ALB -->|"웹"| NEXT["관리자 웹 · Next.js"]
-    ALB -->|"공통 API"| COMMON["중앙 서비스"]
-    ALB -->|"서울 코드"| SEOUL["서울 서비스"]
-    ALB -->|"대전 코드"| DAEJEON["대전 서비스"]
+    WAF["AWS WAF"] -.->|"웹 ACL 연결"| CF
+    CF --> ORIGIN["VPC 오리진"]
+    ORIGIN --> ALB["내부 ALB"]
+    RULE["공통 Ingress"] -.-> CTRL["AWS Load Balancer Controller"]
+    CTRL -.->|"경로 규칙 반영"| ALB
+    ALB -->|"웹 페이지"| NEXT["관리자 웹 · Next.js"]
+    ALB -->|"/api"| GW["Spring Cloud Gateway"]
+    NEXT -->|"서버 렌더링용 API 조회"| GW
+    GW -->|"공통 API"| COMMON["중앙 서비스"]
+    GW -->|"서울 코드"| SEOUL["서울 서비스"]
+    GW -->|"대전 코드"| DAEJEON["대전 서비스"]
 ```
 
-서울에서 자전거를 대여할 때의 요청 경로입니다. 예시에서 서울의 지자체 코드는 `001`입니다.
+실선은 요청 경로, 점선은 설정이 적용되는 관계를 나타냅니다. 서울의 지자체 코드를 `001`로 가정하면 대여 요청은 다음 순서로 처리됩니다.
 
-1. 시민 앱이 `/api/t/001/rentals`로 요청합니다. CloudFront가 API 요청을 API Gateway로 보냅니다.
-2. API Gateway가 인증과 호출량을 제어하고 VPC Link를 통해 내부 ALB로 전달합니다.
-3. 내부 ALB는 서울 대여 경로와 일치하는 규칙을 찾아 해당 Service에 연결된 Pod로 요청을 보냅니다.
-4. 서울 Rental은 요청자의 권한을 확인한 뒤 중앙 Rental을 통해 전국 중복 대여 여부를 확인합니다. 이미 대여 중인 사용자의 요청은 거절합니다. 대여 조건을 충족하면 Billing에 이용권 사용을 요청합니다.
-
-Ingress에는 경로와 대상 Service의 관계를 선언합니다. AWS Load Balancer Controller가 이 규칙을 ALB에 반영합니다. 위 그림에서 점선은 설정 반영, 실선은 사용자 요청을 뜻합니다. 관리자 웹이 서버에서 데이터를 조회할 때도 API Gateway를 호출합니다.
+1. 시민 앱이 `/api/t/001/rentals`를 호출합니다. CloudFront에 연결한 AWS WAF는 요청 빈도를 제한하고, `/ops`와 그 하위 경로는 허용된 네트워크에서만 접근하도록 합니다.
+2. CloudFront가 VPC 오리진을 통해 요청을 내부 ALB로 보냅니다. ALB는 API 요청을 중앙 워커의 Spring Cloud Gateway로, 웹 페이지 요청을 Next.js로 전달합니다. Next.js도 서버 렌더링에 필요한 데이터를 게이트웨이에서 조회합니다.
+3. Spring Cloud Gateway가 인증·인가, 세션과 호출 한도를 확인합니다. 지자체 코드와 업무 경로를 보고 `001`의 대여 요청을 서울 Rental Service로 보냅니다. 공통 API는 지자체 코드 없이 중앙 서비스로 연결합니다.
+4. 서울 Rental은 중앙 Rental을 통해 전국 중복 대여 여부를 확인합니다. 이미 대여 중이면 요청을 거절하고, 조건을 충족하면 Billing에 이용권 사용을 요청합니다. 결제 승인·취소·환불은 Payment가 담당합니다.
 
 ### 내부 ALB 하나를 공유하는 기준
 
-공통·지역별 Ingress를 하나의 [IngressGroup](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#ingressgroup)으로 묶습니다. 아래는 같은 리스너를 사용하는 설정 예시입니다.
-
-- **공유 설정** — 모든 Ingress에 `alb.ingress.kubernetes.io/group.name: moduta-demo`와 `alb.ingress.kubernetes.io/scheme: internal`을 지정합니다. 그룹에 참여할 Ingress의 생성·수정 권한은 신뢰할 수 있는 배포 주체로 제한합니다.
-- **경로 우선순위** — `alb.ingress.kubernetes.io/group.order`는 작은 값부터 적용됩니다. 서울 대여 API(`10`), 대전 대여 API(`20`), 중앙 API(`100`), 관리자 웹의 기본 경로 `/`(`900`) 순으로 평가하도록 Ingress를 분리합니다.
-- **배포 후 확인** — 같은 그룹의 Ingress에 동일한 ALB DNS 이름이 표시되는지 확인합니다. 서울과 대전의 지자체 코드로 각각 대여 API를 호출하고, 요청 로그에서 해당 지역 Service에 연결된 Pod가 처리했는지 확인합니다. `/` 요청은 관리자 웹으로 전달돼야 합니다.
+- **웹과 API 구분** — AWS Load Balancer Controller가 공통 Ingress 규칙을 내부 ALB에 반영합니다. `kubernetes/ingress/api.yaml`의 `/api` 경로를 `Prefix`로 지정해 Spring Cloud Gateway에 연결하고, `kubernetes/ingress/web.yaml`의 기본 경로 `/`는 Next.js에 연결합니다.
+- **같은 ALB 사용** — 두 Ingress에 같은 [IngressGroup](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#ingressgroup) 이름(`alb.ingress.kubernetes.io/group.name: moduta-demo`)과 `alb.ingress.kubernetes.io/scheme: internal`을 지정합니다. 같은 리스너에서 `alb.ingress.kubernetes.io/group.order`를 API `10`, 웹 `900`으로 지정해 API를 먼저 평가합니다. Ingress 변경 권한은 신뢰할 수 있는 배포 주체로 제한합니다.
+- **지역 구분** — 지역별 경로는 `kubernetes/common/gateway/routes.yaml`에서 관리합니다. 배포 후 두 Ingress의 ALB DNS 이름이 같은지 확인하고, 서울·대전 요청이 게이트웨이를 거쳐 각 지역의 Service에 도착하는지 로그로 확인합니다.
 
 ## EKS 워크로드 배치
 
 | 노드 그룹 | 주요 워크로드 | 배치 기준 |
 | --- | --- | --- |
-| 중앙 | 중앙 Rental(전국 중복 대여 확인), Billing(이용권·결제), 계정, 테넌트, 정책, 정산, 마일리지 | `kubernetes/common/`에서 한 번 배포 |
+| 중앙 | Spring Cloud Gateway, 중앙 Rental(전국 중복 대여 확인), Billing(이용권·미납 청구), Payment(결제 승인·취소·환불), 계정, 테넌트, 정책, 정산, 마일리지 | `kubernetes/common/`에서 한 번 배포 |
 | 서울 | 서울 Rental(대여·반납), 대여소, 자전거, 현장 운영, 신고, 외부 연동 | `kubernetes/overlays/seoul/`에서 서울 네임스페이스와 워커 지정 |
 | 대전 | 대전 Rental(대여·반납), 대여소, 자전거, 현장 운영, 신고, 외부 연동 | `kubernetes/overlays/daejeon/`에서 대전 네임스페이스와 워커 지정 |
 | AI | 서울 수요 예측, 대전 수요 예측, 마일리지 추천 | 모델별로 버전과 배포 대상 구분 |
-| 플랫폼 | Argo CD, Prometheus, Grafana, Cluster Autoscaler | 배포, 관측, 워커 확장 관리 |
+| 플랫폼 | AWS Load Balancer Controller, Argo CD, Prometheus, Grafana, Cluster Autoscaler | 배포, 관측, 워커 확장 관리 |
 
 네임스페이스는 리소스를 구분하고 노드 선택 조건은 Pod의 실행 위치를 정합니다. 복제본이 두 개이고 각 가용 영역에 여유 워커가 있을 때는 서로 다른 영역에 배치되는지 확인합니다. Kafka 전용 EC2는 EKS 워커 수에서 제외합니다.
 
 ## 지자체별 배포
 
-중앙 Rental과 Billing은 `kubernetes/common/kustomization.yaml`에서 관리합니다. 서울과 대전의 지역 Rental은 각 지역의 `kustomization.yaml`에서 같은 `kubernetes/base/rental/`을 참조하고, 지역별로 달라지는 값만 지정합니다.
+Spring Cloud Gateway, 중앙 Rental, Billing, Payment는 `kubernetes/common/kustomization.yaml`에서 관리합니다. 서울과 대전의 지역 Rental은 각 지역의 `kustomization.yaml`에서 같은 `kubernetes/base/rental/`을 참조하고, 지역별로 달라지는 값만 지정합니다.
 
 ### 서울만 변경하기
 
@@ -160,7 +157,6 @@ images:
     newTag: "a1b2c3d"
 patches:
   - path: patch-node.yaml
-  - path: patch-ingress.yaml
 ```
 
 `rental`과 `a1b2c3d`는 예시입니다. 실제로는 기본 Deployment에 쓴 이미지 이름과 ECR에 발행한 커밋 태그를 사용합니다. `argocd/apps/seoul.yaml`의 배포 경로는 `kubernetes/overlays/seoul`입니다.
@@ -169,8 +165,8 @@ patches:
 | --- | --- | --- |
 | 서울 대여 서비스 버전 | `overlays/seoul/kustomization.yaml` | 서울 Rental 이미지만 변경되고 대전·중앙 Rental의 이미지 태그와 최종 YAML은 동일 |
 | 모든 지역의 기본 상태 검사 주기 | `base/rental/deployment.yaml` | 기본값을 쓰는 지역에만 반영되고 개별 지정값은 유지 |
-| 대전의 요청 경로 | `overlays/daejeon/patch-ingress.yaml` | 대전 대여 서비스에만 연결되고 서울 경로는 유지 |
-| 새 지자체 참여 | 해당 지역의 overlay와 Argo CD Application | 기존 지역 설정은 유지되고 새 지역의 경로·격리·노드 용량 충족 |
+| 대전의 요청 경로 | `common/gateway/routes.yaml` | 대전 경로가 대전 Service에 연결되고 서울·공통 경로는 유지 |
+| 새 지자체 참여 | 새 지역의 overlay, 게이트웨이 경로와 Argo CD Application | 기존 지역 설정은 유지되고 새 지역의 경로·격리·노드 용량 충족 |
 
 위 표의 상대 경로는 `kubernetes/` 기준입니다. 지역별로 값을 지정하면 해당 값이 기본값보다 우선합니다. PR마다 중앙과 각 지역의 최종 YAML을 생성하고 변경 전후를 비교하도록 `.github/workflows/manifests-check.yml`을 추가할 예정입니다.
 
@@ -216,10 +212,12 @@ AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 
 
 | 시나리오 | 통과 기준 |
 | --- | --- |
+| 진입 경로와 접근 제한 | 웹 요청은 Next.js에 도착하고 두 지역의 API 요청은 게이트웨이를 거쳐 각 지역으로 전달됨. 허용망 밖의 `/ops` 접근과 한도 초과 요청은 WAF에서 차단 |
+| 게이트웨이 이중화 | 부하 시험 때 중앙 워커 두 대에 게이트웨이 Pod를 가용 영역별로 하나씩 배치하고, 한 Pod를 중단해도 다른 Pod로 API 요청이 전달됨 |
 | 서울 대여와 반납 | 같은 대여소의 자전거 재고가 5대 → 4대 → 5대로 변경 |
 | 지역 간 중복 대여 | 서울 대여 중 동일 사용자의 대전 대여는 거절되고 대전 재고와 이용권 사용 횟수는 그대로 유지 |
 | 지자체 격리 | 서울의 재고 변경이 대전에 반영되지 않고, 서울 전용 관리자 권한으로 대전 관리 API 접근 불가 |
-| 이벤트 재처리 | Kafka 복구 후 누락된 이벤트가 처리되고 동일 반납 건의 마일리지는 한 번만 적립 |
+| 이벤트 재처리 | Kafka 재시작 후 보관한 볼륨의 미처리 이벤트를 소비하고 동일 반납 건의 마일리지는 한 번만 적립 |
 | 부하와 회복 | Prometheus와 Grafana에서 응답 시간·오류율·Pod 수·워커 수가 부하 해제 후 기준 수준으로 복귀 |
 
 부하 시험에서는 HPA의 Pod 복제본 수와 Cluster Autoscaler의 워커 수를 구분해 관찰합니다. 응답 시간과 오류율의 수치 기준은 시험 전에 확정합니다.
@@ -230,6 +228,7 @@ AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 
 | --- | --- | --- |
 | 특정 지역의 새 이미지 | 해당 지역의 이미지 태그를 직전 정상 SHA로 복원 | 해당 지역의 롤아웃과 API 응답 |
 | 공통 YAML 변경 | 문제가 된 `base/` 변경을 복원 | 모든 지역의 최종 YAML과 영향받은 서비스 |
+| 게이트웨이 경로 변경 | `common/gateway/routes.yaml`의 해당 경로를 직전 정상 설정으로 복원 | 중앙·서울·대전 API의 수신 서비스와 웹 응답 |
 | AI 모델 교체 | 해당 모델의 S3 경로를 직전 검증 버전으로 복원 | 로드한 모델 버전과 예측 결과 |
 
 모든 복구 PR에서 `main`과의 전체 차이를 확인합니다. 복구 범위 밖의 변경이 섞여 있으면 병합을 보류합니다. 복구 후에는 [배포 완료 기준](#배포-완료-기준)을 다시 검사합니다.
@@ -245,7 +244,7 @@ AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 
 
 ## 비용 관리
 
-2027년 1월 12일 코드 동결 후 부트캠프 AWS(`demo`)에서 EC2를 **6일간 총 53시간** 가동한다고 가정했습니다. **EC2와 EBS 예상 비용은 세전 36.51 USD**입니다.
+2027년 1월 12일 코드 동결 후 부트캠프 AWS(`demo`)에서 EC2를 **6일간 총 53시간** 가동합니다. Kafka의 이벤트 로그를 시험 기간 내내 보관하는 운영안은 **세전 207.91 USD**로, v0.34 신청 견적보다 0.55 USD 높습니다.
 
 | 일정 (한국 시간) | 작업 | EC2 구성 | 가동 시간 |
 | --- | --- | --- | ---: |
@@ -254,18 +253,25 @@ AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 
 | 1월 19~20일 매일 17:00–18:00 | 기본 용량 복원 및 서비스 점검 | EKS 워커 5대 + Kafka 1대 | 2시간 |
 | 1월 21일 09:00–17:00 | 최종 검증, 시연 자료 인계 및 자원 정리 | EKS 워커 5대 + Kafka 1대 | 8시간 |
 
-- **일반 운영 37시간 · 20.06 USD**에는 부하 시험 후 기본 용량으로 복원하는 2시간이 포함됩니다.
-- **부하 테스트 16시간 · 16.45 USD**에는 추가 워커 5대를 16시간 모두 가동하는 비용이 포함됩니다. 분산 배치 시험은 각 노드 그룹의 두 가용 영역에 워커가 한 대씩 배치된 상태에서 진행합니다.
+평시에는 5개 노드 그룹에 워커를 한 대씩 둡니다. 부하 시험 중에는 그룹별로 최대 두 대까지 늘려 가용 영역 간 분산을 검증합니다. 야간과 1월 16~18일은 EC2 가동 시간에서 제외하며, 리허설과 발표에는 녹화 자료를 사용합니다.
 
-2026년 12월 17일 서울 리전 견적 단가를 적용하고, 인스턴스당 gp3 30GB를 표의 가동 시간만큼 사용하는 것으로 계산했습니다. 야간과 1월 16~18일은 EC2 가동 시간에서 제외했습니다. 리허설과 최종 발표에는 녹화 자료를 사용합니다.
+### Kafka 볼륨 보관에 따른 비용 차이
 
-**AWS 전체 비용**은 EKS 클러스터, RDS, Redis, 내부 ALB, NAT 게이트웨이 등의 유지 시간과 실제 저장·전송량을 반영해 별도로 산정합니다. 동결 전 개인 계정(`sandbox`)의 검증 비용은 제외합니다.
+| 산정 기준 | Kafka EC2 | Kafka gp3 30GB | EC2·EBS 소계 | 공통 인프라 | 세전 합계 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| v0.34 신청 견적 · 작업 후 볼륨 삭제 | 53시간 | 53시간 · 0.19 USD | 36.51 USD | 170.85 USD | 207.36 USD |
+| 운영안 · Kafka 볼륨 유지 | 53시간 | 200시간 · 0.74 USD | 37.06 USD | 170.85 USD | **207.91 USD** |
+
+- **신청 견적** — 2026년 12월 18일 산출서 기준으로 일반 운영 37시간(20.06 USD)과 부하 테스트 16시간(16.45 USD)을 합산했습니다. 부하 비용에는 추가 워커 5대가 포함됩니다.
+- **운영안** — EKS 워커는 매일 작업이 끝나면 인스턴스를 종료하고 연결한 볼륨도 삭제하는 조건입니다. Kafka 전용 EC2는 작업 후 중지하고 같은 gp3 볼륨을 1월 13일 09시부터 21일 17시까지 유지합니다. 최종 복구 시험과 자료 인계 후 볼륨을 삭제합니다.
+- **계산 방법** — [gp3 저장 비용](https://aws.amazon.com/ebs/pricing/)은 EC2가 멈춘 시간에도 발생합니다. 서울 리전 견적 단가(GB당 월 0.0912 USD)를 적용합니다. 산출서와 같이 월 730시간 기준으로 환산한 값을 소수 셋째 자리에서 반올림합니다. `30 × 0.0912 × round(200/730, 2) ≈ 0.74 USD`입니다. 신청 견적에 포함된 0.19 USD(일반 0.14 + 부하 0.05)를 이 금액으로 교체합니다.
+- **공통 인프라** — EKS, 내부 ALB, NAT, WAF 등의 월 기준 비용과 RDS, Redis, CloudFront, S3, ECR 비용을 한 번만 합산합니다. RDS 인스턴스와 Redis 노드는 53시간, RDS 저장소는 월 기준으로 계산했습니다. Spring Cloud Gateway와 Next.js는 기존 워커를 사용합니다. 동결 전 개인 계정(`sandbox`)의 비용은 제외합니다.
 
 ## 협업과 운영 원칙
 
 - AWS 인증 정보, 실제 비밀 값, Terraform 상태 파일과 저장한 실행 계획은 Git에 올리지 않습니다.
 - 사전 검증을 마치면 시험 자원을 정리하고 남은 로드 밸런서, 볼륨, 공인 IP와 비용을 확인합니다.
-- 공통 YAML 변경 PR에는 전체 지자체의 변경 결과를 첨부합니다. 지역별 변경 PR에는 다른 지역에 영향이 없음을 기록합니다.
-- 기존 [도시별 배포 전략 초안](https://github.com/MoDuTa/infra/blob/7f48fcc34d909b5fa04533a989600ae5b268f220/docs/deployment.md)의 Helm 예시는 이전 설계입니다. 새 서비스의 배포 설정은 v2의 Kustomize 구조를 따릅니다.
+- 공통 YAML 변경 PR에는 중앙과 전체 지자체의 변경 결과를 첨부합니다. 지역별 변경 PR에는 다른 지역에 영향이 없음을 기록합니다.
+- 기존 [도시별 배포 전략 초안](https://github.com/MoDuTa/infra/blob/7f48fcc34d909b5fa04533a989600ae5b268f220/docs/deployment.md)의 Helm 예시와 요청 경로는 이전 설계입니다. 요청 경로는 이 문서의 v0.34 기준을 따릅니다. 새 서비스의 배포 설정은 v2의 Kustomize 구조를 따릅니다.
 
 [팀 협업 규칙](https://github.com/MoDuTa/.github/blob/main/CONTRIBUTING.md) · [관리자 웹 CI](https://github.com/MoDuTa/admin-web/blob/develop/.github/workflows/ci.yml) · [AI 모델 관리](https://github.com/MoDuTa/ai-backend/blob/develop/README.md)
