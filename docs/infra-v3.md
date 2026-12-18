@@ -71,9 +71,9 @@ MoDuTa/infra/
 | `network/` | 서울 리전 VPC 1개, 두 가용 영역의 서브넷, 라우팅, NAT Gateway와 보안 그룹을 구성합니다. |
 | `iam/` | 이미지·모델 발행, 배포, 서비스 실행에 쓰는 역할을 분리하고 필요한 권한만 부여합니다. |
 | `eks/` | 서울·대전이 공유하는 EKS 1개와 중앙·서울·대전·AI·플랫폼 노드 그룹을 관리합니다. 통합 시 그룹당 워커 1대, 부하 시 최대 2대입니다. |
-| `gateway/` | CloudFront, AWS WAF Web ACL, 내부 ALB를 원본으로 사용하는 VPC Origin을 구성합니다. WAF는 과도한 요청과 비정상 요청을 차단합니다. |
+| `gateway/` | CloudFront, AWS WAF Web ACL, 내부 ALB를 원본으로 사용하는 VPC Origin을 구성합니다. CloudFront에 연결한 WAF가 과도한 API 요청과 외부 `/api/device/*` 요청을 차단합니다. |
 | `rds/` | PostgreSQL에 업무 데이터와 발행 대기 이벤트를 보관합니다. 반납 처리와 Outbox 저장의 원자성을 확인합니다. |
-| `redis/` | ElastiCache에 대여소별 재고를 캐시합니다. 지자체 코드와 대여소 ID를 조합해 키를 분리합니다. |
+| `redis/` | ElastiCache로 로그인 세션과 요청 횟수 제한을 관리합니다. 공통 규격의 지자체 상태 참고 조회는 Tenant 명세(D-TNT-15)와 대조해 캐시 사용 여부와 갱신 주체를 확정합니다. |
 | `kafka/` | EKS 밖의 Kafka 전용 EC2 1대와 gp3 볼륨을 관리합니다. 재시작 전후 로그 보존 조건과 최종 삭제 시점을 구분합니다. |
 | `ecr/` | 서비스별 Docker 이미지 저장소와 커밋 SHA 태그에 대한 발행·조회 권한을 관리합니다. |
 | `s3/` | 로컬 검증을 마친 모델을 버전별 경로에 보관합니다. 학습 데이터와 실험 기록은 배포에서 제외합니다. |
@@ -89,14 +89,21 @@ MoDuTa/infra/
 | `common/kustomization.yaml` | 중앙에 한 번 배포할 관리자 웹, Gateway, Account, Tenant, 중앙 Rental, Billing, Payment 등의 리소스를 묶습니다. |
 | `common/admin-web/` | SSR을 수행하는 Next.js 관리자 웹의 Deployment와 Service를 관리합니다. SSR 데이터도 Gateway를 통해 조회합니다. |
 | `common/gateway/routes.yaml` | 중앙 워커에서 동작하는 Spring Cloud Gateway의 경로 설정입니다. 앞의 `/api`를 제거하고 공통·지자체별 업무에 따라 전달할 서비스를 선택합니다. |
-| `base/rental/`, `base/station/` | 여러 지역에서 재사용할 지역 대여·반납 서비스와 대여소 서비스의 공통 YAML입니다. 전국 중복 대여를 확인하는 중앙 Rental은 `common/`에 둡니다. |
+| `base/rental/`, `base/station/` | 지역 대여·반납 서비스와 대여소 서비스의 공통 YAML입니다. Station은 Rental의 `EV-RNT-05`를 받아 지자체·대여소별 재고를 저장합니다(F-STN-06). 전국 중복 대여를 확인하는 중앙 Rental은 `common/`에 둡니다. |
 | `overlays/seoul/`, `overlays/daejeon/` | 각 지자체가 사용할 기본 리소스를 선택하고 네임스페이스, 이미지 태그와 노드 조건 차이만 적용합니다. |
 | `ingress/api.yaml` | 공통 내부 ALB의 `/api` 경로를 `Prefix`로 지정해 접두사를 유지한 채 Gateway로 전달합니다. |
 | `ingress/web.yaml` | 같은 ALB의 기본 `/` 요청을 Next.js로 보냅니다. 두 Ingress는 동일한 그룹과 `internal` 스킴을 사용합니다. API 우선순위 10, 웹 900은 예시입니다. |
 | `ai/` | 서울·대전 수요 예측과 공용 마일리지 추천의 실행 이미지와 S3 모델 경로를 각각 관리합니다. |
 | `monitoring/` | Prometheus의 지표 수집과 Grafana 대시보드를 관리합니다. 서비스별 오류율·응답 시간, Pod 수와 워커 수를 비교합니다. |
 
-Terraform의 `gateway/`는 AWS 진입점을 구성합니다. Kubernetes의 `common/gateway/`는 인증·인가, 세션 확인, 호출 제한, 라우팅을 담당하는 애플리케이션 설정입니다. 관리자 접근은 계정 인증과 역할·소속 검증으로 통제합니다. [WAF·운영진·단말 통신의 협의 범위](../README.md#관리자와-단말-접근-정책)를 구현 전에 확인합니다.
+### 요청 경로와 접근 정책
+
+[README의 요청 경로도](../README.md#요청이-서비스에-도달하는-과정)에서 실선은 요청, 점선은 설정 관계입니다. Terraform의 `gateway/`가 CloudFront와 WAF를 연결합니다. 허용된 외부 요청만 VPC Origin을 통해 내부 ALB에 도달합니다. Kubernetes의 `common/gateway/`는 Spring Cloud Gateway의 인증·인가, 활성 세션 확인, 호출 제한과 라우팅을 설정합니다.
+
+- **시민 대여** — 로그인한 시민의 `/api/me/rental/...` 요청에서 인증 정보와 `X-Tenant-ID: 001`을 Gateway까지 전달합니다. `001`은 서울을 가정한 예시이며 권한 검증은 별도로 합니다. ALB는 경로를 유지하고 Gateway가 선두 `/api`만 한 번 제거합니다.
+- **관리자** — 일반 관리자 웹과 플랫폼 운영진 전용 `/api/ops/*` 모두 고정 IP·허용 IP 대역 제한을 두지 않으며 VPN을 전제하지 않습니다. 계정 인증, 역할 기반 인가, 소속 지자체 및 데이터 접근 권한 검증을 적용합니다. 운영진 API는 운영진 역할과 해당 작업 권한을 요구합니다.
+- **AWS WAF** — Rate-based Rule로 과도한 API 요청을 차단하고 URI Path 규칙으로 외부 `/api/device/*` 접근을 차단합니다. 차단 임계치와 세부 탐지 조건은 협의 중입니다. Web ACL 1개, 규칙 2개, 월 요청 120만 건으로 [신청 견적](../README.md#공통-인프라)의 WAF 7.72 USD와 세전 총액 206.04 USD를 유지합니다.
+- **내부 단말 통신** — 실물 단말 도입 전까지 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Gateway로 직접 요청합니다. 백엔드 D-GWY-15·16은 [최신 접근 정책](../README.md#관리자와-단말-접근-정책)에 맞게 운영진 IP 제한 문구를 갱신해야 합니다.
 
 ### 공통 YAML과 지역별 차이
 
@@ -121,7 +128,7 @@ Terraform의 `gateway/`는 AWS 진입점을 구성합니다. Kubernetes의 `comm
 | 경로 | 역할과 구현 상태 |
 | --- | --- |
 | `argocd/apps/` | 구현 예정. Argo CD Application마다 승인된 `infra/main` 경로와 배포 대상을 연결합니다. `argocd/apps/seoul.yaml`은 `kubernetes/overlays/seoul`과 서울 네임스페이스를 지정합니다. |
-| `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 중앙·지역별 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
+| `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 아래 여섯 배포 경로의 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
 | `scripts/` | 구현 예정. 초기 구성과 배포 확인을 자동화합니다. `smoke-test.sh`는 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
@@ -135,6 +142,8 @@ Terraform의 `gateway/`는 AWS 진입점을 구성합니다. Kubernetes의 `comm
 
 깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 초기화 시 공급자와 모듈을 내려받을 수 있어야 합니다.
 
+`common/`, 두 지자체의 overlay, `ai/`, `ingress/`, `monitoring/`은 각각 독립적인 배포 단위입니다. 여섯 경로에 각각 `kustomization.yaml`을 두고 `argocd/apps/`의 Application별 `spec.source.path`와 아래 렌더링 경로를 일치시킵니다. `base/`는 overlay가 참조하고, 별도 배포하는 세 경로는 `common/`과 overlay에 중복 포함하지 않습니다.
+
 ```sh
 terraform fmt -check -recursive terraform
 terraform -chdir=terraform/environments/sandbox init -backend=false
@@ -145,9 +154,18 @@ terraform -chdir=terraform/environments/demo validate
 kubectl kustomize kubernetes/common
 kubectl kustomize kubernetes/overlays/seoul
 kubectl kustomize kubernetes/overlays/daejeon
+kubectl kustomize kubernetes/ai
+kubectl kustomize kubernetes/ingress
+kubectl kustomize kubernetes/monitoring
 ```
 
-PR 이전과 이후에 각각 렌더링한 결과에서 네임스페이스, 이미지, 노드 조건, Service 선택자와 포트를 대조합니다. 공통 파일을 수정했으면 모든 참조 지역을 비교하고, 지역별 변경은 대상 밖의 YAML이 같은지 확인합니다.
+PR 전후에 여섯 경로를 각각 렌더링합니다. 명령이 실패하거나 출력이 비어 있거나 변경하려던 리소스에 차이가 없으면 검증 실패로 처리합니다.
+
+| 변경 대상 | 렌더링 결과 비교 |
+| --- | --- |
+| 공통 기본값과 지역별 설정 | 네임스페이스, 이미지, 노드 조건, Service 선택자와 포트를 대조합니다. 기본값 변경은 모든 참조 지역을 확인하고 지역별 변경은 대상 밖의 YAML이 같은지 확인합니다. |
+| 서울 예측 모델만 교체 | `ai/` 출력에서 서울 예측 Deployment의 Pod 템플릿이 참조하는 S3 모델 경로가 지정한 새 버전으로 바뀌어야 합니다. 대전 예측·공용 추천 모델 경로와 모든 이미지, 다른 다섯 경로의 출력은 그대로여야 합니다. |
+| Ingress와 모니터링 | `ingress/`에서 웹·API 경로와 우선순위, 대상 Service를 확인합니다. `monitoring/`에서 수집 대상과 대시보드 설정을 대조합니다. |
 
 ### 동결 후 승인된 환경에서 확인할 항목
 
@@ -155,3 +173,13 @@ PR 이전과 이후에 각각 렌더링한 결과에서 네임스페이스, 이�
 - `develop → main` PR의 전체 diff에서 미승인 변경을 확인합니다. 다른 지역의 미배포 변경이 섞이면 병합을 보류합니다.
 - Argo CD의 승인 커밋·`Synced`·`Healthy`, 새 Pod의 `Ready`와 실행 버전을 확인합니다. 모델은 로드된 버전도 확인한 후 실제 응답을 검증합니다.
 - 실패하면 [원인별 복구 절차](../README.md#장애가-발생하면)에 따라 대상 이미지 태그, 공통 설정, Gateway 경로 또는 모델 경로를 복원하고 다른 지역의 버전을 다시 대조합니다.
+
+### 통합 시험과 일일 복원
+
+[통합·부하 시험 기준](../README.md#통합부하-시험)에 따라 실제 요청 경로와 실행 상태를 확인합니다.
+
+- **인증과 라우팅** — CloudFront부터 Gateway까지 인증 정보와 `X-Tenant-ID`의 전달 및 `/me/rental/...` 수신을 확인합니다. 관리자 웹과 운영진 API는 접속 IP가 바뀌어도 동일한 권한을 적용합니다. 일반 관리자의 운영진 API 호출과 허가받지 않은 타 지자체 데이터 접근은 거절합니다.
+- **WAF와 단말** — 합의한 조건에서 정상 API는 통과하고 과도한 API 요청과 외부 `/api/device/*` 단건은 WAF에서 차단됩니다. 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Gateway로 통신해야 합니다.
+- **지역별 재고** — 서울 대여·반납 전후 Station 조회에서 서울 수량이 변해도 대전의 같은 번호 대여소 수량은 유지되어야 합니다.
+- **Gateway 장애** — 통합 시험은 중앙 워커 1대의 축소 구성입니다. 장애 시험 전 노드의 `topology.kubernetes.io/zone`과 Pod의 배치 노드를 대조합니다. 서로 다른 두 AZ마다 중앙 워커 1대 이상과 Gateway Pod 1개 이상이 각각 `Ready`일 때만 시작합니다(D-GWY-13). 같은 AZ에 두 Pod가 몰리면 시험을 보류합니다.
+- **자원 복원** — 부하 해제 후 기본 워커 5대 복귀를 확인한 뒤 [시험일별 종료와 복원](../README.md#시험일별-종료와-복원)을 따릅니다. 시험 사이 149시간의 자원 유지 여부, Kafka 미처리 이벤트, Redis 세션·호출 제한 초기화 결과를 기록합니다.
