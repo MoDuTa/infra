@@ -1,0 +1,29 @@
+# Terraform working data, account settings and saved plans
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfstate.d/
+*.tfvars
+*.tfvars.json
+*.tfbackend
+*.tfplan
+*.tfplan.*
+*.plan
+tfplan
+tfplan.*
+crash.log
+crash.*.log
+*.tflog
+.terraformrc
+terraform.rc
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+
+# Credentials and local environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
