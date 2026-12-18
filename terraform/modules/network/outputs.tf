@@ -1,0 +1,16 @@
+output "vpc_id" {
+  description = "환경별 VPC ID"
+  value       = aws_vpc.this.id
+}
+
+output "workload_subnet_ids" {
+  description = "EKS와 내부 ALB에 사용할 프라이빗 서브넷 ID"
+  value       = [for index in keys(module.layout.subnets) : aws_subnet.this["workload-${index}"].id]
+  depends_on  = [aws_route_table_association.this, aws_route.workload, aws_default_security_group.this]
+}
+
+output "data_subnet_ids" {
+  description = "RDS와 Redis에 사용할 격리 서브넷 ID"
+  value       = [for index in keys(module.layout.subnets) : aws_subnet.this["data-${index}"].id]
+  depends_on  = [aws_route_table_association.this, aws_default_security_group.this]
+}
