@@ -29,5 +29,7 @@ reviews:
         lint나 포맷터로 검증 가능한 단순 스타일 및 작업 중 커밋 메시지 형식은 중복 지적하지 마세요.
         PR 제목은 Conventional Commits를 사용하며 WBS 번호를 강제하지 않습니다.
         API·이벤트·데이터 계약 변경 시 관련 명세와 실패 경로 테스트를 확인하세요.
+        Kubernetes 설정에서 기관·환경 간 격리, 최소 권한, Vault 등에서의 시크릿 주입과 평문 노출 여부를 확인하세요.
+        검증용 Helm 차트와 서비스 배포용 Kustomize 설정을 구분하고 변경에 따른 배포 검증·롤백 방법을 살펴보세요.
 chat:
   auto_reply: true
