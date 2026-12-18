@@ -2,7 +2,7 @@
 
 모두타는 여러 지자체의 공공자전거를 한곳에서 운영하는 플랫폼입니다. 이 저장소는 시민 앱, 재배치 기사 앱, 관리자 웹을 지원하는 **AWS 인프라와 지자체별 서비스 배포 설정**을 관리합니다.
 
-서울과 대전은 AWS 서울 리전의 EKS 클러스터 하나를 공유하도록 설계했습니다. 계정·결제 등 중앙 서비스는 한 번만 배포하고, 대여·반납과 대여소 관리는 지자체별로 배포합니다. 서울의 대여 서비스만 업데이트해도 대전은 기존 버전을 유지합니다.
+서울과 대전은 AWS 서울 리전의 EKS 클러스터 하나를 공유하도록 설계했습니다. 중앙 서비스는 전국 중복 대여 확인과 이용권 처리를 맡고, 지자체별 서비스는 자전거 대여·반납과 대여소 관리를 맡습니다. 서울의 대여 서비스만 업데이트하면 대전과 중앙은 기존 버전을 유지합니다.
 
 > **개발 현황 · 2026년 12월 18일**<br>
 > 현재 GitHub Actions에서 PR 규칙과 관리자 웹 Helm 차트를 검사합니다. Terraform·Kustomize·Argo CD 연동은 구현 예정입니다. 부트캠프 AWS에는 **2027년 1월 12일로 예정된 코드 동결이 끝난 뒤** 배포합니다.
@@ -61,6 +61,7 @@ terraform -chdir=terraform/environments/sandbox validate
 terraform -chdir=terraform/environments/demo init -backend=false
 terraform -chdir=terraform/environments/demo validate
 
+kubectl kustomize kubernetes/common
 kubectl kustomize kubernetes/overlays/seoul
 kubectl kustomize kubernetes/overlays/daejeon
 ```
@@ -79,10 +80,10 @@ kubectl kustomize kubernetes/overlays/daejeon
 | `terraform/environments/sandbox/` | 사전 검증에 쓸 모듈과 계정별 상태 설정 |
 | `terraform/environments/demo/` | 실제 배포에 쓸 전체 모듈과 상태 설정 |
 | `terraform/modules/` | 두 환경에서 재사용할 AWS 자원별 코드 |
-| `kubernetes/common/` | 관리자 웹과 중앙 API처럼 한 번만 배포하는 서비스 |
+| `kubernetes/common/` | 관리자 웹, 중앙 Rental, Billing 등 한 번만 배포하는 서비스 |
 | `kubernetes/base/{rental,station}/` | 지자체마다 배포할 서비스의 기본 Deployment, Service, Ingress |
 | `kubernetes/overlays/{seoul,daejeon}/` | 각 지역이 사용할 서비스, 네임스페이스, 이미지 태그, 노드 조건, 요청 경로 |
-| `kubernetes/ingress/` | 관리자 웹과 중앙 API의 공통 진입 규칙 |
+| `kubernetes/ingress/` | 중앙 API와 관리자 웹의 Ingress를 각각 정의하고 지역별 Ingress와 같은 내부 ALB 사용 |
 | `kubernetes/ai/` | 서울·대전 수요 예측과 공용 마일리지 추천 서비스의 모델 경로 |
 | `kubernetes/monitoring/` | Prometheus 수집 설정과 Grafana 대시보드 |
 | `argocd/apps/` | Argo CD가 읽을 Git 경로와 배포 대상 네임스페이스 |
@@ -115,17 +116,25 @@ flowchart TD
 1. 시민 앱이 `/api/t/001/rentals`로 요청합니다. CloudFront가 API 요청을 API Gateway로 보냅니다.
 2. API Gateway가 인증과 호출량을 제어하고 VPC Link를 통해 내부 ALB로 전달합니다.
 3. 내부 ALB는 서울 대여 경로와 일치하는 규칙을 찾아 해당 Service에 연결된 Pod로 요청을 보냅니다.
-4. 백엔드는 요청자에게 허용된 지자체와 업무 범위를 확인한 뒤 대여를 처리합니다.
+4. 서울 Rental은 요청자의 권한을 확인한 뒤 중앙 Rental을 통해 전국 중복 대여 여부를 확인합니다. 이미 대여 중인 사용자의 요청은 거절합니다. 대여 조건을 충족하면 Billing에 이용권 사용을 요청합니다.
 
 Ingress에는 경로와 대상 Service의 관계를 선언합니다. AWS Load Balancer Controller가 이 규칙을 ALB에 반영합니다. 위 그림에서 점선은 설정 반영, 실선은 사용자 요청을 뜻합니다. 관리자 웹이 서버에서 데이터를 조회할 때도 API Gateway를 호출합니다.
+
+### 내부 ALB 하나를 공유하는 기준
+
+공통·지역별 Ingress를 하나의 [IngressGroup](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#ingressgroup)으로 묶습니다. 아래는 같은 리스너를 사용하는 설정 예시입니다.
+
+- **공유 설정** — 모든 Ingress에 `alb.ingress.kubernetes.io/group.name: moduta-demo`와 `alb.ingress.kubernetes.io/scheme: internal`을 지정합니다. 그룹에 참여할 Ingress의 생성·수정 권한은 신뢰할 수 있는 배포 주체로 제한합니다.
+- **경로 우선순위** — `alb.ingress.kubernetes.io/group.order`는 작은 값부터 적용됩니다. 서울 대여 API(`10`), 대전 대여 API(`20`), 중앙 API(`100`), 관리자 웹의 기본 경로 `/`(`900`) 순으로 평가하도록 Ingress를 분리합니다.
+- **배포 후 확인** — 같은 그룹의 Ingress에 동일한 ALB DNS 이름이 표시되는지 확인합니다. 서울과 대전의 지자체 코드로 각각 대여 API를 호출하고, 요청 로그에서 해당 지역 Service에 연결된 Pod가 처리했는지 확인합니다. `/` 요청은 관리자 웹으로 전달돼야 합니다.
 
 ## EKS 워크로드 배치
 
 | 노드 그룹 | 주요 워크로드 | 배치 기준 |
 | --- | --- | --- |
-| 중앙 | 계정, 테넌트, 정책, 결제, 정산, 마일리지 | 지자체가 공통으로 사용하는 기능 |
-| 서울 | 대여·반납, 대여소, 자전거, 현장 운영, 신고, 외부 연동 | 서울 네임스페이스와 서울 워커 선택 조건 |
-| 대전 | 대여·반납, 대여소, 자전거, 현장 운영, 신고, 외부 연동 | 대전 네임스페이스와 대전 워커 선택 조건 |
+| 중앙 | 중앙 Rental(전국 중복 대여 확인), Billing(이용권·결제), 계정, 테넌트, 정책, 정산, 마일리지 | `kubernetes/common/`에서 한 번 배포 |
+| 서울 | 서울 Rental(대여·반납), 대여소, 자전거, 현장 운영, 신고, 외부 연동 | `kubernetes/overlays/seoul/`에서 서울 네임스페이스와 워커 지정 |
+| 대전 | 대전 Rental(대여·반납), 대여소, 자전거, 현장 운영, 신고, 외부 연동 | `kubernetes/overlays/daejeon/`에서 대전 네임스페이스와 워커 지정 |
 | AI | 서울 수요 예측, 대전 수요 예측, 마일리지 추천 | 모델별로 버전과 배포 대상 구분 |
 | 플랫폼 | Argo CD, Prometheus, Grafana, Cluster Autoscaler | 배포, 관측, 워커 확장 관리 |
 
@@ -133,7 +142,7 @@ Ingress에는 경로와 대상 Service의 관계를 선언합니다. AWS Load Ba
 
 ## 지자체별 배포
 
-`common/`은 한 번 배포해 함께 쓰는 서비스입니다. `base/`는 지역마다 따로 배포할 서비스의 공통 정의입니다. 서울과 대전의 `kustomization.yaml`은 같은 대여 서비스 기본 폴더를 참조하고, 지역별로 달라지는 값만 지정합니다.
+중앙 Rental과 Billing은 `kubernetes/common/kustomization.yaml`에서 관리합니다. 서울과 대전의 지역 Rental은 각 지역의 `kustomization.yaml`에서 같은 `kubernetes/base/rental/`을 참조하고, 지역별로 달라지는 값만 지정합니다.
 
 ### 서울만 변경하기
 
@@ -158,12 +167,14 @@ patches:
 
 | 변경하려는 내용 | 수정 위치 | PR에서 확인할 결과 |
 | --- | --- | --- |
-| 서울 대여 서비스 버전 | `overlays/seoul/kustomization.yaml` | 서울 대여 이미지만 변경되고 대전의 최종 YAML은 동일 |
+| 서울 대여 서비스 버전 | `overlays/seoul/kustomization.yaml` | 서울 Rental 이미지만 변경되고 대전·중앙 Rental의 이미지 태그와 최종 YAML은 동일 |
 | 모든 지역의 기본 상태 검사 주기 | `base/rental/deployment.yaml` | 기본값을 쓰는 지역에만 반영되고 개별 지정값은 유지 |
 | 대전의 요청 경로 | `overlays/daejeon/patch-ingress.yaml` | 대전 대여 서비스에만 연결되고 서울 경로는 유지 |
 | 새 지자체 참여 | 해당 지역의 overlay와 Argo CD Application | 기존 지역 설정은 유지되고 새 지역의 경로·격리·노드 용량 충족 |
 
-위 표의 상대 경로는 `kubernetes/` 기준입니다. 지역별로 값을 지정하면 해당 값이 기본값보다 우선합니다. PR마다 각 지역의 최종 YAML을 생성하고 변경 전후를 비교하도록 `.github/workflows/manifests-check.yml`을 추가할 예정입니다.
+위 표의 상대 경로는 `kubernetes/` 기준입니다. 지역별로 값을 지정하면 해당 값이 기본값보다 우선합니다. PR마다 중앙과 각 지역의 최종 YAML을 생성하고 변경 전후를 비교하도록 `.github/workflows/manifests-check.yml`을 추가할 예정입니다.
+
+**서울만 배포한 뒤** 대전·중앙 Rental의 실행 이미지가 배포 전과 같은지 확인합니다. 서울에서 자전거를 대여 중인 사용자가 대전에서 추가 대여를 요청하면 거절되고, 기존 서울 대여는 유지돼야 합니다.
 
 신규 지역은 테넌트 등록과 데이터·정책 연동도 확인합니다. 전용 워커가 필요하면 Terraform의 노드 그룹 설정도 함께 검토합니다.
 
@@ -206,6 +217,7 @@ AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 
 | 시나리오 | 통과 기준 |
 | --- | --- |
 | 서울 대여와 반납 | 같은 대여소의 자전거 재고가 5대 → 4대 → 5대로 변경 |
+| 지역 간 중복 대여 | 서울 대여 중 동일 사용자의 대전 대여는 거절되고 대전 재고와 이용권 사용 횟수는 그대로 유지 |
 | 지자체 격리 | 서울의 재고 변경이 대전에 반영되지 않고, 서울 전용 관리자 권한으로 대전 관리 API 접근 불가 |
 | 이벤트 재처리 | Kafka 복구 후 누락된 이벤트가 처리되고 동일 반납 건의 마일리지는 한 번만 적립 |
 | 부하와 회복 | Prometheus와 Grafana에서 응답 시간·오류율·Pod 수·워커 수가 부하 해제 후 기준 수준으로 복귀 |
@@ -220,7 +232,16 @@ AI팀은 현재 로컬에서 모델을 학습·검증하고 MLflow로 실험을 
 | 공통 YAML 변경 | 문제가 된 `base/` 변경을 복원 | 모든 지역의 최종 YAML과 영향받은 서비스 |
 | AI 모델 교체 | 해당 모델의 S3 경로를 직전 검증 버전으로 복원 | 로드한 모델 버전과 예측 결과 |
 
-복구 PR에서도 `main`과의 전체 차이를 확인합니다. 다른 지역의 미배포 변경이 섞여 있으면 병합을 보류합니다. 복구 후에는 같은 배포 완료 기준을 다시 검사합니다.
+모든 복구 PR에서 `main`과의 전체 차이를 확인합니다. 복구 범위 밖의 변경이 섞여 있으면 병합을 보류합니다. 복구 후에는 [배포 완료 기준](#배포-완료-기준)을 다시 검사합니다.
+
+#### 대전 변경이 대기 중일 때 서울만 복구하는 예시
+
+[현재 PR 규칙](.github/workflows/pr-rules.yml)은 `develop → main` 배포만 허용합니다. 아래는 [장애 서비스 단독 롤백](docs/deployment.md#배포-전-팀이-결정할-항목)을 위해 **운영 전 팀 합의와 검증이 필요한 절차안**입니다.
+
+1. **배포 보류** — `main`과 `develop`의 전체 차이에 대전의 미배포 변경이 섞여 있으면 병합을 멈춥니다. 대전의 변경 커밋과 서울의 직전 정상 이미지 태그를 기록합니다.
+2. **복구 범위 분리** — `develop`에서 작업 브랜치를 만들어 대전 변경을 임시로 되돌리고 서울 Rental의 태그를 직전 정상 버전으로 복원합니다. 작업 PR을 검토한 뒤 `develop`에 반영합니다.
+3. **서울만 배포** — `develop → main` PR의 전체 차이와 최종 YAML을 다시 비교합니다. 서울 Rental 이미지 변경만 남았을 때 승인·검사를 거쳐 배포합니다. 서울이 정상화되고 대전·중앙 Rental의 버전은 그대로인지 확인합니다.
+4. **대전 변경 복원** — 서울 복구가 확인되면 기록한 대전 변경만 새 작업 PR로 `develop`에 다시 반영합니다. 서울의 정상 태그가 유지되는지 확인하고, 대전 배포는 별도 승인 후 진행합니다.
 
 ## 비용 관리
 
