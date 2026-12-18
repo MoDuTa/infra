@@ -39,8 +39,10 @@ resource "aws_vpc" "this" {
 # 새 VPC의 기본 보안 그룹에는 수신·송신 허용 규칙을 두지 않는다.
 # 워크로드별 규칙은 통신 대상과 포트가 확정될 때 전용 그룹에 부여한다.
 resource "aws_default_security_group" "this" {
-  vpc_id = aws_vpc.this.id
-  tags   = { Name = "${local.prefix}-default-deny" }
+  vpc_id  = aws_vpc.this.id
+  ingress = []
+  egress  = []
+  tags    = { Name = "${local.prefix}-default-deny" }
 }
 
 resource "aws_subnet" "this" {
