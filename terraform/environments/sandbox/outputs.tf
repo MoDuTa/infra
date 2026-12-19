@@ -12,3 +12,8 @@ output "data_subnet_ids" {
   description = "RDS와 Redis용 서브넷 ID"
   value       = module.network.data_subnet_ids
 }
+
+output "eks" {
+  description = "공유 클러스터와 워커 정보. EKS 비활성 시 null"
+  value       = one(module.eks)
+}

@@ -11,10 +11,11 @@ terraform {
 
 locals {
   environment = "sandbox"
+  aws_region  = "ap-southeast-2"
 }
 
 provider "aws" {
-  region              = "ap-northeast-2"
+  region              = local.aws_region
   allowed_account_ids = [var.aws_account_id]
 
   default_tags {
@@ -29,7 +30,38 @@ provider "aws" {
 module "network" {
   source             = "../../modules/network"
   environment        = local.environment
+  aws_region         = local.aws_region
   vpc_cidr           = var.vpc_cidr
   availability_zones = var.availability_zones
   enable_nat         = false
+}
+
+module "iam" {
+  source = "../../modules/iam"
+  count  = var.eks == null ? 0 : 1
+
+  environment        = local.environment
+  aws_region         = local.aws_region
+  aws_account_id     = var.aws_account_id
+  create_roles       = var.eks.create_roles
+  existing_role_arns = var.eks.existing_role_arns
+}
+
+module "eks" {
+  source = "../../modules/eks"
+  count  = var.eks == null ? 0 : 1
+
+  environment                = local.environment
+  aws_account_id             = var.aws_account_id
+  vpc_id                     = module.network.vpc_id
+  vpc_cidr                   = var.vpc_cidr
+  service_ipv4_cidr          = var.eks.service_ipv4_cidr
+  workload_subnet_ids        = module.network.workload_subnet_ids
+  data_subnet_ids            = module.network.data_subnet_ids
+  role_arns                  = module.iam[0].role_arns
+  admin_role_arn             = var.eks.admin_role_arn
+  operator_security_group_id = var.eks.operator_security_group_id
+  kubernetes_version         = var.eks.kubernetes_version
+  addon_versions             = var.eks.addon_versions
+  node_group_scaling         = var.eks.node_group_scaling
 }

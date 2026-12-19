@@ -8,7 +8,7 @@
 
 현재 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)을 검사하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
-아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. 현재 저장소에는 Terraform·Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트가 없습니다. 아래의 경로와 파일명은 구현 시 사용할 기준이며 존재하는 파일에만 링크를 걸었습니다.
+아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS는 기본 비활성이고 AWS 검증은 승인 후 진행합니다. Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
 
 ```text
 MoDuTa/infra/
@@ -52,15 +52,15 @@ MoDuTa/infra/
 
 ## Terraform 환경과 파일
 
-`terraform/`에서 AWS 자원을 정의합니다. `bootstrap/`은 공유 상태 저장소가 없을 때 최초 한 번 준비하는 구성입니다. `environments/`가 계정별 설정과 사용할 모듈을 선택하고, `modules/`는 두 환경에서 재사용할 자원 정의를 모읍니다.
+`terraform/`에서 AWS 자원을 정의합니다. `bootstrap/`은 환경별 상태 저장소가 없을 때 최초 한 번 준비하는 구성입니다. `environments/`가 계정별 설정과 사용할 모듈을 선택하고, `modules/`는 두 환경에서 재사용할 자원 정의를 모읍니다.
 
 - **2027년 1월 12일 코드 동결 전** — 두 환경 모두 코드 작성, 로컬 형식·정적 검증, Kubernetes YAML 렌더링 및 배포 자동화 설정 준비만 진행합니다. AWS 자원 생성과 실제 배포는 하지 않습니다.
-- **동결 이후** — 사용이 승인된 환경에서만 작업합니다. `environments/sandbox/`는 별도로 승인된 최소 범위의 사전 검증용, `environments/demo/`는 부트캠프 AWS 구축·통합·부하 시험용입니다. 계정별 인증 정보와 상태 저장 위치를 분리하고 실행 계획도 환경별로 새로 만듭니다.
+- **동결 이후** — 사용이 승인된 환경에서만 작업합니다. `environments/sandbox/`는 팀원 프리티어 프로젝트의 시드니(`ap-southeast-2`)에서 별도 승인 후 지원 서비스와 최소 자원을 확인하는 용도입니다. 전체 EKS 구축은 미정입니다. `environments/demo/`는 교육기관 AWS 서울(`ap-northeast-2`)에서 v0.34에 따라 구축하고 통합·부하 시험을 진행합니다. 계정별 인증 정보와 상태 저장 위치를 분리하고 실행 계획도 환경별로 새로 만듭니다.
 
 | 환경별 파일 | 역할 |
 | --- | --- |
-| `main.tf` | 해당 환경에 필요한 모듈을 호출하고 모듈 사이의 입력과 출력을 연결합니다. |
-| `variables.tf` | 리전, 네트워크 범위, 워커 용량 등 환경마다 달라지는 입력과 제약을 선언합니다. |
+| `main.tf` | 환경별 공급자 리전을 고정하고 필요한 모듈을 호출합니다. 모듈 사이의 입력과 출력을 연결합니다. |
+| `variables.tf` | 네트워크 범위, AZ, 워커 용량 등 환경마다 달라지는 입력과 제약을 선언합니다. |
 | `outputs.tf` | 다른 구성과 검증 단계에서 참조할 클러스터 식별자 등 필요한 출력만 정의합니다. |
 | `backend.tf` | 환경별 상태 저장 위치를 지정합니다. 실제 인증 정보와 상태 파일은 커밋하지 않습니다. |
 
@@ -68,7 +68,7 @@ MoDuTa/infra/
 
 | `terraform/modules/` 하위 | 맡는 자원과 검증 기준 |
 | --- | --- |
-| `network/` | 서울 리전 VPC 1개, 두 가용 영역의 서브넷, 라우팅, NAT Gateway와 보안 그룹을 구성합니다. |
+| `network/` | 환경별 리전에 VPC 1개, 두 가용 영역의 서브넷, 라우팅과 보안 그룹을 구성합니다. NAT Gateway와 EIP는 sandbox 0개, demo 1개씩입니다. |
 | `iam/` | 이미지·모델 발행, 배포, 서비스 실행에 쓰는 역할을 분리하고 필요한 권한만 부여합니다. |
 | `eks/` | 서울·대전이 공유하는 EKS 1개와 중앙·서울·대전·AI·플랫폼 노드 그룹을 관리합니다. 통합 시 그룹당 워커 1대, 부하 시 최대 2대입니다. |
 | `gateway/` | CloudFront, AWS WAF Web ACL, 내부 ALB를 원본으로 사용하는 VPC Origin을 구성합니다. CloudFront에 연결한 WAF가 과도한 API 요청과 외부 `/api/device/*` 요청을 차단합니다. |
@@ -129,14 +129,14 @@ MoDuTa/infra/
 | --- | --- |
 | `argocd/apps/` | 구현 예정. Argo CD Application마다 승인된 `infra/main` 경로와 배포 대상을 연결합니다. `argocd/apps/seoul.yaml`은 `kubernetes/overlays/seoul`과 서울 네임스페이스를 지정합니다. |
 | `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 아래 여섯 배포 경로의 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
-| `scripts/` | 구현 예정. 초기 구성과 배포 확인을 자동화합니다. `smoke-test.sh`는 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
+| `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
 서버 이미지는 서비스 저장소의 GitHub Actions에서 빌드해 ECR에 발행하고, 모델은 로컬 검증 후 GitHub Actions를 통해 S3에 올립니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
 
 ## 구현 후 검증
 
-이 절의 명령은 **설정 파일이 준비된 뒤** 사용할 예시입니다. 지금 실행 가능한 검사는 [README의 Helm 검증](../README.md#처음-시작하기)입니다.
+[Terraform 로컬 검사](../terraform/README.md#로컬-검사)와 [README의 Helm 검증](../README.md#처음-시작하기)은 지금 실행할 수 있습니다. Kustomize 명령은 설정 파일이 준비된 뒤 사용할 예시입니다.
 
 ### 코드 동결 전 로컬 검증
 

@@ -6,10 +6,10 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [Terraform 네트워크·IAM·EKS 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
 | 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
-| 구현 예정 | Terraform, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
+| 구현 예정 | 나머지 Terraform 모듈, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
 
 부트캠프 AWS는 **2027년 1월 12일 코드 동결과 사용 승인 후** 구축합니다. 신청한 시험 일정은 **6일간 51시간**, 신청 견적은 **세전 206.04 USD**입니다.
 
@@ -17,7 +17,7 @@
 
 ## 처음 시작하기
 
-현재 실행할 수 있는 검사는 관리자 웹 차트의 문법과 렌더링 검증입니다. Helm이 설치된 환경에서 저장소 루트 기준으로 실행합니다. 클러스터에 배포하지 않습니다.
+[Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 Helm으로 검사합니다. 두 검사 모두 AWS 자원을 생성하거나 클러스터에 배포하지 않습니다.
 
 ```sh
 helm lint --strict charts/admin-web
@@ -32,11 +32,16 @@ helm template admin-web charts/admin-web
 | 동결 시점 | 서비스·인프라 커밋과 검증된 모델 버전을 고정하고 부트캠프 AWS의 승인 범위, 권한, 할당량을 확인합니다. |
 | 동결과 승인 후 | 승인된 환경에서 해당 계정의 실행 계획을 새로 검토하고 네트워크·EKS·데이터 계층 구축, 배포, 통합·부하·복구 시험 순으로 진행합니다. |
 
-`sandbox`와 `demo`는 AWS 계정과 실행 환경입니다. 서울·대전은 서비스 대상 지자체입니다. 계정별 인증 정보·Terraform 상태·실행 계획을 분리합니다. `sandbox`도 동결 전에는 로컬 검증만 하며 실제 사용에는 별도 승인이 필요합니다. 구현 후 사용할 [정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
+서울·대전은 서비스 대상 지자체입니다. AWS 계정·리전·Terraform 상태·실행 계획은 [환경별로 분리](terraform/README.md#환경별-네트워크와-활성화)합니다. 동결 전에는 AWS에 접속하지 않고 정적 검사와 모의 테스트를 진행합니다.
+
+- **sandbox**는 팀원 프리티어 프로젝트에 할당된 시드니(`ap-southeast-2`)에서 별도 승인 후 지원되는 최소 자원만 확인합니다. NAT가 없으며 전체 EKS 구축 여부는 미정입니다.
+- **demo**는 교육기관 계정의 서울(`ap-northeast-2`)에서 통합·부하 시험을 진행합니다. 두 환경 모두 IAM과 EKS는 기본 비활성입니다.
+
+구현 후 사용할 [정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
 
 ## 요청이 서비스에 도달하는 과정
 
-AWS 서울 리전(`ap-northeast-2`)에서 VPC 1개와 가용 영역(AZ) 2개를 사용합니다. **실선은 요청이 이동하는 경로**, 점선은 설정을 적용하는 관계입니다. 아래는 v0.34의 요청 경로입니다.
+실제 배포 환경인 `demo`는 AWS 서울 리전(`ap-northeast-2`)에서 VPC 1개와 가용 영역(AZ) 2개를 사용합니다. **실선은 요청이 이동하는 경로**, 점선은 설정을 적용하는 관계입니다. 아래는 v0.34의 요청 경로입니다.
 
 ```mermaid
 flowchart TD
