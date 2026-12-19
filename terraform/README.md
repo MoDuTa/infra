@@ -22,9 +22,9 @@ git diff --cached --check
 ```
 
 - `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
-- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사)를 합성한 계획 데이터로 수행한다. 이후 network, iam, eks, ecr, s3, rds, redis와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
+- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사)와 [RDS 변경 회귀 검사](../scripts/test_rds_changes.py)를 합성한 계획 데이터로 수행한다. 단독 실행은 `python3 -B scripts/test_eks_replacement.py`와 `python3 -B scripts/test_rds_changes.py`를 사용한다. 이후 network, iam, eks, ecr, s3, rds, redis와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
-- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결 검사 다섯 건만 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
+- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결, 스냅샷 회차 변경 전후 DB ID 검사에 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
 ## 이미지와 모델 저장소 활성화
 
@@ -85,11 +85,18 @@ redis = {
 
 sandbox는 [별도 사양을 지정한 모의 입력](environments/sandbox/tests/data.tftest.hcl)을 참고한다. 무료 제공이나 계정별 생성 가능 여부는 미확정이다. [demo 조합 검사](environments/demo/tests/data.tftest.hcl)와 같이 두 모듈을 함께 켜도 자동으로 EKS 접근이 열리지 않는다.
 
+### 데이터 계층 검증과 운영
+
+- **배포 전 필수** — AWS 사용 승인 이후 [RDS 전체 저장 계획 검사](modules/rds/README.md#배포-전-필수-변경-검사)를 통과한 동일 계획만 검토한다. 기존 용량의 10% 미만 증설·축소 및 실제 백업 시간 중복을 차단한다. 생성 시에는 리전별 배정 구간에 연속 30분을 확보한다.
+- [PostgreSQL 실행·마이그레이션 권한](modules/rds/README.md#계정-발급과-권한-시험-기준)을 분리하고 다른 서비스·지자체 접근 거부를 복원 후에도 재검증한다.
+- Redis는 전용 `redis7` 그룹과 `noeviction`을 사용한다. [권한표와 장애 시험](modules/redis/README.md#용도별-접근-권한)에서 메모리 부족 시 로그인·인증번호 한도 증가 실패와 세션 검증 후 대여 사전 조회 장애를 구분한다.
+- F-TNT-13·D-TNT-14에 따라 Tenant만 Redis의 지자체 상태를 갱신하고 지도 조회에서 참고한다. 일반 지도·검색 캐시는 제외한다. Rental과 Billing은 각각 자체 사본으로 대여와 이용권 구매 가능 여부를 판단한다.
+
 ### 애플리케이션 접근 승인
 
 - 두 모듈은 `module.network.vpc_id`와 `module.network.data_subnet_ids`로 각각 전용 서브넷 그룹과 SG를 구성한다. 기존 AZ 검증과 데이터 경로 격리를 유지한다. 인터넷 경로, 관리 IP, VPC 전체 CIDR을 추가하지 않는다.
 - 각 블록 안에 별도의 `client_security_group_ids` 맵을 지정한다. 예를 들어 RDS에만 `rental` 키와 승인된 앱 SG ID를 지정하면 해당 SG에서 TCP 5432만 허용한다. Redis는 따로 승인한 SG에서 TCP 6379만 허용한다. 서비스 이름이 규칙의 고정 키이므로 ID는 계획 이후 결정될 수 있다. SG 소유자·VPC·실제 연결 대상·송신 규칙을 대조한다.
-- EKS의 `cluster_security_group_id`는 제어 영역과 모든 워커가 공유하므로 데이터 접근 승인 목록에 넣지 않는다. [AWS 지원 조건](https://docs.aws.amazon.com/eks/latest/userguide/security-groups-for-pods.html)에 따라 `t3.large`와 `t3.medium`은 Pod별 SG를 지원하지 않는다.
+- 같은 환경에서 EKS가 켜지면 두 허용 목록을 `cluster_security_group_id` 값과 비교해 공용 SG 입력을 거부한다. 계획 시 ID가 미확정이어도 각 수신 규칙의 `precondition`에서 생성 전에 차단한다. EKS가 없으면 공용 SG 비교 대상은 `null`이다. 다른 SG의 소유권과 전용 여부는 별도 확인한다. [AWS 지원 조건](https://docs.aws.amazon.com/eks/latest/userguide/security-groups-for-pods.html)에 따라 `t3.large`와 `t3.medium`은 Pod별 SG를 지원하지 않는다.
 
 #### T3 워커를 유지하는 후속 검토안
 

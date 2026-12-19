@@ -10,6 +10,7 @@
 | --- | --- |
 | `environment`, `vpc_id`, `data_subnet_ids` | 환경 루트가 이름, VPC 및 서로 다른 AZ의 데이터 서브넷 두 개를 전달한다. |
 | `client_security_group_ids` | 애플리케이션 이름과 승인된 SG ID의 맵. 기본 `{}`이며 지정한 SG에서만 TCP 5432를 허용한다. |
+| `eks_cluster_security_group_id` | 환경 EKS의 공용 SG ID. 미사용 시 `null`. 서비스 이름과 무관하게 같은 ID를 수신 규칙 생성 전에 거부한다. |
 | `engine_version` | 필수 메이저 문자열 `"16"` 또는 `"17"`. 16은 호환성 확인을 위한 제안이다. |
 | `instance_class`, `allocated_storage` | demo는 신청값으로 제한한다. sandbox는 별도 승인 후 `db.t3.micro` 또는 `db.t4g.micro/small/medium` 중 한 유형과 20~50GiB 정수 용량을 입력한다. |
 | `backup_retention_period` | 자동 백업 1~35일. 기본 7일은 시험용 제안이다. |
@@ -21,7 +22,25 @@
 
 ### 백업과 유지보수 시간
 
-`backup_window`는 지정하지 않는다. [RDS가 배정하는 일일 30분](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ManagingAutomatedBackups.html)은 서울 13:00~21:00, 시드니 12:00~20:00 UTC 중 일부다. 유지보수 입력 검사는 주 경계를 넘는 경우에도 매일 백업할 최소 30분을 남기는지 확인한다. 실제 배정 시간과의 중복은 모의 테스트로 판정할 수 없다. 승인 후 최초 배정값과 변경 전후의 두 구간을 UTC로 대조하고, 자정을 넘는 경우 앞뒤 날짜도 확인한다. 겹치면 유지보수 시간을 조정하고 다시 검토한다. 백업이 구간보다 길어질 수 있으므로 시험 일정과도 간격을 둔다.
+`backup_window`는 지정하지 않는다. [RDS가 배정하는 일일 30분](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ManagingAutomatedBackups.html)은 서울 13:00~21:00, 시드니 12:00~20:00 UTC 중 일부다. Terraform은 명시한 주간 유지보수 구간을 제외하고 이 범위에 **연속 30분 이상** 남아야 허용한다. 예를 들어 서울 일요일 13:15~20:45는 양쪽에 15분씩만 남아 차단한다. 13:30~21:00은 30분이 남아 후보 조건을 만족한다.
+
+기존 DB는 아래 검사에서 **실제 배정된** `before.backup_window`와 변경할 `after.maintenance_window`를 비교한다. 계획에 새 백업 시간이 있으면 함께 대조한다. UTC 자정과 일요일에서 월요일로 넘어가는 구간을 포함하며 끝과 시작이 맞닿는 경우는 허용한다. [중복 금지 기준](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_UpgradeDBInstance.Maintenance.html)에 맞춰 첫 배정 후 실제 두 시간을 재확인한다. 유지보수 시간 생략 시 AWS가 선택한다. 백업이 구간보다 길어질 수 있으므로 시험 일정과도 간격을 둔다.
+
+### 배포 전 필수 변경 검사
+
+신규 생성은 sandbox 20~50GiB 정수, demo 50GiB만 허용한다. 자동 확장은 꺼 둔다. 기존 DB는 같은 용량을 유지하거나 상한 내에서 **기존 용량의 10% 이상** 증설한다. [AWS의 소폭 증설 올림](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html) 때문에 20→21, 49→50GiB는 거부한다. 20→22, 40→44GiB는 허용한다. 축소도 거부한다.
+
+AWS 승인 후 배포 담당자는 매번 해당 환경에서 최신 상태를 반영한 전체 저장 계획을 준비한다. 대상 한정 계획이나 상태 파일을 쓰지 않는다. 저장소 루트에서 `PLAN_PATH`를 검토할 계획의 절대 경로로 지정하고 아래 검사를 실행한다. sandbox에서는 경로와 `--environment`를 모두 sandbox에 맞춘다. 민감 정보가 포함될 수 있으므로 계획을 보호하고 JSON을 파일·로그·PR에 남기지 않는다.
+
+```sh
+set -o pipefail
+terraform -chdir=terraform/environments/demo show -json "$PLAN_PATH" |
+  python3 -B scripts/check_rds_changes.py --environment demo
+```
+
+- 파이프라인 전체가 성공해야 **동일한 저장 계획**을 승인 대상으로 넘긴다. 계획이 바뀌면 다시 검사한다. 이 검사는 배포 절차의 필수 단계이며 Terraform이나 CI가 자동 실행하지 않는다.
+- [검사기](../../../scripts/check_rds_changes.py) 종료 코드 1은 정책 위반 또는 별도 승인 대상이다. DB 교체·삭제는 일반 배포를 중단하고 아래 회차·복구·폐기 절차에 따라 별도 심사한다. 2는 불완전한 입력이나 미확정 용량·시간을 뜻한다. 원인 확인 후 전체 계획을 다시 준비한다.
+- 로컬 전체 검사는 [합성 JSON 회귀 테스트](../../../scripts/test_rds_changes.py)만 실행한다. 실제 계획 검사와 AWS 검증은 승인 후 수행한다.
 
 ## 버전과 TLS
 
@@ -34,12 +53,24 @@
 
 초기 DB 이름은 `moduta`, 복구·초기 설정용 관리자는 `modutaadmin`이다. [RDS 관리형 암호](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/rds-secrets-manager.html)를 사용한다. Terraform은 암호나 Secret 값을 입력·조회·출력하지 않는다. 상태에는 리소스와 Secret 메타데이터가 남을 수 있으므로 기존 암호화와 접근 제한을 유지한다. 구축 역할의 `kms:DescribeKey`, `secretsmanager:CreateSecret`, `secretsmanager:TagResource` 등 필수 권한을 확인한다. Secret 보관과 API 사용 비용을 별도로 산정한다.
 
-애플리케이션은 관리자를 공유하지 않는다. 다음 사항은 백엔드팀과 확정한다. 이 모듈은 SQL, 스키마, 테이블, 서비스 사용자나 마이그레이션을 실행하지 않는다.
+### 계정 발급과 권한 시험 기준
 
-1. Account, Tenant, Rental, Station, Bike, Billing, Payment, Mileage, Field-ops, Report의 소유 경계를 검토한다. 서비스별 스키마와 전용 사용자, 실행·마이그레이션 권한 분리, 자격 증명 주입과 교체 방식을 결정한다. 워커 IAM에 Secret 읽기 권한을 추가하지 않는다.
-2. 중앙 운영자의 교차 지자체 조회 범위와 지자체 관리자의 소속 범위를 정의한다. 전용 역할·스키마 또는 행 수준 보안 등 후보를 비교한다. 서울 자격으로 대전 데이터를 읽거나 변경할 수 없는지, 중앙 계정도 승인 범위만 조회하는지 시험한다.
-3. HikariCP의 최대 연결 수를 **서비스별 최대 동시 Pod 수 × Pod당 각 풀의 maximumPoolSize 합계**로 산정한 뒤 전체 서비스를 합산한다. HPA 상한, 롤링 업데이트 중 겹치는 Pod, Outbox 발행기, 배치·마이그레이션과 운영 여유를 포함한다. RDS 예약 연결을 제외한 실제 `max_connections` 안에서 대기 시간과 타임아웃을 부하 시험한다.
-4. 서비스 소유자가 Flyway 또는 Liquibase 적용 주체와 버전 충돌 방지·실패 복구 절차를 확정한다. **반납 이력과 Outbox 이벤트는 같은 PostgreSQL 트랜잭션에 저장**한다. 커밋 후 발행하고 Kafka 장애 시 재시도한다. 중복 이벤트 소비로 마일리지가 중복 적립되지 않아야 한다.
+[데이터 분리 리뷰](https://github.com/MoDuTa/infra/pull/12#discussion_r4986527031)와 서비스 명세에서 확인한 소유 경계를 따른다. Terraform은 SQL, 스키마·계정 생성이나 마이그레이션을 실행하지 않는다. 워커 IAM에 Secret 읽기 권한을 추가하지 않는다.
+
+| 대상 | 허용 범위와 검증 |
+| --- | --- |
+| 서비스 실행 계정 | Account, Tenant, Rental, Billing 등 각 서비스에 소유 스키마와 전용 DB 사용자를 분리한다. 자기 스키마의 필요한 조회·변경만 허용하고 DDL, 다른 서비스 스키마의 직접 조회·쓰기와 권한 위임을 거부한다. 기본 권한과 상속 역할도 확인한다. |
+| 마이그레이션 계정 | 해당 서비스 스키마의 구조 변경과 버전 기록에 필요한 권한만 배정한다. 실행 계정과 자격 증명을 분리하고 일반 Pod에 배포하지 않는다. 변경 후 신규 테이블·시퀀스의 권한도 재검사한다. |
+| 관리자 | 초기 설정, 권한 발급과 승인된 복구에만 사용한다. 일상 서비스와 정기 마이그레이션에는 관리자 Secret을 배포하지 않는다. |
+| 중앙·지자체 | 중앙은 승인된 역할·업무 범위 안에서만 지자체를 조회한다. 지자체 요청은 검증된 소속과 대상 데이터의 일치를 검사한다. 요청의 지자체 ID만 신뢰하지 않는다. 서울→대전과 대전→서울의 읽기·변경, 소속 누락과 연결 풀 재사용 시 이전 소속의 노출을 모두 거부하는지 시험한다. |
+
+반납 이력과 Outbox 이벤트는 같은 PostgreSQL 트랜잭션에 저장한다. 커밋 후 발행하고 Kafka 장애 시 재시도한다. 중복 이벤트 소비로 마일리지가 중복 적립되지 않아야 한다.
+
+### 명세 대조와 운영 협의
+
+- **공통 규격 원문 대조 필요** — 일부 서비스 명세에 소속 조건과 행 수준 보안(RLS)이 기재돼 있다. 최신 공통 API·DB 규격 5장에서 RLS 사용 여부·대상 및 마이그레이션 도구(Flyway 또는 Liquibase)를 확인한 뒤 권한 시험에 반영한다. 개별 서비스 문구로 전체 적용 여부를 단정하지 않는다.
+- **운영 협의** — 실제 마이그레이션 실행 주체, 동시 실행 방지와 실패 복구, 서비스 자격 증명 주입·교체 절차, 서비스별 최대 동시 연결 수와 부하 시험 후 HikariCP 크기를 정한다.
+- 서비스별 최대 동시 Pod 수에 Pod당 각 풀의 `maximumPoolSize` 합계를 곱해 전체 서비스를 합산한다. HPA 상한, 롤링 업데이트 중 중첩, Outbox 발행기, 배치·마이그레이션과 운영 여유를 포함한다. 예약 연결을 제외한 실제 `max_connections` 안에서 대기 시간과 타임아웃을 검증한다.
 
 ## 일일 정지와 복원
 
@@ -72,4 +103,4 @@
 2. 원본 DB 삭제 시 RDS 관리형 관리자 Secret과 메타데이터도 삭제된다. [복원 요청에서 관리형 암호를 직접 지정하는 기능](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceFromDBSnapshot.html)은 Oracle 전용이다. PostgreSQL은 복원 후 [인스턴스 변경](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html)으로 관리형 암호를 활성화하고 Terraform의 `manage_master_user_password = true`와 일치시킨다.
 3. 복원본의 `MasterUserSecret.SecretArn`과 활성 상태를 메타데이터에서 확인하고 승인된 관리자 복구 경로에 새 ARN을 연결한다. 이전 ARN을 재사용하거나 Secret 값을 Terraform·출력·로그에 남기지 않는다.
 4. 복원본의 Endpoint와 포트를 이전 설정과 비교한다. 서비스 계정별로 스냅샷 시점 이후의 암호 회전과 권한 변경을 대조한다. 필요한 자격 증명을 재발급하고 애플리케이션의 주소와 서비스 전용 인증 정보 주입 설정을 갱신한 뒤 연결 풀을 다시 연다. 관리자 암호는 서비스에 배포하지 않는다.
-5. `verify-full` 연결, 서비스별 허용 작업, 다른 서비스·지자체 접근 거부, 데이터와 Outbox의 일관성을 검증한다. Terraform 관리 대상과 복원본을 대조하고 다음 스냅샷 회차를 반영한 후 트래픽을 재개한다.
+5. `verify-full` 연결과 데이터·Outbox 일관성을 확인한다. 백업 시점과 복원 후의 역할·스키마·기본 권한과 적용된 행 정책을 대조하고 [권한 시험](#계정-발급과-권한-시험-기준)을 반복한다. Terraform 관리 대상과 복원본을 대조하고 다음 스냅샷 회차를 반영한 후 트래픽을 재개한다.
