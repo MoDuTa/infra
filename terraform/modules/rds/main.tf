@@ -1,6 +1,19 @@
 locals {
   name = "moduta-${var.environment}-postgres"
   port = 5432
+
+  # 일일 백업 배정 후보(UTC)를 유지보수 시간이 둘로 나눠도 한쪽에 연속 30분이 필요하다.
+  backup_start = (var.environment == "sandbox" ? 12 : 13) * 60
+  backup_end   = local.backup_start + 8 * 60
+  maintenance = var.maintenance_window == null ? null : [
+    for part in split("-", var.maintenance_window) : tonumber(substr(part, 4, 2)) * 60 + tonumber(substr(part, 7, 2))
+  ]
+  # 자정을 넘는다면 종료 시각부터 다음 시작 시각까지의 빈 구간과 후보 구간의 교집합을 구한다.
+  backup_minutes = local.maintenance == null ? null : (
+    local.maintenance[0] < local.maintenance[1] ?
+    min(8 * 60, max(local.maintenance[0] - local.backup_start, local.backup_end - local.maintenance[1])) :
+    max(0, min(local.maintenance[0], local.backup_end) - max(local.maintenance[1], local.backup_start))
+  )
 }
 
 resource "aws_db_subnet_group" "this" {
@@ -61,6 +74,13 @@ resource "aws_db_instance" "this" {
   skip_final_snapshot       = false
   final_snapshot_identifier = "${local.name}-final-${terraform_data.snapshot_generation.id}"
   copy_tags_to_snapshot     = true
+
+  lifecycle {
+    precondition {
+      condition     = local.backup_minutes == null ? true : local.backup_minutes >= 30
+      error_message = "유지보수 시간은 환경 리전의 기본 백업 배정 구간에서 연속 30분 이상을 비워야 합니다."
+    }
+  }
 
   # 모듈 폐기 시 보호된 DB보다 먼저 클라이언트 규칙이 삭제되지 않게 한다.
   depends_on = [aws_vpc_security_group_ingress_rule.client]

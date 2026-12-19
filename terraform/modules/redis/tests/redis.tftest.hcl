@@ -18,7 +18,7 @@ run "demo_one_authenticated_primary" {
       aws_elasticache_replication_group.this.engine == "redis" &&
       aws_elasticache_replication_group.this.engine_version == "7.1" &&
       aws_elasticache_replication_group.this.node_type == "cache.t4g.micro" &&
-      aws_elasticache_replication_group.this.parameter_group_name == "default.redis7" &&
+      aws_elasticache_replication_group.this.parameter_group_name == aws_elasticache_parameter_group.this.name &&
       aws_elasticache_replication_group.this.cluster_mode == "disabled" &&
       aws_elasticache_replication_group.this.num_node_groups == 1 &&
       aws_elasticache_replication_group.this.replicas_per_node_group == 0 &&
@@ -172,4 +172,19 @@ run "reject_duplicate_client" {
     client_security_group_ids = { first = "sg-00000001", second = "sg-00000001" }
   }
   expect_failures = [var.client_security_group_ids]
+}
+
+run "protect_sessions_and_rate_limits_from_eviction" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_elasticache_parameter_group.this.name == "moduta-demo-redis" &&
+      aws_elasticache_parameter_group.this.family == "redis7" &&
+      one(aws_elasticache_parameter_group.this.parameter).name == "maxmemory-policy" &&
+      one(aws_elasticache_parameter_group.this.parameter).value == "noeviction" &&
+      aws_elasticache_replication_group.this.parameter_group_name == aws_elasticache_parameter_group.this.name
+    )
+    error_message = "복제 그룹은 TTL 만료 전 세션과 카운터를 축출하지 않는 전용 redis7 파라미터 그룹을 사용해야 합니다."
+  }
 }

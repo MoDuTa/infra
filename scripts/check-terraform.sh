@@ -27,7 +27,7 @@ if [[ "${1:-}" == --layout-only ]]; then
   exit 0
 fi
 
-# 실제 계획이나 계정 없이 합성한 Terraform JSON으로 교체 감지를 검사한다.
+# 실제 계획이나 계정 없이 합성한 Terraform JSON으로 EKS 교체와 RDS 변경을 검사한다.
 result=0
 if py -3 -c 'import dataclasses' 2>/dev/null; then
   runner=(py -3)
@@ -36,11 +36,12 @@ elif python3 -c 'import dataclasses' 2>/dev/null; then
 elif python -c 'import dataclasses' 2>/dev/null; then
   runner=(python)
 else
-  echo 'EKS 교체 회귀 검사에는 Python 3.7 이상이 필요합니다.' >&2
+  echo '변경 계획 회귀 검사에는 Python 3.7 이상이 필요합니다.' >&2
   result=1
 fi
 if [[ "$result" == 0 ]]; then
   "${runner[@]}" -B scripts/test_eks_replacement.py || result=1
+  "${runner[@]}" -B scripts/test_rds_changes.py || result=1
 fi
 
 # 각 모듈도 환경과 같은 잠금 파일로 검사하되 저장소에 별도 잠금을 만들지 않는다.

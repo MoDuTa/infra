@@ -234,3 +234,63 @@ run "reject_maintenance_without_daily_backup_slot" {
   }
   expect_failures = [var.maintenance_window]
 }
+
+run "reject_seoul_backup_block" {
+  command = plan
+  variables {
+    environment        = "demo"
+    maintenance_window = "sun:13:00-sun:21:00"
+  }
+  expect_failures = [aws_db_instance.this]
+}
+
+run "reject_sydney_backup_block" {
+  command = plan
+  variables {
+    environment        = "sandbox"
+    maintenance_window = "sun:12:00-sun:20:00"
+  }
+  expect_failures = [aws_db_instance.this]
+}
+
+run "reject_fragmented_backup_slot" {
+  command = plan
+  variables {
+    environment        = "demo"
+    maintenance_window = "sun:13:15-sun:20:45"
+  }
+  expect_failures = [aws_db_instance.this]
+}
+
+run "allow_thirty_minute_slot" {
+  command = plan
+  variables {
+    environment        = "demo"
+    maintenance_window = "sun:13:30-sun:21:00"
+  }
+  assert {
+    condition     = local.backup_minutes == 30 && aws_db_instance.this.maintenance_window == var.maintenance_window
+    error_message = "연속 30분을 남긴 경계값을 허용하세요."
+  }
+}
+
+run "allow_sydney_week_boundary" {
+  command = plan
+  variables {
+    environment        = "sandbox"
+    maintenance_window = "sun:21:00-mon:19:30"
+  }
+  assert {
+    condition     = local.backup_minutes == 30 && aws_db_instance.this.maintenance_window == var.maintenance_window
+    error_message = "연속 30분을 남긴 경계값을 허용하세요."
+  }
+}
+
+run "reject_short_sydney_week_boundary" {
+  command = plan
+  variables {
+    environment        = "sandbox"
+    maintenance_window = "sun:21:00-mon:19:31"
+  }
+  expect_failures = [aws_db_instance.this]
+}
