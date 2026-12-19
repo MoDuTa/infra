@@ -1,6 +1,29 @@
 # 인프라 구현 체크리스트
 
-[PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125)와 [PR #10](https://github.com/MoDuTa/infra/pull/10)의 리뷰와 저장소 구축 전 확인 사항을 정리했다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
+[PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125), [PR #10](https://github.com/MoDuTa/infra/pull/10)과 [PR #12](https://github.com/MoDuTa/infra/pull/12)의 리뷰 및 저장소 구축 전 확인 사항을 정리했다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
+
+## 데이터 계층 구축과 복구 전
+
+### 확정된 설계
+
+[PR #12 추가 리뷰](https://github.com/MoDuTa/infra/pull/12#pullrequestreview-6422096102)에서 팀원이 공통 API·DB 규격과 Gateway 명세를 대조해 확인한 기준이다. 아래 체크 항목은 실제 검증이나 협의가 끝난 뒤에만 완료로 표시한다.
+
+- [PostgreSQL](../terraform/modules/rds/README.md#계정-발급과-권한-시험-기준)은 중앙 `central_{서비스}`, 지역 `r{지자체 번호}_{서비스}`로 스키마와 실행 계정을 분리한다. 중앙은 Gateway가 검증한 소속을 애플리케이션의 `tenant_id` 조건에 적용한다. 공통 기준은 RLS 미사용이며 테이블 변경은 Flyway로 관리한다.
+- [Redis 권한표](../terraform/modules/redis/README.md#용도별-접근-권한)에 따라 Account만 세션을 갱신하고 Gateway만 한도 카운터를 읽고 쓴다. Tenant만 지자체 상태를 갱신한다. 한도 집계 구간과 Redis 키의 TTL을 구분한다.
+
+### 실제 검증과 운영 협의
+
+- [ ] **인프라** — [환경별 입력](../terraform/README.md#데이터-계층-활성화)과 리전별 엔진·사양, 사설 서브넷과 포트별 전용 SG를 대조한다. 클러스터 공통 SG는 데이터 접근 목록에서 제외한다.
+- [ ] **T3 접근 제어 검토** — `t3.large`·`t3.medium`은 Pod별 SG를 지원하지 않는다. [후속 검토안](../terraform/README.md#t3-워커를-유지하는-후속-검토안)에 따라 중앙·서울·대전 노드 그룹별 전용 SG와 접근 범위 분리, AI·플랫폼 기본 차단, 기존 클러스터 통신 보존을 서비스 소유자와 협의한다. Kubernetes NetworkPolicy, PostgreSQL 서비스별 사용자 권한과 Redis 사용자별 ACL도 함께 검증한다.
+- [ ] **배포 담당자** — [전체 저장 계획 검사](../terraform/modules/rds/README.md#배포-전-필수-변경-검사)로 용량·실제 백업 시간과 유지보수 구간을 확인한다. 검사 실패 시 중단한다. 승인된 전용 SG의 실제 연결 대상과 공용 SG 차단도 확인한다.
+- [ ] **DB 격리** — [권한 시험](../terraform/modules/rds/README.md#중앙과-지역-데이터-격리)으로 서울·대전 양방향 조회·변경 차단, 타 스키마 직접 조회·JOIN·수정 거부, `tenant_id` 조건 누락 검출, 중앙 관리자 범위와 연결 풀 재사용 시 격리를 확인한다. 복원 후에도 반복한다. 반납·Outbox 원자성, TLS 인증서 검증과 평문 거부도 시험한다.
+- [ ] **Flyway** — 실행 계정과 마이그레이션 계정의 권한을 구분한다. 서비스별 변경 이력을 대조하고 같은 지역 서비스의 스키마 버전이 모든 지자체에서 일치하는지 확인한다. [실행 주체·동시 실행 방지·복구 및 재실행 기준](../terraform/modules/rds/README.md#추가-운영-협의), 자격 증명 주입·교체와 서비스별 연결 상한을 협의한다. Pod당 연결 5개는 초기 제안값이며 HikariCP 크기는 부하 시험 후 결정한다.
+- [ ] **백엔드 문서** — Account 개별 명세의 RLS 병행 문구와 공통 규격의 불일치를 백엔드팀에서 정리한다.
+- [ ] **세션 확인** — [장애별 연동 시험](../terraform/modules/redis/README.md#장애별-연동-시험)에서 키 누락·원본 확인 표시·Redis 무응답 시 요청마다 Account를 확인한다. 1초 이내 응답이 없으면 `503 GWY_SESSION_CHECK_UNAVAILABLE`로 차단하는지, 만료된 세션과 구분하는지 검증한다.
+- [ ] **한도 초과와 카운터 장애** — 한도 초과 시 `429`와 `Retry-After`를 확인한다. 카운터 장애 시 로그인·인증번호 발송·비밀번호 재설정이 `503 GWY_LIMIT_UNAVAILABLE`로 거부되고 가입 동의 제시 목록 생성도 차단되는지 시험한다. 키별 TTL 수치를 협의하고 만료 동작을 검증한다.
+- [ ] **대여 사전 조회** — 세션 검증을 통과한 사전 조회에서 카운터만 실패할 때 Rental로 전달하고 실제 대여 승인에는 예외를 적용하지 않는지 시험한다. `noeviction` 적용 후 메모리 부족으로 카운터 쓰기가 실패할 때도 인증·가입 동의·대여 사전 조회 각각에 같은 장애 기준을 적용하는지 확인한다.
+- [ ] **인증·CI** — [Redis 사용자 그룹](../terraform/modules/redis/README.md#tls와-rbac-준비)의 기본 전권 사용자 교체, 키·명령별 ACL과 무인증 접근 거부를 확인한다. 워커 권한 확대 없이 서비스별 인증 교체와 재연결을 시험한다.
+- [ ] **운영** — 백업·유지보수 시간 중복 여부, 정지·재기동, [최종 스냅샷 회차](../terraform/modules/rds/README.md#최종-스냅샷-회차)와 복원 후 관리형 암호·새 Secret ARN·Endpoint 및 서비스별 권한, Redis 초기화 전후의 세션과 한도 초과 차단을 검증한다. 시험 사이 149시간의 유지비, 관리형 Secret, 백업과 폐기 후 잔존 비용을 기록한다.
 
 ## 이미지·모델 저장소 구축과 발행 전
 
@@ -27,7 +50,7 @@
 ## 백엔드 연동 시
 
 - [ ] **P2 · [청구 업무별 권한](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019350)** — `/api/ops/billing`에서 중앙 MASTER의 미배정 목록 조회·배정·재배정, 청구 담당자의 본인 배정 건 처리, 타 담당자 배정 건 거절과 ROOT 단독 처리 거절을 검증한다. 운영진 IP 관련 참조는 D-GWY-07·16과 공통 규격 2장, 단말 경로는 D-GWY-15로 대조한다.
-- [ ] **P3 · [지자체 상태 캐시](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)** — F-TNT-13·D-TNT-14와 공통 규격 5장을 확인한다. Redis의 지자체 상태는 Tenant만 갱신하고 공개 지도는 이를 참고한다. 대여·이용권 구매는 각각 Rental·Billing이 보유한 사본을 기준으로 판단하는지 확인한다.
+- [ ] **P3 · [지자체 상태 참고 조회](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)** — F-TNT-13·D-TNT-14에 따라 Station 지도 조회, Policy 공개 조회·종료 통지 대조, Integration 자산 등록 결과 조회에서 지자체 상태를 참고하는지 검증한다. 키 누락·모순·조회 실패 시 Tenant에 한 번 확인하고 실패하면 확인 불가로 표시해야 한다. 대여소 재고는 Station이 관리하며 일반 지도·검색 캐시는 제외한다. Redis 누락·장애 시에도 대여·구매 판단은 각각 Rental·Billing이 보유한 사본을 따르는지 확인한다.
 
 ## Kustomize와 Argo CD 도입 시
 

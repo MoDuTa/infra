@@ -89,3 +89,48 @@ variable "model_s3" {
     error_message = "모델 버킷의 고유 접미사와 모델별 경로를 하나 이상 입력하세요."
   }
 }
+
+variable "rds" {
+  description = "승인된 PostgreSQL 구성. 기존 DB를 정지할 때 null로 변경하면 삭제가 계획됩니다."
+  type = object({
+    engine_version            = string
+    instance_class            = optional(string, "db.t4g.medium")
+    allocated_storage         = optional(number, 50)
+    client_security_group_ids = optional(map(string), {})
+    backup_retention_period   = optional(number)
+    maintenance_window        = optional(string)
+    deletion_protection       = optional(bool)
+    snapshot_generation       = optional(number)
+  })
+  default = null
+
+  validation {
+    condition = var.rds == null ? true : alltrue([
+      for id in values(var.rds.client_security_group_ids) : id != local.eks_cluster_security_group_id
+    ])
+    error_message = "RDS 접근에 EKS 공용 보안 그룹을 사용할 수 없습니다."
+  }
+}
+
+variable "redis" {
+  description = "사전 승인된 사용자 그룹과 연결할 Redis OSS 구성. null로 변경하면 기존 복제 그룹 삭제가 계획됩니다."
+  type = object({
+    engine_version            = string
+    node_type                 = optional(string, "cache.t4g.micro")
+    user_group_id             = optional(string)
+    client_security_group_ids = optional(map(string), {})
+  })
+  default = null
+
+  validation {
+    condition = var.redis == null ? true : alltrue([
+      for id in values(var.redis.client_security_group_ids) : id != local.eks_cluster_security_group_id
+    ])
+    error_message = "Redis 접근에 EKS 공용 보안 그룹을 사용할 수 없습니다."
+  }
+
+  validation {
+    condition     = var.redis == null ? true : try(trimspace(var.redis.user_group_id) != "", false)
+    error_message = "Redis를 활성화하려면 승인된 기존 ElastiCache 사용자 그룹 ID가 필요합니다."
+  }
+}

@@ -27,3 +27,13 @@ output "model_s3" {
   description = "AI 모델 전용 버킷 정보와 버전 상위 URI. 비활성화하면 null"
   value       = one(module.s3)
 }
+
+output "rds" {
+  description = "관리자 인증 정보를 제외한 PostgreSQL 접속 대상과 보안 그룹. 비활성 시 null"
+  value       = one(module.rds)
+}
+
+output "redis" {
+  description = "인증 정보를 제외한 Redis OSS 접속 대상과 보안 그룹. 비활성 시 null"
+  value       = one(module.redis)
+}
