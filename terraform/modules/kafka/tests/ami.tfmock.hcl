@@ -4,6 +4,7 @@ mock_data "aws_ami" {
     id                  = "ami-00000000000000001"
     state               = "available"
     architecture        = "x86_64"
+    platform            = ""
     platform_details    = "Linux/UNIX"
     virtualization_type = "hvm"
     ena_support         = true

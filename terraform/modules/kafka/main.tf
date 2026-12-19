@@ -22,11 +22,13 @@ data "aws_ami" "approved" {
     postcondition {
       condition = try(
         self.root_device_type == "ebs" && length(self.block_device_mappings) == 1 &&
+        length(trimspace(self.root_device_name)) > 0 &&
         one(self.block_device_mappings).device_name == self.root_device_name &&
+        tonumber(one(self.block_device_mappings).ebs["volume_size"]) > 0 &&
         tonumber(one(self.block_device_mappings).ebs["volume_size"]) <= var.volume_size,
         false
       )
-      error_message = "추가 디스크 없이 승인 용량 안에 들어가는 EBS 루트 하나만 있는 AMI가 필요합니다."
+      error_message = "장치명과 크기를 확인할 수 있는 EBS 루트 하나만 허용합니다. AMI 루트 크기는 0보다 크고 승인 용량 이하여야 합니다."
     }
   }
 }

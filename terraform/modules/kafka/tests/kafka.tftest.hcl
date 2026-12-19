@@ -151,6 +151,7 @@ run "reject_arm_image" {
       id                  = "ami-00000000000000001"
       state               = "available"
       architecture        = "arm64"
+      platform            = ""
       platform_details    = "Linux/UNIX"
       virtualization_type = "hvm"
       ena_support         = true
@@ -176,6 +177,7 @@ run "reject_windows_image" {
       id                  = "ami-00000000000000001"
       state               = "available"
       architecture        = "x86_64"
+      platform            = "windows"
       platform_details    = "Windows"
       virtualization_type = "hvm"
       ena_support         = true
@@ -201,6 +203,7 @@ run "reject_instance_store" {
       id                  = "ami-00000000000000001"
       state               = "available"
       architecture        = "x86_64"
+      platform            = ""
       platform_details    = "Linux/UNIX"
       virtualization_type = "hvm"
       ena_support         = true
@@ -226,6 +229,7 @@ run "reject_ami_with_extra_disk" {
       id                  = "ami-00000000000000001"
       state               = "available"
       architecture        = "x86_64"
+      platform            = ""
       platform_details    = "Linux/UNIX"
       virtualization_type = "hvm"
       ena_support         = true
@@ -234,6 +238,85 @@ run "reject_ami_with_extra_disk" {
       root_device_name    = "/dev/xvda"
       block_device_mappings = [for device in ["/dev/xvda", "/dev/xvdb"] : {
         device_name  = device
+        ebs          = { volume_size = "8" }
+        no_device    = ""
+        virtual_name = ""
+      }]
+    }
+  }
+  expect_failures = [data.aws_ami.approved]
+}
+
+# Provider 6.25.0은 응답에 EBS VolumeSize가 없으면 문자열 "0"으로 변환한다.
+run "reject_unknown_root_size" {
+  command = plan
+  override_data {
+    target = data.aws_ami.approved
+    values = {
+      id                  = "ami-00000000000000001"
+      state               = "available"
+      architecture        = "x86_64"
+      platform            = ""
+      platform_details    = "Linux/UNIX"
+      virtualization_type = "hvm"
+      ena_support         = true
+      product_codes       = []
+      root_device_type    = "ebs"
+      root_device_name    = "/dev/xvda"
+      block_device_mappings = [{
+        device_name  = "/dev/xvda"
+        ebs          = { volume_size = "0" }
+        no_device    = ""
+        virtual_name = ""
+      }]
+    }
+  }
+  expect_failures = [data.aws_ami.approved]
+}
+
+run "reject_empty_root_names" {
+  command = plan
+  override_data {
+    target = data.aws_ami.approved
+    values = {
+      id                  = "ami-00000000000000001"
+      state               = "available"
+      architecture        = "x86_64"
+      platform            = ""
+      platform_details    = "Linux/UNIX"
+      virtualization_type = "hvm"
+      ena_support         = true
+      product_codes       = []
+      root_device_type    = "ebs"
+      root_device_name    = ""
+      block_device_mappings = [{
+        device_name  = ""
+        ebs          = { volume_size = "8" }
+        no_device    = ""
+        virtual_name = ""
+      }]
+    }
+  }
+  expect_failures = [data.aws_ami.approved]
+}
+
+run "reject_non_root_mapping" {
+  command = plan
+  override_data {
+    target = data.aws_ami.approved
+    values = {
+      id                  = "ami-00000000000000001"
+      state               = "available"
+      architecture        = "x86_64"
+      platform            = ""
+      platform_details    = "Linux/UNIX"
+      virtualization_type = "hvm"
+      ena_support         = true
+      product_codes       = []
+      root_device_type    = "ebs"
+      root_device_name    = "/dev/xvda"
+      block_device_mappings = [{
+        device_name  = "/dev/xvdb"
         ebs          = { volume_size = "8" }
         no_device    = ""
         virtual_name = ""

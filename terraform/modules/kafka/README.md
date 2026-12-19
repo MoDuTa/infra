@@ -37,9 +37,11 @@
 ## 네트워크와 AMI 승인
 
 - 기존 데이터 서브넷은 RDS·Redis용으로 인터넷 기본 경로가 없다. 서버 패치와 관리 경로를 별도로 승인할 수 있도록 Kafka는 첫 워크로드 사설 서브넷에 둔다. AZ 순서를 바꾸면 서브넷과 EC2가 교체될 수 있다. 다른 AZ의 클라이언트도 VPC 내부 경로를 이용하며 AZ 간 전송 비용을 확인한다.
-- [전용 SG](security.tf)는 승인한 클라이언트 SG의 TCP 9092만 허용한다. CIDR, SSH, 컨트롤러 포트, 추가 EIP, 키 페어와 인스턴스 프로파일을 구성하지 않는다. IMDSv2 토큰을 요구하고 응답 홉 제한은 1이다. 공용 EKS SG는 환경 입력과 수신 규칙 생성 전 조건에서 ID로 차단한다. T3 워커의 [전용 SG 분리](../../README.md#t3-워커를-유지하는-후속-검토안)가 준비되기 전에는 공용 SG로 대신하지 않는다. 실제 소유자·부착 대상과 클라이언트 송신 규칙을 확인한다.
+- [전용 SG](security.tf)는 승인한 클라이언트 SG의 TCP 9092만 허용한다. CIDR, SSH, 컨트롤러 포트, 추가 EIP, 키 페어와 인스턴스 프로파일을 구성하지 않는다. IMDSv2 토큰을 요구하고 응답 홉 제한은 1이다. 공용 EKS SG는 환경 입력과 수신 규칙 생성 전 조건에서 ID로 차단한다.
+- [현재 EKS 워커](../eks/node-groups.tf)는 클러스터 공용 SG만 사용하므로 Kafka에 접근할 수 없다. [서비스별 또는 노드 그룹별 전용 SG](../../README.md#t3-워커를-유지하는-후속-검토안)를 준비하고 소유자·송신 인터페이스 부착·TCP 9092 송신과 클라이언트 인증을 확인할 때까지 허용 목록을 비워 둔다.
 - [SG는 상태 기반](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)이므로 허용된 요청의 응답은 가능하다. 새 송신은 기본 차단한다. demo의 NAT만으로 패키지 다운로드, SSM, 외부 지표 전송이 가능해지지 않는다. sandbox에는 NAT도 없다. 기존 승인 경로에서 접근·인증서 주입·모니터링을 검증할 때까지 활성화를 보류한다. 추가 NAT·Endpoint·관리 호스트나 광범위한 송신 규칙은 만들지 않는다.
-- 승인 후 [aws_ami](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/website/docs/d/ami.html.markdown)가 해당 리전에서 지정한 ID만 조회한다. 사용 가능 상태, Linux/UNIX, x86_64, HVM, ENA, 제품 코드 부재와 [블록 장치 매핑](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html)을 검사한다. 승인 크기 안에 들어가는 EBS 루트 하나만 허용한다. 소유자·배포처 신뢰, 보안 패치, EBS 암호화 키 사용 권한, 할당량과 AZ별 인스턴스 지원은 승인 후 별도 확인한다.
+- 승인 후 [aws_ami](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/website/docs/d/ami.html.markdown)가 해당 리전에서 지정한 ID만 조회한다. 사용 가능 상태, x86_64, HVM, ENA와 제품 코드 부재를 검사한다. [EC2의 `platform`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Image.html)은 Linux에서 비어 있으므로 과금 분류인 `platform_details`가 `Linux/UNIX`인 이미지만 허용한다. 소유자 자동 검증은 없다. AMI 승인 시 리전·ID와 `owner_id`를 신뢰하는 배포처의 기록과 대조하고 OS·패치, EBS 암호화 키 사용 권한, 할당량과 AZ별 인스턴스 지원을 확인한다.
+- [블록 장치 매핑](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html)은 `root_device_name`과 장치명이 정확히 일치하는 EBS 루트 하나만 허용한다. 이름이 비었거나 루트 크기를 확인할 수 없거나 승인한 전체 용량을 초과하면 중단한다.
 - 사전 구성 AMI를 우선 검토한다. Kafka·JDK 바이너리만 포함하고 기존 클러스터 메타데이터, 인증서 개인키나 비밀번호를 복제하지 않는다. 패키지 설치 시에도 검증된 배포처, 서명과 체크섬을 대조하고 승인된 사설 전달 경로를 사용한다. 자동 다운로드나 설치 User Data는 없다.
 
 ## 단일 브로커 운영 제안
@@ -58,11 +60,11 @@
 | 업무 토픽 | `default.replication.factor=1`, `min.insync.replicas=1`. 토픽별 복제 계수도 1로 맞춘다. `acks=all`도 사본은 하나다. |
 | 내부 토픽 | `offsets.topic.replication.factor=1`, `transaction.state.log.replication.factor=1`, `transaction.state.log.min.isr=1`을 검토한다. Share Group을 채택할 때는 `share.coordinator.state.topic.replication.factor`와 `share.coordinator.state.topic.min.isr`도 1로 맞춘다. |
 
-1. 최초 승인된 새 저장소에서만 데이터·메타데이터 디렉터리가 모두 비었는지 확인한다. 새 Cluster ID를 한 번 생성해 기록하고 `kafka-storage.sh format --standalone`으로 초기화한다. 기존 디렉터리가 있거나 예상한 `meta.properties`가 없으면 중단한다. **재기동·복구 과정에서 자동 포맷이나 로그 초기화를 하지 않는다.**
+1. 최초 생성이 승인된 새 볼륨임을 확인하고 데이터·메타데이터 디렉터리가 모두 비어 있을 때만 새 Cluster ID를 한 번 생성해 기록하고 `kafka-storage.sh format --standalone`으로 초기화한다. 기존 볼륨에서 `meta.properties`가 없거나 저장소 이력이 불분명하면 빈 디렉터리여도 중단한다. **재기동·복구 과정에서 자동 포맷이나 로그 초기화를 하지 않는다.**
 2. [SASL](https://kafka.apache.org/43/security/authentication-using-sasl/)과 [StandardAuthorizer](https://kafka.apache.org/43/security/authorization-and-acls/)를 구성한다. 노드·초기 관리 주체와 애플리케이션 사용자를 분리한다. 기본 거부 후 발행자는 해당 토픽의 Write·Describe, 소비자는 Read·Describe와 해당 그룹 Read만 부여하고 트랜잭션 사용 시 필요한 별도 권한을 확인한다. 인증서·개인키·비밀번호는 승인한 외부 주입·회전 경로로 전달한다. Terraform 입력·상태·출력, AMI, 로그에 넣지 않는다.
 3. 전용 비특권 사용자와 systemd 서비스를 준비한다. 저장 경로·권한·볼륨 ID와 `meta.properties`의 Cluster ID, Node ID, 디렉터리별 ID를 대조한다. 오류 시 기동을 중단하고 자동 초기화를 금지한다. 정상 종료 시간을 확보하고 장애 재시작 횟수를 제한한다. 시작 후 정족수 리더, 내부 토픽, TLS·인증 오류와 허용·차단 ACL을 시험한다.
 4. [T3](https://aws.amazon.com/ec2/instance-types/t3/)의 2 vCPU와 메모리(small 2GiB, medium 4GiB)를 기준으로 OS·페이지 캐시·JVM 네이티브 메모리 여유를 둔다. demo 힙 1GiB는 초기 시험 제안이다. sandbox의 작은 사양으로 실행이 보장되지 않는다. GC·RSS·OOM, CPU 크레딧, 디스크 지연과 소비 지연을 측정해 systemd 자원 한도와 힙을 조정한다. [Standard 모드](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 크레딧 과금을 피하되 소진 시 처리량 저하를 시험한다.
-5. 토픽 수, 파티션 수와 [보존 정책](https://kafka.apache.org/43/configuration/topic-configs/)은 발생량과 재처리 목표에 맞춰 협의한다. `retention.bytes`는 파티션별이며 삭제는 세그먼트 단위다. OS·메타데이터·내부 토픽·서비스 로그와 여유 공간을 빼고 전체 파티션 용량을 산정한다. 디스크·inode 여유와 가장 오래된 미처리 이벤트의 나이를 감시한다. 149시간 중지 후에도 시간 기준 만료로 로그가 사라질 수 있다.
+5. 토픽 수, 파티션 수와 [보존 정책](https://kafka.apache.org/43/configuration/topic-configs/)은 발생량과 재처리 목표에 맞춰 협의한다. `retention.bytes`는 파티션별이며 삭제는 세그먼트 단위다. 설치 후 루트 파일시스템의 실제 가용량을 측정한다. OS와 서비스 로그의 추가 사용량, 메타데이터·내부 토픽, 활성 세그먼트와 삭제 지연에 필요한 여유를 뺀 범위에서 파티션별 보존량 합계를 정한다. 실측 전에는 30GiB 전체를 로그 예산으로 잡지 않는다. 디스크 사용률·inode 여유·증가 속도와 가장 오래된 미처리 이벤트의 나이를 감시하고, 복구 예상 시간보다 먼저 용량이 소진될 전망이면 유입을 중단한다. 149시간 중지 후에도 시간 기준 만료로 로그가 사라질 수 있다.
 
 ## 반납과 이벤트 처리
 
