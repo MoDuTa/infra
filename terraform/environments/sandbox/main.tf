@@ -85,32 +85,39 @@ module "s3" {
   abort_incomplete_multipart_upload_days = var.model_s3.abort_incomplete_multipart_upload_days
 }
 
+locals {
+  # EKS가 없는 환경에서는 금지할 클러스터 SG가 없다.
+  eks_cluster_security_group_id = one(module.eks[*].cluster_security_group_id)
+}
+
 module "rds" {
   source = "../../modules/rds"
   count  = var.rds == null ? 0 : 1
 
-  environment               = local.environment
-  vpc_id                    = module.network.vpc_id
-  data_subnet_ids           = module.network.data_subnet_ids
-  client_security_group_ids = var.rds.client_security_group_ids
-  engine_version            = var.rds.engine_version
-  instance_class            = var.rds.instance_class
-  allocated_storage         = var.rds.allocated_storage
-  backup_retention_period   = var.rds.backup_retention_period
-  maintenance_window        = var.rds.maintenance_window
-  deletion_protection       = var.rds.deletion_protection
-  snapshot_generation       = var.rds.snapshot_generation
+  environment                   = local.environment
+  vpc_id                        = module.network.vpc_id
+  data_subnet_ids               = module.network.data_subnet_ids
+  eks_cluster_security_group_id = local.eks_cluster_security_group_id
+  client_security_group_ids     = var.rds.client_security_group_ids
+  engine_version                = var.rds.engine_version
+  instance_class                = var.rds.instance_class
+  allocated_storage             = var.rds.allocated_storage
+  backup_retention_period       = var.rds.backup_retention_period
+  maintenance_window            = var.rds.maintenance_window
+  deletion_protection           = var.rds.deletion_protection
+  snapshot_generation           = var.rds.snapshot_generation
 }
 
 module "redis" {
   source = "../../modules/redis"
   count  = var.redis == null ? 0 : 1
 
-  environment               = local.environment
-  vpc_id                    = module.network.vpc_id
-  data_subnet_ids           = module.network.data_subnet_ids
-  client_security_group_ids = var.redis.client_security_group_ids
-  engine_version            = var.redis.engine_version
-  node_type                 = var.redis.node_type
-  user_group_id             = var.redis.user_group_id
+  environment                   = local.environment
+  vpc_id                        = module.network.vpc_id
+  data_subnet_ids               = module.network.data_subnet_ids
+  eks_cluster_security_group_id = local.eks_cluster_security_group_id
+  client_security_group_ids     = var.redis.client_security_group_ids
+  engine_version                = var.redis.engine_version
+  node_type                     = var.redis.node_type
+  user_group_id                 = var.redis.user_group_id
 }

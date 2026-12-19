@@ -34,6 +34,12 @@ variable "data_subnet_ids" {
   }
 }
 
+variable "eks_cluster_security_group_id" {
+  description = "허용 목록에서 제외할 환경 EKS 공용 보안 그룹 ID. EKS가 없으면 null입니다."
+  type        = string
+  default     = null
+}
+
 variable "client_security_group_ids" {
   description = "승인된 애플리케이션의 논리 이름과 전용 SG ID. 비어 있으면 수신 규칙을 만들지 않습니다."
   type        = map(string)

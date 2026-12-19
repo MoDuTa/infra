@@ -15,4 +15,11 @@ resource "aws_vpc_security_group_ingress_rule" "client" {
   ip_protocol                  = "tcp"
   from_port                    = local.port
   to_port                      = local.port
+
+  lifecycle {
+    precondition {
+      condition     = each.value != var.eks_cluster_security_group_id
+      error_message = "EKS 공용 보안 그룹을 데이터 계층에 허용할 수 없습니다. 승인된 전용 SG를 지정하세요."
+    }
+  }
 }

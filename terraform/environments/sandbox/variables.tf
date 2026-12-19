@@ -117,6 +117,13 @@ variable "rds" {
   default = null
 
   validation {
+    condition = var.rds == null ? true : alltrue([
+      for id in values(var.rds.client_security_group_ids) : id != local.eks_cluster_security_group_id
+    ])
+    error_message = "RDS 접근에 EKS 공용 보안 그룹을 사용할 수 없습니다."
+  }
+
+  validation {
     condition     = var.rds == null ? true : var.rds.instance_class != null && var.rds.allocated_storage != null
     error_message = "sandbox에서는 별도 승인한 DB 인스턴스 클래스와 용량을 반드시 지정하세요."
   }
@@ -131,6 +138,13 @@ variable "redis" {
     client_security_group_ids = optional(map(string), {})
   })
   default = null
+
+  validation {
+    condition = var.redis == null ? true : alltrue([
+      for id in values(var.redis.client_security_group_ids) : id != local.eks_cluster_security_group_id
+    ])
+    error_message = "Redis 접근에 EKS 공용 보안 그룹을 사용할 수 없습니다."
+  }
 
   validation {
     condition     = var.redis == null ? true : try(trimspace(var.redis.user_group_id) != "", false)
