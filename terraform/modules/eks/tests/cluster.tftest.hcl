@@ -34,9 +34,13 @@ run "private_control_plane" {
     condition = (
       aws_eks_cluster.this.access_config[0].authentication_mode == "API" &&
       !aws_eks_cluster.this.access_config[0].bootstrap_cluster_creator_admin_permissions &&
+      aws_eks_access_entry.operator.cluster_name == output.cluster_name &&
+      aws_eks_access_entry.operator.type == "STANDARD" &&
       aws_eks_access_entry.operator.principal_arn == var.admin_role_arn &&
+      aws_eks_access_policy_association.operator.cluster_name == output.cluster_name &&
+      one(aws_eks_access_policy_association.operator.access_scope).type == "cluster" &&
       aws_eks_access_policy_association.operator.principal_arn == var.admin_role_arn &&
-      endswith(aws_eks_access_policy_association.operator.policy_arn, "/AmazonEKSClusterAdminPolicy") &&
+      aws_eks_access_policy_association.operator.policy_arn == "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy" &&
       aws_security_group.api.vpc_id == var.vpc_id &&
       aws_vpc_security_group_ingress_rule.operator.referenced_security_group_id == var.operator_security_group_id &&
       aws_vpc_security_group_ingress_rule.operator.ip_protocol == "tcp" &&
@@ -213,6 +217,163 @@ run "reject_cni_without_pod_identity" {
   command = plan
   variables {
     addon_versions = { vpc-cni = "v1.15.4-eksbuild.1" }
+  }
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "rotate_operator" {
+  command = plan
+  variables {
+    admin_role_arn = "arn:aws:iam::000000000000:role/ops/replacement"
+  }
+  assert {
+    condition = (
+      aws_eks_access_entry.operator.principal_arn == var.admin_role_arn &&
+      aws_eks_access_policy_association.operator.principal_arn == aws_eks_access_entry.operator.principal_arn &&
+      !aws_eks_cluster.this.access_config[0].bootstrap_cluster_creator_admin_permissions
+    )
+    error_message = "운영자 변경 시 지정한 역할에만 클러스터 정책을 연결하세요."
+  }
+}
+
+run "default_service_cidr" {
+  command = plan
+  assert {
+    condition     = var.service_ipv4_cidr == null && var.vpc_cidr == null
+    error_message = "기존 호출에서는 Service CIDR과 VPC CIDR을 생략할 수 있어야 합니다."
+  }
+}
+
+run "explicit_service_cidr" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "172.16.0.0/12"
+  }
+  assert {
+    condition     = one(aws_eks_cluster.this.kubernetes_network_config).service_ipv4_cidr == var.service_ipv4_cidr
+    error_message = "유효한 Service CIDR이 클러스터에 전달되어야 합니다."
+  }
+}
+
+run "adjacent_service_cidr" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.43.0.0/16"
+  }
+  assert {
+    condition     = one(aws_eks_cluster.this.kubernetes_network_config).service_ipv4_cidr == var.service_ipv4_cidr
+    error_message = "유효한 Service CIDR이 클러스터에 전달되어야 합니다."
+  }
+}
+
+run "small_service_cidr" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "192.168.255.0/24"
+  }
+  assert {
+    condition     = one(aws_eks_cluster.this.kubernetes_network_config).service_ipv4_cidr == var.service_ipv4_cidr
+    error_message = "유효한 Service CIDR이 클러스터에 전달되어야 합니다."
+  }
+}
+
+run "reject_service_cidr_malformed" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "bad-cidr"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_host_bits" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.44.0.1/16"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_ipv6" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "fd00::/16"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_public" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "172.32.0.0/16"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_partially_private" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "192.168.0.0/15"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_too_large" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.64.0.0/11"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_too_small" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.44.0.0/25"
+  }
+  expect_failures = [var.service_ipv4_cidr]
+}
+
+run "reject_service_cidr_same_as_vpc" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.42.0.0/16"
+  }
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_service_cidr_inside_vpc" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.42.128.0/17"
+  }
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_service_cidr_contains_vpc" {
+  command = plan
+  variables {
+    vpc_cidr          = "10.42.0.0/16"
+    service_ipv4_cidr = "10.32.0.0/12"
+  }
+  expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_service_cidr_without_vpc" {
+  command = plan
+  variables {
+    service_ipv4_cidr = "10.44.0.0/16"
   }
   expect_failures = [aws_eks_cluster.this]
 }

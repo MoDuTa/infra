@@ -31,6 +31,37 @@ variable "vpc_id" {
   }
 }
 
+variable "vpc_cidr" {
+  description = "명시한 Service CIDR과 비교할 VPC의 IPv4 네트워크 주소"
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_cidr == null ? true : try(can(cidrnetmask(var.vpc_cidr)) && cidrsubnet(var.vpc_cidr, 0, 0) == var.vpc_cidr, false)
+    error_message = "VPC CIDR은 정렬된 IPv4 네트워크 주소여야 합니다."
+  }
+}
+
+variable "service_ipv4_cidr" {
+  description = "최초 생성 시 지정할 Kubernetes Service IPv4 CIDR. 생략하면 EKS가 선택합니다."
+  type        = string
+  default     = null
+
+  validation {
+    condition = var.service_ipv4_cidr == null ? true : try(
+      can(cidrnetmask(var.service_ipv4_cidr)) &&
+      cidrsubnet(var.service_ipv4_cidr, 0, 0) == var.service_ipv4_cidr &&
+      can(regex("/(1[2-9]|2[0-4])$", var.service_ipv4_cidr)) &&
+      (
+        can(regex("^(10[.]|172[.](1[6-9]|2[0-9]|3[01])[.])", var.service_ipv4_cidr)) ||
+        (startswith(var.service_ipv4_cidr, "192.168.") && tonumber(split("/", var.service_ipv4_cidr)[1]) >= 16)
+      ),
+      false
+    )
+    error_message = "Service CIDR 전체가 RFC 1918 사설 IPv4 대역에 속하도록 정렬된 /12~24 네트워크 주소를 지정하세요."
+  }
+}
+
 variable "workload_subnet_ids" {
   description = "두 AZ의 프라이빗 워크로드 서브넷 ID"
   type        = tuple([string, string])
@@ -118,7 +149,7 @@ variable "kubernetes_version" {
 }
 
 variable "addon_versions" {
-  description = "서울 리전에서 호환성을 확인한 관리형 애드온별 버전. 생략하면 생성 시 EKS 기본값 사용"
+  description = "호환성을 확인한 관리형 애드온별 버전. 신규 생성 시 생략 가능하며 업그레이드 시 kube-proxy 빌드를 명시합니다."
   type        = map(string)
   default     = {}
   nullable    = false

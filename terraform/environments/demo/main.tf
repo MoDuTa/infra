@@ -51,6 +51,8 @@ module "eks" {
   environment                = local.environment
   aws_account_id             = var.aws_account_id
   vpc_id                     = module.network.vpc_id
+  vpc_cidr                   = var.vpc_cidr
+  service_ipv4_cidr          = var.eks.service_ipv4_cidr
   workload_subnet_ids        = module.network.workload_subnet_ids
   data_subnet_ids            = module.network.data_subnet_ids
   role_arns                  = module.iam[0].role_arns

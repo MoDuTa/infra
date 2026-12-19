@@ -32,6 +32,7 @@ variable "eks" {
       node    = string
       cni     = string
     }))
+    service_ipv4_cidr  = optional(string)
     kubernetes_version = optional(string)
     addon_versions     = optional(map(string))
     node_group_scaling = optional(map(object({

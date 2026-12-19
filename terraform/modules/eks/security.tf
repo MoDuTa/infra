@@ -17,10 +17,6 @@ resource "aws_eks_access_entry" "operator" {
   cluster_name  = aws_eks_cluster.this.name
   principal_arn = var.admin_role_arn
   type          = "STANDARD"
-
-  lifecycle {
-    create_before_destroy = true
-  }
 }
 
 resource "aws_eks_access_policy_association" "operator" {
@@ -33,6 +29,7 @@ resource "aws_eks_access_policy_association" "operator" {
   }
 
   lifecycle {
-    create_before_destroy = true
+    # 같은 IAM ARN으로 엔트리를 교체해도 새 엔트리의 고유 ARN에 맞춰 정책을 다시 연결한다.
+    replace_triggered_by = [aws_eks_access_entry.operator.access_entry_arn]
   }
 }

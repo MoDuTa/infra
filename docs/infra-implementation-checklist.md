@@ -1,6 +1,13 @@
 # 인프라 구현 체크리스트
 
-[PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125)에서 나온 다섯 가지 확인 사항이다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
+[PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125)와 [PR #10](https://github.com/MoDuTa/infra/pull/10)의 확인 사항이다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
+
+## EKS 구축과 변경 전
+
+- [ ] **Service CIDR** — 기본 후보 `10.100.0.0/16`, `172.20.0.0/16`을 VPC의 모든 CIDR과 서브넷, 관리망, VPN, VPC Peering, 향후 연결망과 대조한다. 충돌 시 환경별 `eks.service_ipv4_cidr`를 처음부터 지정한다. 외부망은 자동 검사 대상이 아니다. 생성 후 변경할 수 없으며 클러스터 재생성 위험이 있다.
+- [ ] **관리자 복구** — [운영 역할 교체와 동일 ARN 복구](../terraform/modules/eks/README.md#운영-역할-교체와-동일-arn-복구)에 따라 승인된 대체 역할의 사설 접근과 권한을 먼저 검증한다.
+- [ ] **최초 등록 순서** — 승인된 환경에서 워커 0대일 때 `DescribeAddon`의 `status`와 `health.issues`를 기록한다. Pod Identity Agent → CNI, 병렬 kube-proxy 및 관리자 정책 연결 → 관리형 노드 그룹 → CoreDNS 순서를 확인한다. Agent가 워커 없이 `ACTIVE`가 되는지는 미확정이다. 워커를 기다린다면 반복 적용을 멈추고 CNI 자격 증명과 생성 순서를 재검토한다.
+- [ ] **변경 후 확인** — [업그레이드](../terraform/modules/eks/README.md#신규-설치와-업그레이드) 시 리전별 호환 빌드와 kube-proxy 동일 마이너, DNS·서비스 통신을 검증한다. [최소·최대 수량 변경](../terraform/modules/eks/README.md#기존-그룹의-최소최대-변경) 시 실제 희망 수량을 먼저 조정한다.
 
 ## CloudFront 및 Gateway 구성 시
 

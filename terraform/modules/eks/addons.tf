@@ -22,6 +22,7 @@ resource "aws_eks_addon" "cni" {
   depends_on = [aws_eks_addon.agent]
 }
 
+# null은 신규 설치 시 EKS 기본 빌드를 사용한다. 기존 설치의 마이너 업그레이드는 직접 지정한다.
 resource "aws_eks_addon" "proxy" {
   cluster_name  = aws_eks_cluster.this.name
   addon_name    = "kube-proxy"

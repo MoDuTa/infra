@@ -82,7 +82,7 @@ resource "aws_eks_node_group" "this" {
   }
 
   lifecycle {
-    # 생성 후 희망 수량만 Cluster Autoscaler와 승인된 운영자가 조정한다.
+    # 생성 후 희망 수량은 Autoscaler가 관리한다. 최소·최대 변경 전 실제 희망 수량을 새 범위에 맞춘다.
     ignore_changes = [scaling_config[0].desired_size]
   }
 
