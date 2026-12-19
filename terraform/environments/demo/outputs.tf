@@ -17,3 +17,13 @@ output "eks" {
   description = "공유 클러스터와 워커 정보. EKS 비활성 시 null"
   value       = one(module.eks)
 }
+
+output "ecr" {
+  description = "서비스별 Private ECR 정보. 비활성화하면 null"
+  value       = one(module.ecr)
+}
+
+output "model_s3" {
+  description = "AI 모델 전용 버킷 정보와 버전 상위 URI. 비활성화하면 null"
+  value       = one(module.s3)
+}
