@@ -12,7 +12,7 @@
 
 ## 로컬 검사
 
-Terraform CLI `>= 1.10.0, < 2.0.0`과 Bash가 필요하다. 저장소 루트에서 실행한다.
+Terraform CLI `>= 1.10.0, < 2.0.0`과 Bash가 필요하다. 전체 검사에는 Python 3.7 이상도 필요하다. 외부 Python 패키지는 사용하지 않는다. 저장소 루트에서 실행한다.
 
 ```sh
 ./scripts/check-terraform.sh --layout-only
@@ -22,7 +22,7 @@ git diff --cached --check
 ```
 
 - `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
-- 전체 검사는 위 절차에 이어 network, iam, eks와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
+- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사)를 합성한 계획 데이터로 수행한다. 이후 network, iam, eks와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
 - [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 라우팅 테이블과 서브넷의 생성 ID를 비교하도록 `isolated_data_routes` 한 건만 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
@@ -68,7 +68,7 @@ git diff --cached --check
 5. `eks.kubernetes_version`, `eks.addon_versions`, `eks.node_group_scaling`은 선택 입력이다. [EKS 기본값과 버전 확인](modules/eks/README.md)을 참조한다. 환경 출력에는 기존 네트워크 ID 세 종류와 `eks`가 있다. 비활성 시 `eks`는 `null`이다.
 6. 배포 주체의 역할 생성·태깅·정책 연결 또는 기존 역할 사용 권한, `iam:PassRole`, 필요 시 서비스 연결 역할 생성, EKS·Access Entry·애드온·Pod Identity 연결, EC2 시작 템플릿·인스턴스·SG·태그, ASG 태그 관리 권한을 확인한다. SCP·권한 경계와 EBS 암호화 키 정책, 두 AZ의 IP 여유·EC2 vCPU·ENI 할당량도 확인한다.
 
-이미 구축한 환경의 `eks` 입력을 제거하면 관리 대상이 삭제될 수 있다. 일일 정지는 [그룹별 종료·복원 절차](modules/eks/README.md#자동-확장과-일일-운영-설계)를 따른다. 승인된 실제 입력, 자격 증명, 상태와 실행 계획 파일은 커밋하지 않는다.
+클러스터 교체 계획이 보이면 일반 변경을 중단하고 [동일 이름의 EKS 클러스터 교체](modules/eks/README.md#동일-이름의-eks-클러스터-교체) 절차를 검토한다. 이미 구축한 환경의 `eks` 입력을 제거하면 관리 대상이 삭제될 수 있다. 일일 정지는 [그룹별 종료·복원 절차](modules/eks/README.md#자동-확장과-일일-운영-설계)를 따른다. 승인된 실제 입력, 자격 증명, 상태와 실행 계획 파일은 커밋하지 않는다.
 
 ## 신청 견적과 실제 비용
 

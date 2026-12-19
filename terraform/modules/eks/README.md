@@ -89,6 +89,41 @@
 8. 검증 성공 후에만 임시 정책 연결, 엔트리, 불필요한 역할·권한을 정리한다. 일반 교체라면 이전 역할의 권한 회수도 확인한다.
 9. 실패하면 대체 접근을 유지한다. DNS·보안 그룹, 역할 ID와 신뢰 관계, 정책 범위, 전파 지연을 확인한다. 유효한 이전 역할로 되돌리거나 재생성한 역할에 누락된 연결을 복원한다. 긴급 수동 복구 후에는 실제 목록을 다시 조회해 상태를 새로 고치고, 상태 밖에 있는 관리 대상은 해당 주소로 가져온 뒤 차이를 재검토한다. 상태 파일 직접 편집·임의 삭제나 오래된 계획 재사용을 피하고 7단계부터 재검증한다.
 
+## 동일 이름의 EKS 클러스터 교체
+
+`create_roles = false`에서 `existing_role_arns.cluster`만 바꿔도 제어 영역이 교체될 수 있다. [AWS 공급자 6.25.0](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/eks/cluster.go)은 클러스터 역할 ARN 변경을 교체로 처리한다. [PR #10 재현 사례](https://github.com/MoDuTa/infra/pull/10#discussion_r4985975574)에서는 이름이 같아 노드 그룹 5개가 제자리 업데이트로 남았다. [EKS 삭제 조건](https://docs.aws.amazon.com/eks/latest/APIReference/API_DeleteCluster.html)상 **워커가 0대여도 관리형 노드 그룹 자체가 남아 있으면 삭제할 수 없다.** 일일 정지 절차로 대체할 수 없다.
+
+### 변경 감지와 사전 준비
+
+1. 승인된 환경의 전체 계획에서 `module.eks[0].aws_eks_cluster.this`의 변경 전후 이름과 작업 순서를 확인한다. `delete/create`와 `create/delete` 모두 교체다. 후자는 [같은 계정·리전에서 이름을 중복 사용할 수 없어](https://docs.aws.amazon.com/eks/latest/APIReference/API_CreateCluster.html) 그룹이 없어도 진행할 수 없다.
+2. 교체가 보이면 일반 배포를 중단하고 원래 계획을 폐기한다. 잘못된 입력이면 기존 역할과 설정을 복원하고 새 계획으로 교체가 사라졌는지 확인한다. 교체가 필수라면 중단 시간, 담당자와 단계별 복구 기준을 승인받는다. 단순 버전·설정 업데이트에 그룹 교체를 강제하지 않는다.
+3. 워커와 독립된 관리 호스트, 사설 DNS·443, 기존 운영자의 실제 접근과 새 Access Entry를 만들 독립 AWS 권한을 확인한다. 기존 및 신규 역할의 신뢰 정책과 `iam:PassRole`도 확인한다.
+4. 상태 잠금과 복원 지점, 기존 IAM·네트워크·애드온·노드 설정, Kubernetes 선언 파일과 영구 데이터의 백업 및 복원 시험 결과를 점검한다. Terraform 상태만으로 워크로드 데이터를 복구할 수 없다.
+5. 동시 Terraform 변경을 막고 Argo CD 자동 동기화, HPA 및 Cluster Autoscaler의 조정을 일시 중지한다.
+6. 서비스별 PDB와 대체 용량, 트래픽 차단·이전 순서, 허용 중단 시간을 검토한다. 안전하게 비울 수 없으면 중단한다.
+7. 트래픽과 작업을 이전하거나 쓰기를 멈추고 워크로드를 안전하게 종료한다. 컨트롤러가 살아 있을 때 클러스터가 소유한 Ingress·LoadBalancer Service와 관련 finalizer를 정리한다. 상태 저장 볼륨의 보존과 분리를 확인한다.
+
+### 단계별 삭제와 복원
+
+아래는 **승인된 교체 작업용**이다. 현재 구성은 항상 다섯 그룹을 선언하므로 `node_group_scaling = {}`는 기본 수량으로 돌아간다. `eks = null`은 관리하는 IAM까지 삭제할 수 있다. 둘 다 교체 수단으로 사용하지 않는다. 각 단계에서 최신 상태로 별도 계획을 검토하고 승인 범위 밖의 변경은 중단한다. [대상 한정](https://developer.hashicorp.com/terraform/cli/commands/plan#resource-targeting)은 이 의존성 문제를 처리할 때만 예외적으로 사용한다. 단계 사이에 일반 전체 변경을 적용하면 삭제한 그룹이 다시 생길 수 있다.
+
+8. **기존 입력을 유지**하고 `module.eks[0]` 아래 `aws_eks_addon.dns`, `aws_autoscaling_group_tag.role`, `aws_eks_node_group.this`를 대상으로 한정한 삭제 계획을 검토한다. CoreDNS와 그룹별 ASG 라벨 태그가 먼저 정리되고 `central`, `seoul`, `daejeon`, `ai`, `platform` 그룹 자체가 모두 삭제되는지 확인한 뒤 진행한다. 이 단계에서 제어 영역, IAM, VPC나 데이터 삭제가 보이면 중단한다.
+9. [ListNodegroups](https://docs.aws.amazon.com/eks/latest/APIReference/API_ListNodegroups.html)의 전체 페이지에서 그룹이 없고 Terraform 상태에서도 제거됐는지 확인한다. `DELETING`은 완료가 아니다. 외부 관리 그룹이나 Fargate 프로필이 남아 있으면 소유자와 조율하기 전까지 중단한다.
+10. 기존 입력으로 클러스터와 남은 종속 자원만 한정한 삭제 계획을 별도 검토한다. CNI와 Pod Identity 연결을 Agent보다 먼저, 관리자 정책 연결을 Access Entry보다 먼저 정리한다. kube-proxy와 기존 클러스터 SG를 참조하는 시작 템플릿도 정리 대상에 포함한다. 독립 AWS 복구 권한을 재확인한 뒤 제어 영역을 삭제하고 삭제 완료를 기다린다. 같은 이름으로 연결된 이전 애드온·권한이 상태에 남지 않았는지 확인한다.
+11. 새 입력으로 클러스터, 운영자 정책 연결과 필수 애드온까지만 복원하는 계획을 검토한다. 새 클러스터의 엔드포인트·CA로 kubeconfig를 갱신하고 사설 접속과 관리자 권한을 확인한다. Agent → VPC CNI 순서와 병렬 kube-proxy의 `ACTIVE`, `health.issues` 및 CNI 역할 연결을 확인한다. 워커 0대에서 준비되지 않으면 생성 순서와 인증을 재검토하고 진행을 멈춘다.
+12. 새 전체 계획에서 새 클러스터의 관리 SG를 참조하는 시작 템플릿, 그룹 5개와 ASG 태그의 재생성을 확인한 뒤 복원한다. 각 그룹의 수량·서브넷·라벨과 노드 Ready를 대조한다.
+13. 그룹에 의존하는 CoreDNS가 준비되면 DNS 조회와 Pod IP 할당을 점검하고 데이터와 워크로드를 복원한다. 주요 Pod의 Ready와 데이터 정합성을 확인한다.
+14. 서비스 간 통신, 외부 라우팅과 실제 응답, HPA 지표와 Autoscaler의 그룹 검색·범위를 점검한다. 대상 지정 없는 전체 계획으로 상태와 실제 자원을 대조한다.
+15. 이상이 없을 때 트래픽과 자동 동기화·확장을 단계적으로 재개하고 실제 확장과 복귀를 확인한다.
+
+**실패 시** 자동화를 멈춘 상태로 유지하고 실패 단계와 실제 자원·상태를 다시 확인한다. 제어 영역이 남아 있으면 기존 입력으로 누락된 그룹·애드온·권한 복원 계획을 검토한다. 삭제 후에는 기존 클러스터로 즉시 되돌릴 수 없으므로 검증된 설정으로 재구축하고 백업에서 복원한다. 부분 생성된 자원은 소유권과 상태를 대조한 뒤 새 계획으로 복구한다. 오래된 계획 재실행, 수동 상태 삭제, PDB 강제 우회는 피한다.
+
+### 교체 회귀 검사
+
+저장소 루트에서 `python3 -B scripts/test_eks_replacement.py -v`로 [합성 계획 테스트](../../../scripts/test_eks_replacement.py)를 실행한다. [검사기](../../../scripts/check_eks_replacement.py)는 단일 계정·리전의 [Terraform 계획 JSON](https://developer.hashicorp.com/terraform/internals/json-format)을 표준 입력으로 받아 교체 순서, 기존 클러스터 이름과 그룹의 변경 전 소속·작업을 비교한다. `update`·`no-op`과 이전 상태에만 남은 그룹을 표시한다. 그룹 삭제가 계획돼도 완료를 증명할 수 없어 모든 클러스터 교체에서 일반 배포를 중단한다.
+
+종료 코드는 교체 미감지 0, 교체 감지 1, 입력 오류·불완전한 계획 2다. 실제 배포의 자동 차단 기능은 없다. 로컬 검사는 합성 데이터만 사용하고 공급자의 실제 교체 계획이나 AWS 삭제 동작을 재현하지 않는다. 실제 계획 JSON에는 민감 값이 포함될 수 있으므로 저장소나 로그에 남기지 않는다.
+
 ## 자동 확장과 일일 운영 설계
 
 [관리형 노드 그룹](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-groups.html)의 ASG에 EKS가 추가하는 검색 태그 `k8s.io/cluster-autoscaler/enabled`와 `k8s.io/cluster-autoscaler/<클러스터 이름>`을 확인한다. Terraform은 ASG에 `k8s.io/cluster-autoscaler/node-template/label/moduta.io/role`을 추가한다. [Cluster Autoscaler](https://docs.aws.amazon.com/eks/latest/best-practices/cas.html)는 클러스터와 같은 마이너 버전으로 설치하고 ASG 변경 권한을 두 검색 태그로 제한할 예정이다. HPA는 지표에 따라 Pod 수를 조정하고 Autoscaler는 배치 대기 Pod와 자원 요청량에 따라 워커 수를 조정한다. 지표 공급자·HPA·Autoscaler 설치와 IAM은 후속 작업이다.
