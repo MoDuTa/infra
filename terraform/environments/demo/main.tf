@@ -11,10 +11,11 @@ terraform {
 
 locals {
   environment = "demo"
+  aws_region  = "ap-northeast-2"
 }
 
 provider "aws" {
-  region              = "ap-northeast-2"
+  region              = local.aws_region
   allowed_account_ids = [var.aws_account_id]
 
   default_tags {
@@ -29,6 +30,7 @@ provider "aws" {
 module "network" {
   source             = "../../modules/network"
   environment        = local.environment
+  aws_region         = local.aws_region
   vpc_cidr           = var.vpc_cidr
   availability_zones = var.availability_zones
   enable_nat         = true
@@ -39,6 +41,7 @@ module "iam" {
   count  = var.eks == null ? 0 : 1
 
   environment        = local.environment
+  aws_region         = local.aws_region
   aws_account_id     = var.aws_account_id
   create_roles       = var.eks.create_roles
   existing_role_arns = var.eks.existing_role_arns

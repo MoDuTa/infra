@@ -9,6 +9,20 @@ variable "environment" {
   }
 }
 
+variable "aws_region" {
+  description = "환경 루트의 AWS 공급자와 동일한 리전"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition = var.aws_region == lookup({
+      sandbox = "ap-southeast-2"
+      demo    = "ap-northeast-2"
+    }, var.environment, null)
+    error_message = "sandbox는 시드니, demo는 서울 리전만 사용할 수 있습니다."
+  }
+}
+
 variable "aws_account_id" {
   description = "EKS Pod Identity 신뢰 조건과 기존 역할 ARN 검증에 사용할 대상 계정 ID"
   type        = string

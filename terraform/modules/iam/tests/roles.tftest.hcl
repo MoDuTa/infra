@@ -2,6 +2,7 @@ mock_provider "aws" {}
 
 variables {
   environment    = "demo"
+  aws_region     = "ap-northeast-2"
   aws_account_id = "000000000000"
 }
 
@@ -55,11 +56,22 @@ run "separate_roles_and_policies" {
 run "environment_specific_names" {
   command = plan
   variables {
-    environment = "sandbox"
+    environment    = "sandbox"
+    aws_region     = "ap-southeast-2"
+    aws_account_id = "111111111111"
   }
   assert {
     condition     = alltrue([for key, name in output.managed_role_names : name == "moduta-sandbox-eks-${key}"])
     error_message = "환경별 역할 이름이 충돌하면 안 됩니다."
+  }
+
+  assert {
+    condition = one(jsondecode(aws_iam_role.this["cni"].assume_role_policy).Statement).Condition.StringEquals == {
+      "aws:RequestTag/eks-cluster-arn"            = "arn:aws:eks:ap-southeast-2:111111111111:cluster/moduta-sandbox"
+      "aws:RequestTag/kubernetes-namespace"       = "kube-system"
+      "aws:RequestTag/kubernetes-service-account" = "aws-node"
+    }
+    error_message = "sandbox CNI는 시드니의 지정 계정과 클러스터만 허용해야 합니다. demo ARN이나 와일드카드를 허용하지 마세요."
   }
 }
 
@@ -141,4 +153,20 @@ run "reject_non_role" {
     }
   }
   expect_failures = [var.existing_role_arns]
+}
+
+run "reject_demo_trust_in_sydney" {
+  command = plan
+  variables {
+    aws_region = "ap-southeast-2"
+  }
+  expect_failures = [var.aws_region]
+}
+
+run "reject_sandbox_trust_in_seoul" {
+  command = plan
+  variables {
+    environment = "sandbox"
+  }
+  expect_failures = [var.aws_region]
 }

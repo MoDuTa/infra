@@ -3,7 +3,7 @@ terraform {
 }
 
 variable "vpc_cidr" {
-  description = "서울 리전에서 사용할 RFC 1918 사설 IPv4 네트워크 주소(/16~20)"
+  description = "환경에서 사용할 RFC 1918 사설 IPv4 네트워크 주소(/16~20)"
   type        = string
   nullable    = false
 
@@ -19,17 +19,36 @@ variable "vpc_cidr" {
   }
 }
 
+# 표준 AZ 이름만 검사한다. 계정에서 실제로 사용할 수 있는 AZ는 승인 후 확인한다.
+locals {
+  az_suffix = {
+    ap-southeast-2 = "[a-c]"
+    ap-northeast-2 = "[a-d]"
+  }
+}
+
+variable "aws_region" {
+  description = "서브넷을 배치할 AWS 리전"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = contains(keys(local.az_suffix), var.aws_region)
+    error_message = "시드니 또는 서울 리전만 지원합니다."
+  }
+}
+
 variable "availability_zones" {
-  description = "서로 다른 서울 리전 AZ 두 개. 첫 번째 AZ는 단일 NAT의 위치입니다."
+  description = "지정 리전의 서로 다른 표준 AZ 두 개. 첫 번째 AZ는 단일 NAT의 위치입니다."
   type        = tuple([string, string])
   nullable    = false
 
   validation {
     condition = (
       var.availability_zones[0] != var.availability_zones[1] &&
-      alltrue([for az in var.availability_zones : can(regex("^ap-northeast-2[a-d]$", az))])
+      alltrue([for az in var.availability_zones : can(regex("^${var.aws_region}${local.az_suffix[var.aws_region]}$", az))])
     )
-    error_message = "서로 다른 서울 리전의 표준 가용 영역 두 개를 지정하세요."
+    error_message = "${var.aws_region} 리전의 서로 다른 표준 가용 영역 두 개를 지정하세요."
   }
 }
 

@@ -9,6 +9,20 @@ variable "environment" {
   }
 }
 
+variable "aws_region" {
+  description = "환경 루트의 AWS 공급자와 동일한 리전"
+  type        = string
+  nullable    = false
+
+  validation {
+    condition = var.aws_region == lookup({
+      sandbox = "ap-southeast-2"
+      demo    = "ap-northeast-2"
+    }, var.environment, null)
+    error_message = "sandbox는 시드니, demo는 서울 리전만 사용할 수 있습니다."
+  }
+}
+
 variable "vpc_cidr" {
   description = "환경별로 승인된 사설 IPv4 CIDR. layout에서 범위를 검증합니다."
   type        = string
@@ -16,7 +30,7 @@ variable "vpc_cidr" {
 }
 
 variable "availability_zones" {
-  description = "할당 순서를 고정할 서울 리전의 가용 영역 두 개"
+  description = "할당 순서를 고정할 해당 리전의 표준 가용 영역 두 개"
   type        = tuple([string, string])
   nullable    = false
 }

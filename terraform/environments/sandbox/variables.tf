@@ -16,9 +16,14 @@ variable "vpc_cidr" {
 }
 
 variable "availability_zones" {
-  description = "계정에서 확인한 서울 리전 AZ 두 개를 고정된 순서로 입력합니다."
+  description = "계정에서 확인한 시드니 리전의 표준 AZ 두 개를 고정된 순서로 입력합니다."
   type        = tuple([string, string])
   nullable    = false
+
+  validation {
+    condition     = alltrue([for az in var.availability_zones : try(startswith(az, local.aws_region), false)])
+    error_message = "${local.environment}의 AZ는 모두 ${local.aws_region} 리전에 속해야 합니다."
+  }
 }
 
 variable "eks" {

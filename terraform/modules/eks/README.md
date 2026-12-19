@@ -2,7 +2,9 @@
 
 [환경 설정과 로컬 검사](../../README.md) · [IAM 정책과 신뢰 관계](../iam/) · [아키텍처 v0.34](../../../docs/infra-v3.md)
 
-**구현 완료** — 서울 리전에서 활성화한 환경마다 `moduta-<환경>` 클러스터 하나를 중앙·서울·대전이 공유한다. 제어 영역과 관리형 노드 그룹은 기존 두 AZ의 워크로드 서브넷에만 연결한다. 데이터 서브넷은 중복 검사용이다. 실제 AWS 연결과 배포는 승인 후 검증한다.
+**구현 완료** — 활성화한 환경마다 `moduta-<환경>` 클러스터 하나를 중앙·서울·대전이 공유한다. 제어 영역과 관리형 노드 그룹은 기존 두 AZ의 워크로드 서브넷에만 연결한다. 데이터 서브넷은 중복 검사용이다. 실제 AWS 연결과 배포는 승인 후 검증한다.
+
+환경 루트의 AWS 공급자를 상속한다. 실제 구축 대상인 demo는 서울(`ap-northeast-2`)이다. sandbox는 시드니(`ap-southeast-2`)에서 지원 범위와 사설 통신 경로를 별도 확인한 뒤에만 검토한다. 양쪽 모두 기본값은 `eks = null`이다. `seoul`·`daejeon`은 서비스 배치 라벨이다.
 
 ## 입력과 출력
 
@@ -55,7 +57,7 @@
 
 ### 신규 설치와 업그레이드
 
-신규 설치에서 버전을 생략하면 생성 시점의 [호환 기본 빌드](https://docs.aws.amazon.com/eks/latest/userguide/creating-an-add-on.html)를 사용한다. 자동으로 최신 버전을 추적하지 않는다. 승인 후 서울에서 `DescribeAddonVersions`와 `DescribeAddonConfiguration`으로 네 애드온의 호환 버전·플랫폼·아키텍처·권한을 확인하고 재현성이 필요하면 `addon_versions`로 고정한다. CNI는 [Pod Identity 최소 빌드](https://docs.aws.amazon.com/eks/latest/userguide/retreive-iam-info.html) `v1.15.5-eksbuild.1` 이상, kube-proxy는 클러스터와 같은 마이너를 요구한다. 실제 Pod IP 할당, 서비스 통신과 DNS 조회를 시험한다.
+신규 설치에서 버전을 생략하면 생성 시점의 [호환 기본 빌드](https://docs.aws.amazon.com/eks/latest/userguide/creating-an-add-on.html)를 사용한다. 자동으로 최신 버전을 추적하지 않는다. 승인 후 demo는 서울, sandbox는 시드니에서 각각 `DescribeAddonVersions`와 `DescribeAddonConfiguration`으로 네 애드온의 호환 버전·플랫폼·아키텍처·권한을 확인하고 재현성이 필요하면 `addon_versions`로 고정한다. CNI는 [Pod Identity 최소 빌드](https://docs.aws.amazon.com/eks/latest/userguide/retreive-iam-info.html) `v1.15.5-eksbuild.1` 이상, kube-proxy는 클러스터와 같은 마이너를 요구한다. 실제 Pod IP 할당, 서비스 통신과 DNS 조회를 시험한다.
 
 기존 클러스터의 [애드온은 제어 영역과 함께 자동으로 업데이트되지 않는다](https://docs.aws.amazon.com/eks/latest/userguide/updating-an-add-on.html). 입력만으로 신규 생성과 업그레이드를 구별할 수 없으므로 변경 담당자가 다음을 확인한다.
 

@@ -4,18 +4,24 @@ variables {
   vpc_cidr           = "10.42.0.0/16"
   availability_zones = ["ap-northeast-2a", "ap-northeast-2c"]
   environment        = "demo"
+  aws_region         = "ap-northeast-2"
   enable_nat         = true
 }
 
 run "sandbox_without_nat" {
   command = plan
   variables {
-    environment = "sandbox"
-    enable_nat  = false
+    environment        = "sandbox"
+    aws_region         = "ap-southeast-2"
+    availability_zones = ["ap-southeast-2b", "ap-southeast-2a"]
+    enable_nat         = false
   }
 
   assert {
     condition = (
+      length(aws_subnet.this) == 6 &&
+      alltrue([for s in aws_subnet.this : !s.map_public_ip_on_launch && contains(var.availability_zones, s.availability_zone)]) &&
+      length(aws_default_security_group.this.ingress) == 0 && length(aws_default_security_group.this.egress) == 0 &&
       length(aws_nat_gateway.this) == 0 && length(aws_eip.nat) == 0 &&
       length(aws_route.workload) == 0 && aws_route.public.destination_cidr_block == "0.0.0.0/0"
     )
@@ -28,6 +34,7 @@ run "demo_single_nat_and_private_subnets" {
 
   assert {
     condition = (
+      alltrue([for s in aws_subnet.this : contains(var.availability_zones, s.availability_zone)]) &&
       length(aws_nat_gateway.this) == 1 && length(aws_eip.nat) == 1 &&
       length(aws_route.workload) == 1 && one(aws_route.workload).destination_cidr_block == "0.0.0.0/0" &&
       aws_route.public.destination_cidr_block == "0.0.0.0/0"
@@ -72,4 +79,13 @@ run "isolated_data_routes" {
     ]))
     error_message = "두 AZ의 서브넷은 계층별 전용 라우팅 테이블에 연결해야 합니다."
   }
+}
+
+run "reject_sandbox_in_seoul" {
+  command = plan
+  variables {
+    environment = "sandbox"
+    enable_nat  = false
+  }
+  expect_failures = [var.aws_region]
 }

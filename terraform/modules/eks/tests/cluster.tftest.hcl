@@ -117,6 +117,9 @@ run "custom_capacity_and_versions" {
   assert {
     condition = (
       output.cluster_name == "moduta-sandbox" &&
+      aws_eks_cluster.this.vpc_config[0].endpoint_private_access &&
+      !aws_eks_cluster.this.vpc_config[0].endpoint_public_access &&
+      toset(keys(output.node_groups)) == toset(["central", "seoul", "daejeon", "ai", "platform"]) &&
       output.node_groups["central"].desired_size == 2 && output.node_groups["seoul"].desired_size == 1 &&
       aws_eks_cluster.this.version == "1.35" && aws_eks_addon.proxy.addon_version == var.addon_versions["kube-proxy"] &&
       aws_eks_addon.cni.addon_version == var.addon_versions["vpc-cni"]

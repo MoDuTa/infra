@@ -2,7 +2,7 @@
 
 [폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/)
 
-**2027년 1월 12일 코드 동결과 AWS 사용 승인 전에는 로컬 검사만 수행한다.** 서울·대전은 같은 환경의 지자체다. AWS 계정과 S3 상태는 `sandbox`와 `demo`로 분리한다.
+**2027년 1월 12일 코드 동결과 AWS 사용 승인 전에는 로컬 검사만 수행한다.** 서울·대전은 같은 환경의 지자체다. AWS 계정, 리전, 입력과 S3 상태는 `sandbox`와 `demo`로 분리한다.
 
 | 상태 | 범위 |
 | --- | --- |
@@ -21,19 +21,23 @@ git diff --check
 git diff --cached --check
 ```
 
-- `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증·테스트 10건을 실행한다.
+- `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
 - 전체 검사는 위 절차에 이어 network, iam, eks와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
 - [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 라우팅 테이블과 서브넷의 생성 ID를 비교하도록 `isolated_data_routes` 한 건만 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
 ## 환경별 네트워크와 활성화
 
-| 환경 | S3 키 | NAT / EIP | IAM과 EKS 기본값 | 활성화 전 확인 |
-| --- | --- | --- | --- | --- |
-| [sandbox](environments/sandbox/) | `moduta/sandbox/terraform.tfstate` | 0 / 0 | 비활성 | 사전 검증용 별도 비용 승인, 워커 통신 경로 확보와 검증 후 `workload_egress_verified = true` 및 `eks` 입력 |
-| [demo](environments/demo/) | `moduta/demo/terraform.tfstate` | 1 / 1 | 비활성 | 부트캠프 승인 후 NAT 경로·접근 권한을 확인하고 `eks` 입력 |
+| 환경 | 공급자와 신규 상태 버킷 리전 | S3 키 | NAT / EIP | IAM과 EKS 기본값 | 활성화 전 확인 |
+| --- | --- | --- | --- | --- | --- |
+| [sandbox](environments/sandbox/) | Sydney `ap-southeast-2` | `moduta/sandbox/terraform.tfstate` | 0 / 0 | 비활성 | 사전 검증용 별도 비용 승인, 워커 통신 경로 확보와 검증 후 `workload_egress_verified = true` 및 `eks` 입력 |
+| [demo](environments/demo/) | Seoul `ap-northeast-2` | `moduta/demo/terraform.tfstate` | 1 / 1 | 비활성 | 부트캠프 승인 후 NAT 경로·접근 권한을 확인하고 `eks` 입력 |
 
-[network](modules/network/)는 서울 리전 VPC 하나와 두 AZ에 각 계층별 서브넷을 하나씩 만든다. 모든 서브넷의 공인 IP 자동 할당은 꺼져 있다. 기본 SG의 수신·송신 허용 규칙은 비워 둔다.
+- 로컬에서는 AWS에 접속하지 않고 정적 검증과 모의 테스트를 수행한다.
+- sandbox는 팀원 프리티어 프로젝트에 [할당된 리전](https://docs.aws.amazon.com/accounts/latest/reference/project-regions.html)을 따른다. 별도 승인 후 [서비스별 지원 범위](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.html), 권한·할당량·비용을 확인해 최소 규모로 검증한다. 무료 사용이나 전체 EKS 구축은 확정하지 않았다. `workload_egress_verified`의 기본값은 `false`다.
+- demo는 교육기관 계정에서 v0.34의 통합·부하 시험을 진행한다. 환경별 `main.tf`의 고정 리전을 공급자와 network·iam에 전달하며 EKS는 같은 공급자를 상속한다. 지자체 이름은 AWS 위치와 무관하다.
+
+[network](modules/network/)는 환경별 VPC 하나에 두 AZ를 사용하고 각 계층별 서브넷을 하나씩 만든다. 모든 서브넷의 공인 IP 자동 할당은 꺼져 있다. 기본 SG의 수신·송신 허용 규칙은 비워 둔다.
 
 | 계층 | 용도 | 인터넷 기본 경로 |
 | --- | --- | --- |
@@ -57,7 +61,7 @@ git diff --cached --check
 
 ## 승인 후 입력과 순서
 
-1. `aws_account_id`는 승인된 12자리이며 공급자의 `allowed_account_ids`에 연결된다. [백엔드](bootstrap/README.md)의 버킷과 허용 계정은 환경별로 별도 설정한다. `vpc_cidr`은 다른 네트워크와 겹치지 않는 정렬된 사설 IPv4 /16~20을 사용한다. `availability_zones`에는 계정에서 사용 가능한 서울 AZ 두 개를 지정하고 순서를 유지한다.
+1. `aws_account_id`는 승인된 12자리이며 공급자의 `allowed_account_ids`에 연결된다. [백엔드](bootstrap/README.md)의 버킷과 허용 계정은 환경별로 별도 설정한다. `vpc_cidr`은 다른 네트워크와 겹치지 않는 정렬된 사설 IPv4 /16~20을 사용한다. `availability_zones`에는 해당 계정과 리전에서 사용 가능한 서로 다른 [표준 AZ](https://docs.aws.amazon.com/global-infrastructure/latest/regions/aws-availability-zones.html) 두 개를 확인해 순서대로 지정한다. 테스트의 AZ는 예시다. 순서를 바꾸면 서브넷이 교체될 수 있다.
 2. `eks`를 생략하거나 `null`로 두면 기존 네트워크만 구성한다. 먼저 VPC와 운영자의 사설 접속 경로를 확인한다. 관리 호스트·VPN·공개 API는 생성하지 않는다. EKS 활성화 시 `eks.admin_role_arn`과 `eks.operator_security_group_id`로 설치·복구 전용 IAM 역할과 관리 호스트 SG를 지정한다. [관리자 접근 절차](modules/eks/README.md#관리자-접근과-장애-복구)를 따른다.
 3. **IAM 직접 생성**은 `eks.create_roles = true`와 `existing_role_arns` 생략, **기존 역할 재사용**은 `eks.create_roles = false`와 `eks.existing_role_arns`의 `cluster`·`node`·`cni` ARN 세 개를 함께 사용한다. [두 방식의 모의 입력](environments/demo/tests/environment.tftest.hcl)을 참고한다. 재사용할 역할의 신뢰·권한은 [IAM 표](modules/iam/README.md)로 대조한다. 클러스터 권한, 워커의 ECR 다운로드와 CNI의 ENI 관리 권한을 분리한다.
 4. [Service CIDR](modules/eks/README.md#최초-생성-전-service-cidr-확인)은 기본 후보 `10.100.0.0/16`, `172.20.0.0/16`과 VPC·서브넷·관리망·VPN·피어링·향후 연결망을 대조한다. 충돌 시 최초 생성 전에 `eks.service_ipv4_cidr`를 지정한다. 외부망은 자동 검사하지 않으며 이후 변경은 클러스터 교체 위험이 있다.

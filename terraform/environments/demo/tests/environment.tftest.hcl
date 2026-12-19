@@ -10,6 +10,10 @@ run "network_only_by_default" {
   command = plan
 
   assert {
+    condition     = local.aws_region == "ap-northeast-2" && var.eks == null
+    error_message = "환경 리전과 비활성 기본값을 확인하세요."
+  }
+  assert {
     condition     = length(module.iam) == 0 && length(module.eks) == 0 && output.eks == null
     error_message = "승인된 입력이 없으면 IAM과 EKS를 생성할 수 없습니다."
   }
@@ -63,4 +67,12 @@ run "demo_with_supplied_roles" {
     )
     error_message = "외부에서 제공한 역할을 그대로 사용해야 합니다."
   }
+}
+
+run "reject_other_environment_zones" {
+  command = plan
+  variables {
+    availability_zones = ["ap-southeast-2a", "ap-southeast-2c"]
+  }
+  expect_failures = [var.availability_zones]
 }

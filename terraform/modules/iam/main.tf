@@ -14,7 +14,7 @@ locals {
       Action    = ["sts:AssumeRole", "sts:TagSession"]
       Condition = {
         StringEquals = {
-          "aws:RequestTag/eks-cluster-arn"            = "arn:aws:eks:ap-northeast-2:${var.aws_account_id}:cluster/${local.cluster_name}"
+          "aws:RequestTag/eks-cluster-arn"            = "arn:aws:eks:${var.aws_region}:${var.aws_account_id}:cluster/${local.cluster_name}"
           "aws:RequestTag/kubernetes-namespace"       = "kube-system"
           "aws:RequestTag/kubernetes-service-account" = "aws-node"
         }
