@@ -37,3 +37,8 @@ output "redis" {
   description = "인증 정보를 제외한 Redis OSS 접속 대상과 보안 그룹. 비활성 시 null"
   value       = one(module.redis)
 }
+
+output "kafka" {
+  description = "Kafka 전용 EC2와 암호화 볼륨, 사설 접속 대상과 승인 SG. 비활성 시 null"
+  value       = one(module.kafka)
+}
