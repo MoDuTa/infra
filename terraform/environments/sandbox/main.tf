@@ -65,3 +65,22 @@ module "eks" {
   addon_versions             = var.eks.addon_versions
   node_group_scaling         = var.eks.node_group_scaling
 }
+
+module "ecr" {
+  source = "../../modules/ecr"
+  count  = var.ecr == null ? 0 : 1
+
+  environment          = local.environment
+  services             = var.ecr.services
+  untagged_expiry_days = var.ecr.untagged_expiry_days
+}
+
+module "s3" {
+  source = "../../modules/s3"
+  count  = var.model_s3 == null ? 0 : 1
+
+  environment                            = local.environment
+  bucket_suffix                          = var.model_s3.bucket_suffix
+  model_prefixes                         = var.model_s3.model_prefixes
+  abort_incomplete_multipart_upload_days = var.model_s3.abort_incomplete_multipart_upload_days
+}

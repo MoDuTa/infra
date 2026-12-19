@@ -57,3 +57,35 @@ variable "eks" {
     error_message = "관리자 역할과 접속 보안 그룹을 지정하고, 역할을 생성하거나 기존 ARN 세 개를 제공하세요."
   }
 }
+
+variable "ecr" {
+  description = "승인된 서버 서비스의 Private ECR 구성. null이면 저장소를 생성하지 않습니다."
+  type = object({
+    services             = set(string)
+    untagged_expiry_days = optional(number)
+  })
+  default = null
+
+  validation {
+    condition     = var.ecr == null ? true : try(length(var.ecr.services) > 0, false)
+    error_message = "ECR 활성화 시 서비스 식별자를 하나 이상 입력하세요."
+  }
+}
+
+variable "model_s3" {
+  description = "검증된 AI 모델 전용 S3 구성. null이면 모델 버킷을 생성하지 않습니다."
+  type = object({
+    bucket_suffix                          = string
+    model_prefixes                         = map(string)
+    abort_incomplete_multipart_upload_days = optional(number)
+  })
+  default = null
+
+  validation {
+    condition = var.model_s3 == null ? true : try(
+      var.model_s3.bucket_suffix != null && length(var.model_s3.model_prefixes) > 0,
+      false
+    )
+    error_message = "모델 버킷의 고유 접미사와 모델별 경로를 하나 이상 입력하세요."
+  }
+}

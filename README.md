@@ -6,7 +6,7 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | [Terraform 네트워크·IAM·EKS 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [Terraform 네트워크·IAM·EKS·ECR·모델 S3 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
 | 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
 | 구현 예정 | 나머지 Terraform 모듈, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
@@ -35,7 +35,7 @@ helm template admin-web charts/admin-web
 서울·대전은 서비스 대상 지자체입니다. AWS 계정·리전·Terraform 상태·실행 계획은 [환경별로 분리](terraform/README.md#환경별-네트워크와-활성화)합니다. 동결 전에는 AWS에 접속하지 않고 정적 검사와 모의 테스트를 진행합니다.
 
 - **sandbox**는 팀원 프리티어 프로젝트에 할당된 시드니(`ap-southeast-2`)에서 별도 승인 후 지원되는 최소 자원만 확인합니다. NAT가 없으며 전체 EKS 구축 여부는 미정입니다.
-- **demo**는 교육기관 계정의 서울(`ap-northeast-2`)에서 통합·부하 시험을 진행합니다. 두 환경 모두 IAM과 EKS는 기본 비활성입니다.
+- **demo**는 교육기관 계정의 서울(`ap-northeast-2`)에서 통합·부하 시험을 진행합니다. 두 환경 모두 IAM·EKS·ECR·모델 S3는 기본 비활성입니다.
 
 구현 후 사용할 [정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
 
@@ -152,7 +152,7 @@ patches:
   - path: patch-node.yaml
 ```
 
-`rental`과 `a1b2c3d`는 설명용입니다. 실제로는 기본 Deployment와 일치하는 이미지 이름과 ECR에 발행한 커밋 태그를 사용합니다. 대전도 같은 `../../base/rental`을 참조하되 대전 설정을 적용합니다.
+`rental`과 `a1b2c3d`는 설명용입니다. 발행 단계에서 전체 커밋 SHA를 검증하고 `latest` 사용을 거부할 예정입니다. 실제로는 기본 Deployment와 일치하는 이미지 이름과 ECR에 발행한 커밋 태그를 사용합니다. 대전도 같은 `../../base/rental`을 참조하되 대전 설정을 적용합니다.
 
 | 변경 | PR에서 확인할 범위 |
 | --- | --- |
@@ -162,7 +162,9 @@ patches:
 
 ## 서버와 AI 모델 배포
 
-**서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
+[서비스별 Private ECR과 AI 모델 전용 S3](terraform/README.md#이미지와-모델-저장소-활성화)의 Terraform 코드와 모의 검사를 구현했습니다. 두 저장소는 EKS와 독립적으로 선택할 수 있습니다. S3 모델 버킷은 Terraform 상태 버킷과 분리합니다. 승인 전에는 실제 저장소를 생성하지 않습니다.
+
+아래 발행·배포 자동화는 후속 작업입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
 
 ```mermaid
 flowchart TD
