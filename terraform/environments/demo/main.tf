@@ -121,3 +121,18 @@ module "redis" {
   node_type                     = var.redis.node_type
   user_group_id                 = var.redis.user_group_id
 }
+
+module "kafka" {
+  source = "../../modules/kafka"
+  count  = var.kafka == null ? 0 : 1
+
+  environment                   = local.environment
+  vpc_id                        = module.network.vpc_id
+  subnet_id                     = module.network.workload_subnet_ids[0]
+  eks_cluster_security_group_id = local.eks_cluster_security_group_id
+  client_security_group_ids     = var.kafka.client_security_group_ids
+  ami_id                        = var.kafka.ami_id
+  instance_type                 = var.kafka.instance_type
+  volume_size                   = var.kafka.volume_size
+  client_port                   = var.kafka.client_port
+}

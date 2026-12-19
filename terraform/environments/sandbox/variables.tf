@@ -156,3 +156,33 @@ variable "redis" {
     error_message = "sandbox에서는 별도 승인한 Redis 노드 유형을 반드시 지정하세요."
   }
 }
+
+variable "kafka" {
+  description = "승인한 단일 Kafka EC2 구성. 기존 입력을 null로 바꾸면 EC2와 로그가 있는 루트 볼륨이 삭제 대상입니다."
+  type = object({
+    ami_id                      = string
+    instance_type               = optional(string)
+    volume_size                 = optional(number)
+    client_port                 = optional(number, 9092)
+    client_security_group_ids   = optional(map(string), {})
+    associate_public_ip_address = optional(bool, false)
+  })
+  default = null
+
+  validation {
+    condition     = var.kafka == null ? true : var.kafka.instance_type != null && var.kafka.volume_size != null
+    error_message = "sandbox Kafka는 사전 승인된 인스턴스 유형과 EBS 용량을 명시하세요."
+  }
+
+  validation {
+    condition     = var.kafka == null ? true : !var.kafka.associate_public_ip_address
+    error_message = "Kafka에 공인 IPv4 주소를 할당할 수 없습니다."
+  }
+
+  validation {
+    condition = var.kafka == null ? true : alltrue([
+      for id in values(var.kafka.client_security_group_ids) : id != local.eks_cluster_security_group_id
+    ])
+    error_message = "Kafka 접근에 EKS 공용 보안 그룹을 사용할 수 없습니다."
+  }
+}

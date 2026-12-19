@@ -47,7 +47,7 @@ fi
 # 각 모듈도 환경과 같은 잠금 파일로 검사하되 저장소에 별도 잠금을 만들지 않는다.
 export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$scratch/cache}"
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
-for target in network iam eks ecr s3 rds redis sandbox demo; do
+for target in network iam eks ecr s3 rds redis kafka sandbox demo; do
   echo "[$target] Terraform"
   export TF_DATA_DIR="$scratch/data-$target"
   case "$target" in
@@ -57,7 +57,8 @@ for target in network iam eks ecr s3 rds redis sandbox demo; do
       root="$scratch/$target"
       mkdir -p "$root/tests"
       cp "$module"/*.tf terraform/environments/demo/.terraform.lock.hcl "$root/"
-      cp "$module"/tests/*.tftest.hcl "$root/tests/"
+      # Kafka 테스트는 두 환경과 동일한 AMI 모의 데이터를 사용한다.
+      cp "$module"/tests/*.hcl "$root/tests/"
       if [[ "$target" == network ]]; then
         mkdir -p "$root/layout"
         cp "$layout"/*.tf "$root/layout/"

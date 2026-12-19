@@ -6,7 +6,7 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
 | 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
 | 구현 예정 | 나머지 Terraform 모듈, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
@@ -35,7 +35,7 @@ helm template admin-web charts/admin-web
 서울·대전은 서비스 대상 지자체입니다. AWS 계정·리전·Terraform 상태·실행 계획은 [환경별로 분리](terraform/README.md#환경별-네트워크와-활성화)합니다. 동결 전에는 AWS에 접속하지 않고 정적 검사와 모의 테스트를 진행합니다.
 
 - **sandbox**는 팀원 프리티어 프로젝트에 할당된 시드니(`ap-southeast-2`)에서 별도 승인 후 지원되는 최소 자원만 확인합니다. NAT가 없으며 전체 EKS 구축 여부는 미정입니다.
-- **demo**는 교육기관 계정의 서울(`ap-northeast-2`)에서 통합·부하 시험을 진행합니다. 두 환경 모두 IAM·EKS·ECR·모델 S3는 기본 비활성입니다.
+- **demo**는 교육기관 계정의 서울(`ap-northeast-2`)에서 통합·부하 시험을 진행합니다. 두 환경 모두 IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka는 기본 비활성입니다.
 
 구현 후 사용할 [정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
 
@@ -105,7 +105,7 @@ flowchart TD
 | 플랫폼 | AWS Load Balancer Controller, Argo CD, Prometheus, Grafana, Cluster Autoscaler | 1대 | 2대 |
 | **EKS 워커 합계** | **5개 노드 그룹** | **5대** | **10대** |
 
-Kafka 전용 EC2 1대는 EKS 워커와 자동 확장 대상에서 제외합니다. 따라서 EC2 합계는 **통합 6대, 부하 최대 11대**입니다. v0.34 도면의 워커 10대는 부하 시험 상한입니다.
+[Kafka 전용 EC2](terraform/modules/kafka/) 1대는 EKS 워커와 자동 확장 대상에서 제외합니다. 따라서 EC2 합계는 **통합 6대, 부하 최대 11대**입니다. v0.34 도면의 워커 10대는 부하 시험 상한입니다.
 
 HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster Autoscaler는 자원 부족으로 배치할 수 없는 Pod와 노드 그룹의 한도를 고려해 워커 수를 조절합니다.
 
@@ -114,6 +114,7 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 ### 데이터와 이벤트
 
 - **[데이터 계층](terraform/README.md#데이터-계층-활성화)** — 두 환경에서 RDS와 Redis는 기본 비활성입니다. 승인 후 서로 다른 두 AZ의 데이터 전용 서브넷에 연결합니다. 각 서비스의 전용 SG만 따로 승인하며 현재 EKS 전체 워커에는 접근 권한을 부여하지 않습니다.
+- **[공유 Kafka](terraform/README.md#kafka-활성화)** — 중앙·서울·대전이 워크로드 사설 서브넷의 EC2 한 대를 공유합니다. 전용 SG에는 승인한 서비스 SG만 연결합니다. EC2·암호화 gp3 기반과 모의 검사를 구현했습니다. 단일 KRaft 브로커의 설치·인증·[복구 시험](terraform/modules/kafka/README.md#장애와-재처리-시험)은 AWS 승인 후 진행합니다.
 - **반납과 적립** — 반납 이력과 발행 대기 이벤트(Outbox)를 PostgreSQL의 한 트랜잭션에 저장합니다. Kafka 장애 중에는 반납 후 적립이 대기할 수 있습니다. 복구 후 발행을 재시도하고 소비자가 같은 이벤트를 중복 적립하지 않도록 확인합니다.
 - **대여소 재고** — Station이 Rental의 `EV-RNT-05` 이벤트를 받아 지자체·대여소별 수량을 저장합니다(F-STN-06). 같은 대여소의 이전 차수 이벤트가 최신 수량을 덮어쓰지 않도록 합니다.
 - **Redis** — 로그인 세션과 요청 한도를 관리합니다. [F-TNT-13·D-TNT-14 정정](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 대여와 이용권 구매는 각각 Rental과 Billing의 DB 사본으로 판단합니다. 일반 지도·검색 응답은 저장하지 않습니다.
@@ -125,7 +126,7 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 | 경로 | 역할 |
 | --- | --- |
 | `terraform/bootstrap/`, `terraform/environments/{sandbox,demo}/` | 상태 저장소 준비, 환경별 모듈 연결 및 계정 분리 |
-| `terraform/modules/` | 네트워크, 권한, EKS, CloudFront·WAF·VPC Origin, 데이터 저장소와 이미지·모델 저장소 |
+| `terraform/modules/` | 네트워크, 권한, EKS, CloudFront·WAF·VPC Origin, 데이터 저장소, Kafka 전용 EC2와 이미지·모델 저장소 |
 | `kubernetes/common/`, `kubernetes/ingress/` | 중앙 서비스·Next.js·Spring Cloud Gateway와 내부 ALB 경로 규칙 |
 | `kubernetes/base/{rental,station}/` | 지역별로 재사용할 Deployment와 Service 기본값 |
 | `kubernetes/overlays/{seoul,daejeon}/` | 지역별 서비스 선택, 네임스페이스, 워커 조건과 이미지 태그 |
@@ -264,7 +265,7 @@ flowchart TD
 
 1. **쓰기를 멈추고 이벤트를 대조합니다.** 새 요청과 예약 작업을 막고 소비자는 유지합니다. 매일 초기화하는 시험은 Account 원본에서 시험 세션을 먼저 종료해 이때 생기는 이벤트까지 포함합니다. Outbox 미발행 건과 연쇄 발행·재시도를 모두 처리한 뒤 발행을 멈춥니다. [Kafka 소비 그룹](https://kafka.apache.org/42/operations/basic-kafka-operations/)별로 대상 토픽의 모든 파티션에서 커밋 오프셋이 로그 끝에 도달했는지(`LAG=0`) 확인합니다. 이벤트 ID별 Station 재고·적립 결과와 미처리 오류도 대조합니다.
 2. **삭제 가능 여부를 판정합니다.** 오프셋이 없거나 처리 누락·실패가 남으면 로그 볼륨 삭제를 보류합니다. 이미 발행된 이벤트는 Outbox만으로 복구가 보장되지 않습니다. 보존과 재처리 승인을 요청하고 추가 시간·비용을 기록합니다. 이상이 있으면 후속 종료 단계로 진행하지 않습니다.
-3. **업무 서비스와 데이터 계층을 종료합니다.** Argo CD의 자동 동기화와 HPA·Cluster Autoscaler의 자동 조정을 중단합니다. 원래 설정을 기록하고 업무 서비스와 소비자의 희망 복제본을 0으로 내립니다. 예약 작업도 중단 상태를 유지합니다. 연결 종료를 확인한 뒤 Kafka 브로커와 전용 EC2를 내리고 승인된 볼륨 정책을 적용합니다. [RDS를 정지](terraform/modules/rds/README.md#일일-정지와-복원)할 때는 Terraform 입력을 유지합니다. 매일 초기화하는 시험은 승인 후 [Redis를 Terraform으로 삭제](terraform/modules/redis/README.md#시험-종료와-재개)합니다. 세션·호출 제한을 이어서 시험할 때는 사전에 보존 범위와 비용을 승인받습니다.
+3. **업무 서비스와 데이터 계층을 종료합니다.** Argo CD의 자동 동기화와 HPA·Cluster Autoscaler의 자동 조정을 중단합니다. 원래 설정을 기록하고 업무 서비스와 소비자의 희망 복제본을 0으로 내립니다. 예약 작업도 중단 상태를 유지합니다. 연결 종료와 Kafka 정상 정지를 확인하고 [보존·종료 절차](terraform/modules/kafka/README.md#재시작과-폐기)를 따릅니다. `kafka = null`은 EC2와 로그가 있는 루트 디스크를 삭제합니다. [RDS를 정지](terraform/modules/rds/README.md#일일-정지와-복원)할 때는 Terraform 입력을 유지합니다. 매일 초기화하는 시험은 승인 후 [Redis를 Terraform으로 삭제](terraform/modules/redis/README.md#시험-종료와-재개)합니다. 세션·호출 제한을 이어서 시험할 때는 사전에 보존 범위와 비용을 승인받습니다.
 4. **워커를 0대로 내립니다.** Pod 중단 예산과 진행 중인 작업을 확인하고 안전하게 비운 그룹부터 EKS 관리형 노드 그룹의 `minSize`와 `desiredSize`를 0으로 설정합니다. 플랫폼 그룹은 마지막에 내립니다. 5개 그룹의 실제 워커와 대체 인스턴스가 모두 0대인지 확인합니다.
 
 [Auto Scaling 그룹의 인스턴스만 중지하면 교체될 수 있습니다.](https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-checks-overview.html) [노드 그룹 용량 축소](https://docs.aws.amazon.com/eks/latest/userguide/update-managed-node-group.html)는 Pod 중단 예산을 자동으로 지키지 않으므로 안전하게 비울 수 없으면 축소를 보류합니다.
@@ -272,7 +273,7 @@ flowchart TD
 #### 공통 복원
 
 1. 승인된 운영자가 **클러스터 밖에서** AWS 콘솔이나 CLI로 EKS [노드 그룹 용량](https://docs.aws.amazon.com/eks/latest/APIReference/API_NodegroupScalingConfig.html)을 조정합니다. 플랫폼 그룹부터 최소·희망 1대, 최대 2대로 복원합니다. 첫 워커가 `Ready`가 되면 나머지 네 그룹도 같은 기준으로 복원합니다.
-2. RDS를 기동하고 Kafka 전용 EC2와 브로커를 복원하거나 재생성합니다. 보존한 로그는 오프셋과 미처리 건부터 대조합니다. 새 볼륨이면 토픽을 다시 구성합니다. Redis를 재생성하면 연결 주소를 갱신합니다.
+2. RDS를 기동하고 Kafka 전용 EC2와 브로커를 복원하거나 재생성합니다. 보존한 로그는 오프셋과 미처리 건부터 대조합니다. 새 볼륨이면 토픽·권한·소비 시작점을 다시 설정하고 사설 DNS와 인증서를 대조합니다. Redis를 재생성하면 연결 주소를 갱신합니다.
 3. 데이터 계층이 준비되면 소비자와 업무 API의 복제본을 복원합니다. 소비 그룹 연결과 처리 상태를 확인하고, 초기화한 환경에서 기존 세션 거부와 재로그인, 요청 횟수의 초기값·증가·한도 초과 시 차단을 검증합니다. 세션 누락 시 Account 원본을 확인하고 검증에 실패하면 접근을 거절합니다. 로그인·인증번호 한도 증가 실패 시 요청 차단과 Tenant 상태 복구를 [장애별 연동 시험](terraform/modules/redis/README.md#장애별-연동-시험)으로 확인합니다.
 4. 승인된 설정과 대조한 뒤 Argo CD 동기화와 자동 확장을 재개합니다. 기본 워커 5대와 배포 버전, 인증·지역별 응답을 확인한 뒤 예약 작업과 시험 트래픽을 재개합니다. 미해결 이벤트나 복원 실패가 있으면 시험을 보류합니다.
 
@@ -313,7 +314,7 @@ flowchart TD
 
 ### 실제 비용이 달라지는 조건
 
-- **워커와 Kafka** — 신청 견적은 EC2 종료 시 연결 볼륨도 삭제하는 조건입니다. 같은 시험 시간 안에서 Kafka를 재시작할 때는 로그를 보존합니다. 시험 사이에는 종료 전 [볼륨 삭제 설정](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html)을 확인합니다. 공백 내내 기본 워커 5대와 Kafka 1대를 켜 두면 각각 745·149 인스턴스시간이 추가됩니다. Kafka의 gp3 30GB만 남겨도 [EBS 보관 비용](https://aws.amazon.com/ebs/pricing/)이 149시간 더 발생합니다.
+- **워커와 Kafka** — 신청 견적은 EC2 종료 시 연결 볼륨도 삭제하는 조건입니다. 같은 시험 시간 안에서 Kafka를 재시작할 때는 로그를 보존합니다. 시험 사이에는 종료 전 [볼륨 삭제 설정](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html)을 확인합니다. 공백 내내 기본 워커 5대와 Kafka 1대를 켜 두면 각각 745·149 인스턴스시간이 추가됩니다. Kafka 신청액은 통합 1.96 USD와 부하 0.88 USD를 합친 2.84 USD입니다. Kafka를 중지하고 gp3 30GiB만 남겨도 [EBS 보관 비용](https://aws.amazon.com/ebs/pricing/)이 149시간 더 발생합니다.
 - **Redis와 RDS** — [Redis 노드](https://aws.amazon.com/elasticache/pricing/)와 RDS 인스턴스를 계속 가동하면 각각 149시간이 추가됩니다. [RDS 정지 중](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)에도 스토리지와 해당 백업 비용은 남습니다. 관리자 암호의 Secrets Manager 비용, 스냅샷 보존과 기동·종료 지연에 따른 비용도 따로 확인합니다.
 - **월 기준 자원과 WAF** — EKS 클러스터·내부 ALB·NAT Gateway에는 월 730시간을 이미 반영했으므로 공백 149시간을 다시 더하지 않습니다. WAF는 동일한 산정 조건에서 7.72 USD를 유지하고, 실제 요청량·규칙 수나 데이터 전송량이 달라지면 다시 계산합니다.
 
