@@ -117,6 +117,21 @@ class ReplacementTests(unittest.TestCase):
         added["change"]["before"] = None
         self.assertEqual(exit_code(plan(new, added)), 0)
 
+    def test_empty_plan_with_omitted_changes(self):
+        data = {"format_version": "1.2", "complete": True, "errored": False,
+                "planned_values": {"root_module": {}}}
+        self.assertEqual(exit_code(data), 0)
+        self.assertEqual(exit_code(plan()), 0)
+
+    def test_malformed_or_incomplete_empty_plan(self):
+        for changes in (None, {}, "invalid"):
+            with self.subTest(changes=changes):
+                self.assertEqual(exit_code(dict(plan(), resource_changes=changes)), 2)
+        self.assertEqual(exit_code({"format_version": "1.2", "complete": False}), 2)
+
+    def test_state_json_is_not_a_plan(self):
+        self.assertEqual(exit_code({"format_version": "1.0", "values": {}}), 2)
+
     def test_invalid_actions_are_not_a_pass(self):
         broken = cluster()
         broken["change"]["actions"] = "delete,create"

@@ -23,15 +23,18 @@ def prior_groups(module):
 
 def replacements(plan):
     """Classify replacements within one environment (one AWS account and Region)."""
+    # Terraform may omit resource_changes for an empty plan. State JSON uses
+    # the same format_version but has a top-level values object instead.
+    changes = plan.get("resource_changes", [])
     if (not plan["format_version"].startswith("1.") or plan.get("errored")
             or plan.get("complete") is False or plan.get("deferred_changes")
-            or not isinstance(plan["resource_changes"], list)):
+            or "values" in plan or not isinstance(changes, list)):
         raise ValueError("Unsupported or incomplete plan")
 
     root = plan.get("prior_state", {}).get("values", {}).get("root_module", {})
     groups = dict(prior_groups(root))
     clusters = []
-    for resource in plan["resource_changes"]:
+    for resource in changes:
         if resource["mode"] != "managed":
             continue
         if resource["type"] not in ("aws_eks_cluster", "aws_eks_node_group"):
