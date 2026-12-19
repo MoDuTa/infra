@@ -1,14 +1,14 @@
-# 모두타 Terraform 네트워크·IAM·EKS·ECR·모델 S3
+# 모두타 Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis
 
-[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/)
+[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/)
 
 **2027년 1월 12일 코드 동결과 AWS 사용 승인 전에는 로컬 검사만 수행한다.** 서울·대전은 같은 환경의 지자체다. AWS 계정, 리전, 입력과 S3 상태는 `sandbox`와 `demo`로 분리한다.
 
 | 상태 | 범위 |
 | --- | --- |
-| 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, 운영자 접근 설정, 서비스별 Private ECR 및 모델 전용 S3, 로컬 검사 |
-| 설계 완료 | 노드 선택 라벨과 Kustomize 연동 기준, HPA·Cluster Autoscaler 관리 범위, 일일 종료·복원 순서, 이미지·모델 발행과 AI 읽기 역할 분리 |
-| 승인 및 AWS 검증 대기 | 계정 권한과 할당량, 실제 AZ·버전·이미지 및 통신 가능 여부, 관리 호스트와 복구 경로, 워커 등록·Pod Identity·DNS·확장 시험 |
+| 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, 운영자 접근 설정, 서비스별 Private ECR, 모델 전용 S3, RDS와 Redis, 로컬 검사 |
+| 설계 완료 | 노드 선택 라벨과 Kustomize 연동 기준, HPA·Cluster Autoscaler 관리 범위, 일일 종료·복원 순서, 이미지·모델 발행과 AI 읽기 역할 분리, DB 사용자·세션·호출 제한 운영안 |
+| 승인 및 AWS 검증 대기 | 계정 권한과 할당량, 실제 AZ·버전·이미지 및 통신 가능 여부, 관리 호스트와 복구 경로, 워커 등록·Pod Identity·DNS·확장 시험, TLS·Redis ACL·백업 복원 |
 
 ## 로컬 검사
 
@@ -22,9 +22,9 @@ git diff --cached --check
 ```
 
 - `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
-- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사)를 합성한 계획 데이터로 수행한다. 이후 network, iam, eks, ecr, s3와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
+- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사)를 합성한 계획 데이터로 수행한다. 이후 network, iam, eks, ecr, s3, rds, redis와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
-- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTPS 정책 검사 세 건만 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
+- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결 검사 다섯 건만 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
 ## 이미지와 모델 저장소 활성화
 
@@ -60,6 +60,44 @@ model_s3 = {
 | AI 서비스 실행 | EKS Pod Identity로 서비스 계정별 읽기 역할을 연결한다. 허용된 모델의 manifest와 파일만 읽고 체크섬을 대조한다. |
 
 두 발행 역할은 향후 GitHub OIDC 신뢰에서 저장소·브랜치 또는 환경을 제한한다. 이번 단계는 저장소 인프라만 구현했다. 발행 워크플로, 역할 생성·연결, Kustomize와 Argo CD 동기화는 후속 작업이다. 기존 EKS 워커의 `AmazonEC2ContainerRegistryPullOnly`와 CNI 역할을 유지한다.
+
+## 데이터 계층 활성화
+
+**기본값은 두 환경 모두 `rds = null`, `redis = null`이다.** 네트워크와 함께 원하는 블록만 입력한다. EKS, IAM, ECR, 모델 S3와 독립적으로 구성한다. 기존 리전·계정 제한, S3 상태와 공통 태그를 사용한다. 실제 사용 승인을 받기 전에는 예시를 적용하지 않는다.
+
+| 환경 | [RDS PostgreSQL](modules/rds/) | [ElastiCache Redis OSS](modules/redis/) |
+| --- | --- | --- |
+| demo · 서울 | `db.t4g.medium` 한 대, Single-AZ, 50GiB | `cache.t4g.micro` Primary 한 대, Replica 없음 |
+| sandbox · 시드니 | 승인한 `instance_class`, `allocated_storage` 필수 | 승인한 `node_type` 필수 |
+
+demo 입력 예시다. 엔진 버전은 제안이며 사용자 그룹은 예시 이름이다. 실제로는 기본 전권 사용자를 교체한 기존 그룹을 확인해야 한다. 승인된 클라이언트가 없어 두 SG 모두 수신 규칙이 없다.
+
+```hcl
+rds = {
+  engine_version = "16"
+}
+
+redis = {
+  engine_version = "7.1"
+  user_group_id  = "example-demo-sessions"
+}
+```
+
+sandbox는 [별도 사양을 지정한 모의 입력](environments/sandbox/tests/data.tftest.hcl)을 참고한다. 무료 제공이나 계정별 생성 가능 여부는 미확정이다. [demo 조합 검사](environments/demo/tests/data.tftest.hcl)와 같이 두 모듈을 함께 켜도 자동으로 EKS 접근이 열리지 않는다.
+
+### 애플리케이션 접근 승인
+
+- 두 모듈은 `module.network.vpc_id`와 `module.network.data_subnet_ids`로 각각 전용 서브넷 그룹과 SG를 구성한다. 기존 AZ 검증과 데이터 경로 격리를 유지한다. 인터넷 경로, 관리 IP, VPC 전체 CIDR을 추가하지 않는다.
+- 각 블록 안에 별도의 `client_security_group_ids` 맵을 지정한다. 예를 들어 RDS에만 `rental` 키와 승인된 앱 SG ID를 지정하면 해당 SG에서 TCP 5432만 허용한다. Redis는 따로 승인한 SG에서 TCP 6379만 허용한다. 서비스 이름이 규칙의 고정 키이므로 ID는 계획 이후 결정될 수 있다. SG 소유자·VPC·실제 연결 대상·송신 규칙을 대조한다.
+- EKS의 `cluster_security_group_id`는 제어 영역과 전체 워커가 공유하므로 지정하지 않는다. [AWS의 Pod별 보안 그룹 지원 조건](https://docs.aws.amazon.com/eks/latest/userguide/security-groups-for-pods.html)상 현재 T3 워커는 지원 대상에서 제외된다. 우선 데이터 접근을 닫아 두고 전용 워크로드에 한정된 노드 그룹과 SG 및 스케줄링 격리, 또는 지원 인스턴스로의 변경을 검토한다. 후자는 VPC CNI 버전·Pod ENI 설정, VPC 리소스 컨트롤러 권한, 트렁크·브랜치 ENI와 IP 여유, SecurityGroupPolicy 선택자, DNS·프로브와 실제 송신 경로를 검증해야 한다. 비용·권한과 배치 변경은 별도 승인 대상이다.
+
+### 시험일 운영 기준
+
+2027년 1월 13~15일 구축·통합 27시간, 19~20일 부하·확장 16시간, 21일 최종 검증·인계·정리 8시간을 유지한다. [일자별 절차](../README.md#시험일별-종료와-복원)와 아래 모듈 절차는 승인 후 수행할 운영안이다. 자동 종료나 삭제 작업은 구현하지 않았다.
+
+- **`rds = null`은 삭제 계획이다.** 정지할 때는 구성을 유지한다. 반납과 Outbox, DB 연결 상태를 확인한 뒤 [일일 정지와 복원](modules/rds/README.md#일일-정지와-복원)을 따른다. [최종 폐기](modules/rds/README.md#최종-폐기와-복구)는 삭제 보호 해제와 실제 삭제를 분리한다.
+- **`redis = null`도 삭제 계획이다.** [시험 종료와 재개](modules/redis/README.md#시험-종료와-재개)에 따라 보존 시험과 초기화 시험을 구분하고 기존 세션 거부와 호출 제한을 확인한다.
+- 신청액 중 RDS는 11.75 USD, Redis는 1.22 USD다. [Secrets Manager 요금](https://aws.amazon.com/secrets-manager/pricing/), 정지 중 스토리지, 백업·최종 스냅샷, 복원용 임시 자원, 시험 사이의 노드 유지 및 기동 지연은 별도 점검한다.
 
 ## 환경별 네트워크와 활성화
 
@@ -100,7 +138,7 @@ sandbox에 ECR과 S3를 구성해도 워크로드에는 NAT와 VPC 엔드포인�
 2. `eks`를 생략하거나 `null`로 두면 IAM과 EKS를 생성하지 않는다. 먼저 VPC와 운영자의 사설 접속 경로를 확인한다. 관리 호스트·VPN·공개 API는 생성하지 않는다. EKS 활성화 시 `eks.admin_role_arn`과 `eks.operator_security_group_id`로 설치·복구 전용 IAM 역할과 관리 호스트 SG를 지정한다. [관리자 접근 절차](modules/eks/README.md#관리자-접근과-장애-복구)를 따른다.
 3. **IAM 직접 생성**은 `eks.create_roles = true`와 `existing_role_arns` 생략, **기존 역할 재사용**은 `eks.create_roles = false`와 `eks.existing_role_arns`의 `cluster`·`node`·`cni` ARN 세 개를 함께 사용한다. [두 방식의 모의 입력](environments/demo/tests/environment.tftest.hcl)을 참고한다. 재사용할 역할의 신뢰·권한은 [IAM 표](modules/iam/README.md)로 대조한다. 클러스터 권한, 워커의 ECR 다운로드와 CNI의 ENI 관리 권한을 분리한다.
 4. [Service CIDR](modules/eks/README.md#최초-생성-전-service-cidr-확인)은 기본 후보 `10.100.0.0/16`, `172.20.0.0/16`과 VPC·서브넷·관리망·VPN·피어링·향후 연결망을 대조한다. 충돌 시 최초 생성 전에 `eks.service_ipv4_cidr`를 지정한다. 외부망은 자동 검사하지 않으며 이후 변경은 클러스터 교체 위험이 있다.
-5. `eks.kubernetes_version`, `eks.addon_versions`, `eks.node_group_scaling`은 선택 입력이다. [EKS 기본값과 버전 확인](modules/eks/README.md)을 참조한다. 환경 출력에는 네트워크 ID 세 종류와 `eks`, `ecr`, `model_s3`가 있다. 비활성 시 `eks`는 `null`이다.
+5. `eks.kubernetes_version`, `eks.addon_versions`, `eks.node_group_scaling`은 선택 입력이다. [EKS 기본값과 버전 확인](modules/eks/README.md)을 참조한다. 환경 출력에는 네트워크 ID 세 종류와 `eks`, `ecr`, `model_s3`, `rds`, `redis`가 있다. 비활성 모듈의 출력은 `null`이다.
 6. 배포 주체의 역할 생성·태깅·정책 연결 또는 기존 역할 사용 권한, `iam:PassRole`, 필요 시 서비스 연결 역할 생성, EKS·Access Entry·애드온·Pod Identity 연결, EC2 시작 템플릿·인스턴스·SG·태그, ASG 태그 관리 권한을 확인한다. SCP·권한 경계와 EBS 암호화 키 정책, 두 AZ의 IP 여유·EC2 vCPU·ENI 할당량도 확인한다.
 
 클러스터 교체 계획이 보이면 일반 변경을 중단하고 [동일 이름의 EKS 클러스터 교체](modules/eks/README.md#동일-이름의-eks-클러스터-교체) 절차를 검토한다. 이미 구축한 환경의 `eks` 입력을 제거하면 관리 대상이 삭제될 수 있다. 일일 정지는 [그룹별 종료·복원 절차](modules/eks/README.md#자동-확장과-일일-운영-설계)를 따른다. 승인된 실제 입력, 자격 증명, 상태와 실행 계획 파일은 커밋하지 않는다.

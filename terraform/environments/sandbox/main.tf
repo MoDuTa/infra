@@ -84,3 +84,32 @@ module "s3" {
   model_prefixes                         = var.model_s3.model_prefixes
   abort_incomplete_multipart_upload_days = var.model_s3.abort_incomplete_multipart_upload_days
 }
+
+module "rds" {
+  source = "../../modules/rds"
+  count  = var.rds == null ? 0 : 1
+
+  environment               = local.environment
+  vpc_id                    = module.network.vpc_id
+  data_subnet_ids           = module.network.data_subnet_ids
+  client_security_group_ids = var.rds.client_security_group_ids
+  engine_version            = var.rds.engine_version
+  instance_class            = var.rds.instance_class
+  allocated_storage         = var.rds.allocated_storage
+  backup_retention_period   = var.rds.backup_retention_period
+  maintenance_window        = var.rds.maintenance_window
+  deletion_protection       = var.rds.deletion_protection
+}
+
+module "redis" {
+  source = "../../modules/redis"
+  count  = var.redis == null ? 0 : 1
+
+  environment               = local.environment
+  vpc_id                    = module.network.vpc_id
+  data_subnet_ids           = module.network.data_subnet_ids
+  client_security_group_ids = var.redis.client_security_group_ids
+  engine_version            = var.redis.engine_version
+  node_type                 = var.redis.node_type
+  user_group_id             = var.redis.user_group_id
+}

@@ -46,7 +46,7 @@ fi
 # 각 모듈도 환경과 같은 잠금 파일로 검사하되 저장소에 별도 잠금을 만들지 않는다.
 export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$scratch/cache}"
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
-for target in network iam eks ecr s3 sandbox demo; do
+for target in network iam eks ecr s3 rds redis sandbox demo; do
   echo "[$target] Terraform"
   export TF_DATA_DIR="$scratch/data-$target"
   case "$target" in

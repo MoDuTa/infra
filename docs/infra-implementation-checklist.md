@@ -2,6 +2,13 @@
 
 [PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125)와 [PR #10](https://github.com/MoDuTa/infra/pull/10)의 리뷰와 저장소 구축 전 확인 사항을 정리했다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
 
+## 데이터 계층 구축과 복구 전
+
+- [ ] **인프라** — [환경별 입력](../terraform/README.md#데이터-계층-활성화)과 리전별 엔진·사양, 사설 서브넷과 포트별 전용 SG를 대조한다. T3의 Pod별 SG 제약을 확인하고 승인된 서비스만 접근할 경로를 확정한다.
+- [ ] **백엔드·DB** — [PostgreSQL 계정과 데이터 분리](../terraform/modules/rds/README.md#인증과-데이터-분리-설계), 최대 연결 수, 마이그레이션 책임, 반납·Outbox 원자성과 지자체 간 접근 거부를 검증한다. TLS 인증서 검증과 평문 거부를 시험한다.
+- [ ] **인증·CI** — [Redis 사용자 그룹](../terraform/modules/redis/README.md#tls와-rbac-준비)의 기본 전권 사용자 교체, 키·명령별 ACL과 무인증 접근 거부를 확인한다. 워커 권한 확대 없이 서비스별 인증 교체와 재연결을 시험한다.
+- [ ] **운영** — 정지·재기동, 최종 스냅샷 복원, Redis 초기화 전후의 세션과 한도 초과 차단을 검증한다. 시험 사이 149시간의 유지비, 관리형 Secret, 백업과 폐기 후 잔존 비용을 기록한다.
+
 ## 이미지·모델 저장소 구축과 발행 전
 
 - [ ] **계정과 비용** — 동결·승인 후 sandbox 시드니와 demo 서울의 서비스 지원, 계정 제한, 권한·할당량과 태그를 각각 확인한다. 10GB ECR·100GB S3 Standard는 견적 기준이다. 이전 버전과 미완료 업로드, 검사·전송 비용을 확인한다.
@@ -27,7 +34,7 @@
 ## 백엔드 연동 시
 
 - [ ] **P2 · [청구 업무별 권한](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019350)** — `/api/ops/billing`에서 중앙 MASTER의 미배정 목록 조회·배정·재배정, 청구 담당자의 본인 배정 건 처리, 타 담당자 배정 건 거절과 ROOT 단독 처리 거절을 검증한다. 운영진 IP 관련 참조는 D-GWY-07·16과 공통 규격 2장, 단말 경로는 D-GWY-15로 대조한다.
-- [ ] **P3 · [지자체 상태 캐시](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)** — F-TNT-13·D-TNT-14와 공통 규격 5장을 확인한다. Redis의 지자체 상태는 Tenant만 갱신하고 공개 지도는 이를 참고한다. 대여·이용권 구매는 각각 Rental·Billing이 보유한 사본을 기준으로 판단하는지 확인한다.
+- [ ] **P3 · [지자체 상태 캐시](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)** — F-TNT-13·D-TNT-14와 공통 규격 5장을 확인한다. D-TNT-15와 대조해 Redis 캐시 도입 여부, Tenant의 갱신 책임과 공개 지도의 참조 범위를 협의한다. 대여·이용권 구매는 각각 Rental·Billing이 보유한 사본을 기준으로 판단하는지 확인한다.
 
 ## Kustomize와 Argo CD 도입 시
 
