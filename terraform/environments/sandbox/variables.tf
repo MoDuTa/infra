@@ -112,6 +112,7 @@ variable "rds" {
     backup_retention_period   = optional(number)
     maintenance_window        = optional(string)
     deletion_protection       = optional(bool)
+    snapshot_generation       = optional(number)
   })
   default = null
 

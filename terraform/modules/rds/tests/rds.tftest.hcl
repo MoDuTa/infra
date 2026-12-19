@@ -203,3 +203,34 @@ run "reject_duplicate_client" {
   }
   expect_failures = [var.client_security_group_ids]
 }
+
+run "rotate_final_snapshot_before_next_deletion" {
+  command = plan
+  variables {
+    snapshot_generation = 2
+  }
+
+  assert {
+    condition = (
+      terraform_data.snapshot_generation.triggers_replace == 2 &&
+      aws_db_instance.this.deletion_protection && !aws_db_instance.this.skip_final_snapshot
+    )
+    error_message = "회차 변경은 스냅샷 이름을 만드는 리소스에만 전달하고 DB 보호 설정을 유지하세요."
+  }
+}
+
+run "reject_fractional_snapshot_generation" {
+  command = plan
+  variables {
+    snapshot_generation = 1.5
+  }
+  expect_failures = [var.snapshot_generation]
+}
+
+run "reject_maintenance_without_daily_backup_slot" {
+  command = plan
+  variables {
+    maintenance_window = "sun:23:45-mon:23:16"
+  }
+  expect_failures = [var.maintenance_window]
+}

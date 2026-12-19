@@ -89,13 +89,21 @@ sandbox는 [별도 사양을 지정한 모의 입력](environments/sandbox/tests
 
 - 두 모듈은 `module.network.vpc_id`와 `module.network.data_subnet_ids`로 각각 전용 서브넷 그룹과 SG를 구성한다. 기존 AZ 검증과 데이터 경로 격리를 유지한다. 인터넷 경로, 관리 IP, VPC 전체 CIDR을 추가하지 않는다.
 - 각 블록 안에 별도의 `client_security_group_ids` 맵을 지정한다. 예를 들어 RDS에만 `rental` 키와 승인된 앱 SG ID를 지정하면 해당 SG에서 TCP 5432만 허용한다. Redis는 따로 승인한 SG에서 TCP 6379만 허용한다. 서비스 이름이 규칙의 고정 키이므로 ID는 계획 이후 결정될 수 있다. SG 소유자·VPC·실제 연결 대상·송신 규칙을 대조한다.
-- EKS의 `cluster_security_group_id`는 제어 영역과 전체 워커가 공유하므로 지정하지 않는다. [AWS의 Pod별 보안 그룹 지원 조건](https://docs.aws.amazon.com/eks/latest/userguide/security-groups-for-pods.html)상 현재 T3 워커는 지원 대상에서 제외된다. 우선 데이터 접근을 닫아 두고 전용 워크로드에 한정된 노드 그룹과 SG 및 스케줄링 격리, 또는 지원 인스턴스로의 변경을 검토한다. 후자는 VPC CNI 버전·Pod ENI 설정, VPC 리소스 컨트롤러 권한, 트렁크·브랜치 ENI와 IP 여유, SecurityGroupPolicy 선택자, DNS·프로브와 실제 송신 경로를 검증해야 한다. 비용·권한과 배치 변경은 별도 승인 대상이다.
+- EKS의 `cluster_security_group_id`는 제어 영역과 모든 워커가 공유하므로 데이터 접근 승인 목록에 넣지 않는다. [AWS 지원 조건](https://docs.aws.amazon.com/eks/latest/userguide/security-groups-for-pods.html)에 따라 `t3.large`와 `t3.medium`은 Pod별 SG를 지원하지 않는다.
+
+#### T3 워커를 유지하는 후속 검토안
+
+현재 EKS 구성은 유지한다. 아래 범위는 서비스 소유자와 협의한 뒤 결정한다.
+
+1. 중앙·서울·대전 노드 그룹마다 전용 SG를 추가하고 RDS와 Redis 각각에 필요한 출발지와 포트를 구분한다. AI·플랫폼 그룹의 데이터 접근은 기본 차단하는 안을 검토한다. [시작 템플릿에 SG를 직접 지정하면](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html) EKS가 클러스터 SG를 자동으로 추가하지 않으므로 기존 제어 영역·워커 통신에 필요한 SG와 규칙을 명시적으로 보존하고 노드 등록·DNS·프로브를 확인한다.
+2. 노드 SG는 같은 노드의 Pod를 구분하지 못한다. 워크로드 배치 격리와 Kubernetes NetworkPolicy를 병행하고 실제 정책 집행 여부를 확인한다. PostgreSQL 서비스별 사용자 권한과 Redis 사용자별 키·명령 ACL로 허용 범위를 더 좁힌다.
+3. 향후 Pod별 SG가 필요하면 지원 인스턴스 변경 비용과 VPC CNI 버전·Pod ENI 설정, VPC 리소스 컨트롤러 권한, 트렁크·브랜치 ENI, IP 여유, SecurityGroupPolicy 선택자와 송신 경로를 별도로 검토한다.
 
 ### 시험일 운영 기준
 
 2027년 1월 13~15일 구축·통합 27시간, 19~20일 부하·확장 16시간, 21일 최종 검증·인계·정리 8시간을 유지한다. [일자별 절차](../README.md#시험일별-종료와-복원)와 아래 모듈 절차는 승인 후 수행할 운영안이다. 자동 종료나 삭제 작업은 구현하지 않았다.
 
-- **`rds = null`은 삭제 계획이다.** 정지할 때는 구성을 유지한다. 반납과 Outbox, DB 연결 상태를 확인한 뒤 [일일 정지와 복원](modules/rds/README.md#일일-정지와-복원)을 따른다. [최종 폐기](modules/rds/README.md#최종-폐기와-복구)는 삭제 보호 해제와 실제 삭제를 분리한다.
+- **`rds = null`은 삭제 계획이다.** 정지할 때는 구성을 유지한다. 반납과 Outbox, DB 연결 상태를 확인한 뒤 [일일 정지와 복원](modules/rds/README.md#일일-정지와-복원)을 따른다. [최종 폐기](modules/rds/README.md#최종-폐기와-복구)는 삭제 보호 해제와 실제 삭제를 분리한다. DB 단독 교체·복원 뒤에는 [최종 스냅샷 회차](modules/rds/README.md#최종-스냅샷-회차)를 갱신한다.
 - **`redis = null`도 삭제 계획이다.** [시험 종료와 재개](modules/redis/README.md#시험-종료와-재개)에 따라 보존 시험과 초기화 시험을 구분하고 기존 세션 거부와 호출 제한을 확인한다.
 - 신청액 중 RDS는 11.75 USD, Redis는 1.22 USD다. [Secrets Manager 요금](https://aws.amazon.com/secrets-manager/pricing/), 정지 중 스토리지, 백업·최종 스냅샷, 복원용 임시 자원, 시험 사이의 노드 유지 및 기동 지연은 별도 점검한다.
 

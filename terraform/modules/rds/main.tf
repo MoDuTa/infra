@@ -23,8 +23,10 @@ resource "aws_db_parameter_group" "this" {
   }
 }
 
-# 내장 리소스의 ID는 상태에 유지되며 모듈을 폐기하고 다시 만들면 새로 발급된다.
-resource "terraform_data" "snapshot_generation" {}
+# DB 단독 교체·복원 시 회차를 올려 다음 삭제에 쓸 이름을 별도 변경으로 먼저 저장한다.
+resource "terraform_data" "snapshot_generation" {
+  triggers_replace = var.snapshot_generation
+}
 
 resource "aws_db_instance" "this" {
   identifier                  = local.name

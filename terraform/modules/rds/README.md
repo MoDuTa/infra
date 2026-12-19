@@ -13,10 +13,15 @@
 | `engine_version` | 필수 메이저 문자열 `"16"` 또는 `"17"`. 16은 호환성 확인을 위한 제안이다. |
 | `instance_class`, `allocated_storage` | demo는 신청값으로 제한한다. sandbox는 별도 승인 후 `db.t3.micro` 또는 `db.t4g.micro/small/medium` 중 한 유형과 20~50GiB 정수 용량을 입력한다. |
 | `backup_retention_period` | 자동 백업 1~35일. 기본 7일은 시험용 제안이다. |
-| `maintenance_window` | 선택 입력. UTC 기준 `sun:17:00-sun:18:00`처럼 최소 30분을 지정한다. 생략하면 RDS가 선택한다. 자동 백업 시간과 시험 일정에 겹치지 않는지 확인한다. |
+| `maintenance_window` | 선택 입력. UTC 기준 `sun:22:00-sun:23:00`처럼 30분~23시간 30분을 지정한다. 생략하면 RDS가 선택한다. |
+| `snapshot_generation` | 기본 1인 양의 정수. DB만 교체하거나 복원한 뒤 다음 삭제 전에 회차를 올려 최종 스냅샷 이름을 갱신한다. |
 | `deletion_protection` | 기본 `true`. 승인받은 최종 폐기 준비 단계에서만 해제한다. |
 
 환경 출력 `rds`에는 `identifier`(예시 `moduta-demo-postgres`), `arn`, `address`, `port`, `db_name`, `security_group_id`, `db_subnet_group_name`과 `client_security_group_ids`만 있다. 두 서브넷은 배치 후보이며 동기 복제나 자동 장애 전환을 제공하지 않는다. 공인 접근을 끄고 전용 SG를 사용한다.
+
+### 백업과 유지보수 시간
+
+`backup_window`는 지정하지 않는다. [RDS가 배정하는 일일 30분](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_ManagingAutomatedBackups.html)은 서울 13:00~21:00, 시드니 12:00~20:00 UTC 중 일부다. 유지보수 입력 검사는 주 경계를 넘는 경우에도 매일 백업할 최소 30분을 남기는지 확인한다. 실제 배정 시간과의 중복은 모의 테스트로 판정할 수 없다. 승인 후 최초 배정값과 변경 전후의 두 구간을 UTC로 대조하고, 자정을 넘는 경우 앞뒤 날짜도 확인한다. 겹치면 유지보수 시간을 조정하고 다시 검토한다. 백업이 구간보다 길어질 수 있으므로 시험 일정과도 간격을 둔다.
 
 ## 버전과 TLS
 
@@ -42,14 +47,29 @@
 
 시험 종료 시 새 요청·예약 작업을 막고 트랜잭션, 미발행 Outbox와 소비 결과를 대조한다. 업무 Pod와 연결 풀을 내린 뒤 운영자 승인을 받아 [RDS 임시 정지](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)를 수행하고 정지 시각과 상태를 기록한다. 정지 중에도 스토리지·백업·스냅샷 비용이 남고 연속 7일 후 자동 기동된다. 다음 시험 전 승인된 기동 후 가용 상태, TLS, 백업 시점, Outbox와 연결 풀을 확인하고 트래픽을 재개한다.
 
+## 최종 스냅샷 회차
+
+최종 이름은 `moduta-<환경>-postgres-final-<terraform_data ID>`다. 모듈을 완전히 폐기하고 재구축하면 새 ID가 생긴다. **DB만 교체하거나 복원하면 기존 ID가 유지될 수 있다.** 이미 사용한 이름은 [다음 삭제를 실패시킬 수 있다](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_DeleteDBInstance.html).
+
+1. 교체 전에는 기존 DB에 저장된 최종 이름이 미사용인지 확인한다. 단독 교체·복원 직후에는 새 DB를 Terraform 관리 대상으로 확인하고 다음 삭제에 사용할 이름을 갱신한다. 삭제 보호는 유지한다.
+2. 해당 환경의 다른 입력을 유지하고 `rds.snapshot_generation`만 다음 회차로 올린다. 예를 들어 첫 갱신에는 2를 지정한다. [triggers_replace](https://developer.hashicorp.com/terraform/language/resources/terraform-data)를 통해 내장 리소스의 ID를 바꾼다. 같은 회차를 유지하면 이름도 유지된다. 과거 입력으로 되돌리거나 생략하지 않는다.
+3. 내장 리소스 교체와 DB의 `final_snapshot_identifier` 갱신만 있는 별도 계획을 검토한다. DB 교체·삭제가 포함되면 중단한다. [Provider 6.25.0은 삭제 시 저장된 이름을 읽으므로](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/rds/instance.go#L2351-L2364) 이름 갱신을 먼저 승인·반영한다.
+4. 상태에 저장된 새 이름이 해당 계정·리전에서 미사용인지 대조하고 회차를 기록한다. 충돌하면 다시 회차를 올린다. 기존 스냅샷을 지우거나 최종 스냅샷 생성을 건너뛰지 않는다.
+
 ## 최종 폐기와 복구
 
 1. 서비스 쓰기와 예약 작업을 중단한다.
 2. DB 연결·진행 중 트랜잭션·미처리 이벤트를 대조한다. 누락이 있으면 폐기를 보류한다.
 3. 백업 보존 기간과 최근 복구 시점을 확인한다. 격리된 복원본에서 업무 데이터와 Outbox의 일관성을 검증한다.
-4. 삭제 승인을 받고 기존 입력을 유지한 채 `deletion_protection = false`만 별도 검토·반영한다. 실제 해제 여부를 확인한다.
-5. `skip_final_snapshot = false`를 유지한다. 최종 이름은 `moduta-<환경>-postgres-final-<terraform_data ID>`다. ID는 계획 간 고정되며 모듈을 완전히 폐기하고 다시 만들면 바뀐다. DB 단독 교체·복원 시에는 재사용될 수 있다. 이름 충돌 시 삭제를 멈추고 내장 리소스의 새 ID와 최종 이름을 별도 변경으로 먼저 상태에 반영한다.
+4. [최종 스냅샷 회차](#최종-스냅샷-회차)와 이름을 확인하고 삭제 승인을 받는다. 기존 입력을 유지한 채 `deletion_protection = false`만 별도 검토·반영한다. 실제 해제 여부를 확인한다.
+5. `skip_final_snapshot = false`와 최종 이름의 미사용 여부를 다시 확인한다. 이름이 겹치면 삭제를 중단하고 보호를 복구한 뒤 별도 회차 변경 절차를 따른다.
 6. 이후에만 입력 제거에 따른 별도 삭제 계획을 검토한다. 다른 자원 변경이 섞이면 중단한다. 승인 후 [삭제 및 최종 스냅샷](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_DeleteInstance.html) 완료를 확인한다.
 7. [Provider 6.25.0](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/website/docs/r/db_instance.html.markdown)의 기본값에 따라 삭제 시 자동 백업은 제거된다. 최종·수동 스냅샷과 별도 보존 백업의 소유자, 만료일, 잔존 비용을 확인한다.
 
-[스냅샷 복원](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RestoreFromSnapshot.html)은 새 인스턴스를 만든다. 원본 삭제 시 관리형 Secret도 삭제되므로 복원본의 관리자 인증과 서비스별 주입 경로를 확인한다. 사설 서브넷, SG, 파라미터 그룹과 삭제 보호를 다시 확인하고 Terraform 관리 대상과 실제 인스턴스를 일치시킨 뒤 새 주소로 전환한다.
+### PostgreSQL 복원 후 인증과 접속 확인
+
+1. [스냅샷 복원](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_RestoreFromSnapshot.html)으로 새 인스턴스를 만들고 트래픽을 닫아 둔다. 사설 서브넷, 전용 SG, 삭제 보호, 저장 암호화와 TLS 파라미터를 확인한다.
+2. 원본 DB 삭제 시 RDS 관리형 관리자 Secret과 메타데이터도 삭제된다. [복원 요청에서 관리형 암호를 직접 지정하는 기능](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_RestoreDBInstanceFromDBSnapshot.html)은 Oracle 전용이다. PostgreSQL은 복원 후 [인스턴스 변경](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html)으로 관리형 암호를 활성화하고 Terraform의 `manage_master_user_password = true`와 일치시킨다.
+3. 복원본의 `MasterUserSecret.SecretArn`과 활성 상태를 메타데이터에서 확인하고 승인된 관리자 복구 경로에 새 ARN을 연결한다. 이전 ARN을 재사용하거나 Secret 값을 Terraform·출력·로그에 남기지 않는다.
+4. 복원본의 Endpoint와 포트를 이전 설정과 비교한다. 서비스 계정별로 스냅샷 시점 이후의 암호 회전과 권한 변경을 대조한다. 필요한 자격 증명을 재발급하고 애플리케이션의 주소와 서비스 전용 인증 정보 주입 설정을 갱신한 뒤 연결 풀을 다시 연다. 관리자 암호는 서비스에 배포하지 않는다.
+5. `verify-full` 연결, 서비스별 허용 작업, 다른 서비스·지자체 접근 거부, 데이터와 Outbox의 일관성을 검증한다. Terraform 관리 대상과 복원본을 대조하고 다음 스냅샷 회차를 반영한 후 트래픽을 재개한다.

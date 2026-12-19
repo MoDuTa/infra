@@ -99,6 +99,7 @@ module "rds" {
   backup_retention_period   = var.rds.backup_retention_period
   maintenance_window        = var.rds.maintenance_window
   deletion_protection       = var.rds.deletion_protection
+  snapshot_generation       = var.rds.snapshot_generation
 }
 
 module "redis" {
