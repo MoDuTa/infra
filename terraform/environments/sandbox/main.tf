@@ -33,3 +33,30 @@ module "network" {
   availability_zones = var.availability_zones
   enable_nat         = false
 }
+
+module "iam" {
+  source = "../../modules/iam"
+  count  = var.eks == null ? 0 : 1
+
+  environment        = local.environment
+  aws_account_id     = var.aws_account_id
+  create_roles       = var.eks.create_roles
+  existing_role_arns = var.eks.existing_role_arns
+}
+
+module "eks" {
+  source = "../../modules/eks"
+  count  = var.eks == null ? 0 : 1
+
+  environment                = local.environment
+  aws_account_id             = var.aws_account_id
+  vpc_id                     = module.network.vpc_id
+  workload_subnet_ids        = module.network.workload_subnet_ids
+  data_subnet_ids            = module.network.data_subnet_ids
+  role_arns                  = module.iam[0].role_arns
+  admin_role_arn             = var.eks.admin_role_arn
+  operator_security_group_id = var.eks.operator_security_group_id
+  kubernetes_version         = var.eks.kubernetes_version
+  addon_versions             = var.eks.addon_versions
+  node_group_scaling         = var.eks.node_group_scaling
+}

@@ -14,3 +14,8 @@ output "data_subnet_ids" {
   value       = [for index in keys(module.layout.subnets) : aws_subnet.this["data-${index}"].id]
   depends_on  = [aws_route_table_association.this, aws_default_security_group.this]
 }
+
+output "nat_gateway_count" {
+  description = "환경별로 구성한 NAT Gateway 수"
+  value       = length(aws_nat_gateway.this)
+}

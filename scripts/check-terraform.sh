@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 저장소 루트 외부에서도 실행 가능하다. AWS 자격 증명이나 활성 원격 상태가 필요 없다.
+# AWS 자격 증명이나 활성 원격 상태 없이 저장소 루트 외부에서도 실행할 수 있다.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -9,6 +9,8 @@ case "${1:-}" in
 esac
 
 export TF_IN_AUTOMATION=1 AWS_EC2_METADATA_DISABLED=true CHECKPOINT_DISABLE=1
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
+unset AWS_PROFILE AWS_DEFAULT_PROFILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 # 기존 .terraform 디렉터리에 저장된 원격 상태 설정과 분리한다.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/moduta-tf.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
@@ -21,18 +23,36 @@ terraform -chdir="$layout" validate
 terraform -chdir="$layout" test
 
 if [[ "${1:-}" == --layout-only ]]; then
-  echo '주소 계산 검증 완료. 두 AWS 환경의 검증은 생략했습니다.'
+  echo '주소 계산 검증 완료. AWS 모듈과 두 환경의 검증은 생략했습니다.'
   exit 0
 fi
 
+# 각 모듈도 환경과 같은 잠금 파일로 검사하되 저장소에 별도 잠금을 만들지 않는다.
+export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$scratch/cache}"
+mkdir -p "$TF_PLUGIN_CACHE_DIR"
 result=0
-for target in sandbox demo; do
+for target in network iam eks sandbox demo; do
   echo "[$target] Terraform"
-  root="terraform/environments/$target"
-  export TF_DATA_DIR="$scratch/$target"
+  export TF_DATA_DIR="$scratch/data-$target"
+  case "$target" in
+    sandbox|demo) root="terraform/environments/$target" ;;
+    *)
+      module="terraform/modules/$target"
+      root="$scratch/$target"
+      mkdir -p "$root/tests"
+      cp "$module"/*.tf terraform/environments/demo/.terraform.lock.hcl "$root/"
+      cp "$module"/tests/*.tftest.hcl "$root/tests/"
+      if [[ "$target" == network ]]; then
+        mkdir -p "$root/layout"
+        cp "$layout"/*.tf "$root/layout/"
+      fi
+      ;;
+  esac
+
   if ! terraform -chdir="$root" init -backend=false -input=false -lockfile=readonly ||
-     ! terraform -chdir="$root" validate; then
-    echo "[$target] 초기화 또는 검증 실패" >&2
+     ! terraform -chdir="$root" validate ||
+     ! terraform -chdir="$root" test; then
+    echo "[$target] 초기화, 검증 또는 테스트 실패" >&2
     result=1
   fi
 done

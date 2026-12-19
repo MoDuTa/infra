@@ -20,3 +20,34 @@ variable "availability_zones" {
   type        = tuple([string, string])
   nullable    = false
 }
+
+variable "eks" {
+  description = "승인 후에만 입력할 EKS 구성. null이면 IAM과 EKS를 모두 비활성화합니다."
+  type = object({
+    admin_role_arn             = string
+    operator_security_group_id = string
+    create_roles               = bool
+    existing_role_arns = optional(object({
+      cluster = string
+      node    = string
+      cni     = string
+    }))
+    kubernetes_version = optional(string)
+    addon_versions     = optional(map(string))
+    node_group_scaling = optional(map(object({
+      min_size     = optional(number, 1)
+      desired_size = optional(number, 1)
+      max_size     = optional(number, 2)
+    })))
+  })
+  default = null
+
+  validation {
+    condition = var.eks == null ? true : (
+      var.eks.create_roles != null &&
+      var.eks.create_roles == (var.eks.existing_role_arns == null) &&
+      var.eks.admin_role_arn != null && var.eks.operator_security_group_id != null
+    )
+    error_message = "관리자 역할과 접속 보안 그룹을 지정하고, 역할을 생성하거나 기존 ARN 세 개를 제공하세요."
+  }
+}

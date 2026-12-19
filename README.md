@@ -6,10 +6,10 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [Terraform 네트워크·IAM·EKS 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
 | 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
-| 구현 예정 | Terraform, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
+| 구현 예정 | 나머지 Terraform 모듈, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
 
 부트캠프 AWS는 **2027년 1월 12일 코드 동결과 사용 승인 후** 구축합니다. 신청한 시험 일정은 **6일간 51시간**, 신청 견적은 **세전 206.04 USD**입니다.
 
@@ -17,7 +17,7 @@
 
 ## 처음 시작하기
 
-현재 실행할 수 있는 검사는 관리자 웹 차트의 문법과 렌더링 검증입니다. Helm이 설치된 환경에서 저장소 루트 기준으로 실행합니다. 클러스터에 배포하지 않습니다.
+[Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 Helm으로 검사합니다. 두 검사 모두 AWS 자원을 생성하거나 클러스터에 배포하지 않습니다.
 
 ```sh
 helm lint --strict charts/admin-web

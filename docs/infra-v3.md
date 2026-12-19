@@ -8,7 +8,7 @@
 
 현재 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)을 검사하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
-아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. 현재 저장소에는 Terraform·Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트가 없습니다. 아래의 경로와 파일명은 구현 시 사용할 기준이며 존재하는 파일에만 링크를 걸었습니다.
+아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS는 기본 비활성이고 AWS 검증은 승인 후 진행합니다. Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
 
 ```text
 MoDuTa/infra/
@@ -129,14 +129,14 @@ MoDuTa/infra/
 | --- | --- |
 | `argocd/apps/` | 구현 예정. Argo CD Application마다 승인된 `infra/main` 경로와 배포 대상을 연결합니다. `argocd/apps/seoul.yaml`은 `kubernetes/overlays/seoul`과 서울 네임스페이스를 지정합니다. |
 | `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 아래 여섯 배포 경로의 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
-| `scripts/` | 구현 예정. 초기 구성과 배포 확인을 자동화합니다. `smoke-test.sh`는 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
+| `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
 서버 이미지는 서비스 저장소의 GitHub Actions에서 빌드해 ECR에 발행하고, 모델은 로컬 검증 후 GitHub Actions를 통해 S3에 올립니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
 
 ## 구현 후 검증
 
-이 절의 명령은 **설정 파일이 준비된 뒤** 사용할 예시입니다. 지금 실행 가능한 검사는 [README의 Helm 검증](../README.md#처음-시작하기)입니다.
+[Terraform 로컬 검사](../terraform/README.md#로컬-검사)와 [README의 Helm 검증](../README.md#처음-시작하기)은 지금 실행할 수 있습니다. Kustomize 명령은 설정 파일이 준비된 뒤 사용할 예시입니다.
 
 ### 코드 동결 전 로컬 검증
 
