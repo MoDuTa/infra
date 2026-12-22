@@ -98,10 +98,10 @@ flowchart TD
 
 | 노드 그룹 | 담당 업무 | 통합 시험 | 부하 시험 상한 |
 | --- | --- | ---: | ---: |
-| 중앙 | Spring Cloud Gateway, Account, Tenant, 중앙 Rental, Billing, Payment, 정책·정산·마일리지·알림·통계 등 | 1대 | 2대 |
-| 서울 | 서울 Rental(대여·반납), Station, Bike, Field-ops, Report, Integration | 1대 | 2대 |
-| 대전 | 대전 Rental(대여·반납), Station, Bike, Field-ops, Report, Integration | 1대 | 2대 |
-| AI | 서울·대전 수요 예측, 공용 마일리지 추천 | 1대 | 2대 |
+| 중앙 | Spring Cloud Gateway, Account, Tenant, 중앙 Rental, Billing, Payment, 정책·정산·마일리지·알림·통계·시뮬레이터 | 1대 | 2대 |
+| 서울 | 서울 Rental(대여·반납), Station, Bike, Field-ops, Report, Integration, Prediction | 1대 | 2대 |
+| 대전 | 대전 Rental(대여·반납), Station, Bike, Field-ops, Report, Integration, Prediction | 1대 | 2대 |
+| AI | 서울·대전 수요 예측과 공용 마일리지 추천용 추론 서버 | 1대 | 2대 |
 | 플랫폼 | AWS Load Balancer Controller, Argo CD, Prometheus, Grafana, Cluster Autoscaler | 1대 | 2대 |
 | **EKS 워커 합계** | **5개 노드 그룹** | **5대** | **10대** |
 
@@ -113,8 +113,9 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 
 ### 데이터와 이벤트
 
-- **[데이터 계층](terraform/README.md#데이터-계층-활성화)** — 두 환경에서 RDS와 Redis는 기본 비활성입니다. 승인 후 서로 다른 두 AZ의 데이터 전용 서브넷에 연결합니다. 각 서비스의 전용 SG만 따로 승인하며 현재 EKS 전체 워커에는 접근 권한을 부여하지 않습니다.
-- **[공유 Kafka](terraform/README.md#kafka-활성화)** — 중앙·서울·대전이 워크로드 사설 서브넷의 EC2 한 대를 공유합니다. 전용 SG에는 승인한 서비스 SG만 연결합니다. EC2·암호화 gp3 기반과 모의 검사를 구현했습니다. 단일 KRaft 브로커의 설치·인증·[복구 시험](terraform/modules/kafka/README.md#장애와-재처리-시험)은 AWS 승인 후 진행합니다.
+- **[데이터 계층](terraform/README.md#데이터-계층-활성화)** — 두 환경에서 RDS와 Redis는 기본 비활성입니다. 승인 후 서로 다른 두 AZ의 데이터 전용 서브넷에 연결합니다. 기존 서비스별 전용 SG는 개별 승인합니다.
+- **[노드 그룹별 접근](terraform/modules/node-access/)** — 두 환경 모두 `node_data_access = {}`로 시작합니다. 중앙·서울·대전은 명시한 그룹과 목적지에만 전용 SG로 접근할 수 있습니다. AI·플랫폼과 클러스터 공용 SG는 허용 대상에서 제외합니다. 실제 서비스별 권한은 협의 중이며, 같은 워커의 Pod는 별도의 NetworkPolicy와 서비스 인증으로 구분해야 합니다.
+- **[공유 Kafka](terraform/README.md#kafka-활성화)** — 중앙·서울·대전이 워크로드 사설 서브넷의 EC2 한 대를 공유합니다. TCP 9092 수신은 승인한 서비스 또는 노드 그룹의 전용 SG로 제한합니다. EC2·암호화 gp3 기반과 모의 검사를 구현했습니다. 단일 KRaft 브로커의 설치·인증·[복구 시험](terraform/modules/kafka/README.md#장애와-재처리-시험)은 AWS 승인 후 진행합니다.
 - **반납과 적립** — 반납 이력과 발행 대기 이벤트(Outbox)를 PostgreSQL의 한 트랜잭션에 저장합니다. Kafka 장애 중에는 반납 후 적립이 대기할 수 있습니다. 복구 후 발행을 재시도하고 소비자가 같은 이벤트를 중복 적립하지 않도록 확인합니다.
 - **대여소 재고** — Station이 Rental의 `EV-RNT-05` 이벤트를 받아 지자체·대여소별 수량을 저장합니다(F-STN-06). 같은 대여소의 이전 차수 이벤트가 최신 수량을 덮어쓰지 않도록 합니다.
 - **Redis** — 로그인 세션과 요청 한도를 관리합니다. [F-TNT-13·D-TNT-14 정정](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 대여와 이용권 구매는 각각 Rental과 Billing의 DB 사본으로 판단합니다. 일반 지도·검색 응답은 저장하지 않습니다.

@@ -16,6 +16,18 @@ locals {
   } }
 }
 
+# 목적지 SG가 이 그룹을 출발지로 참조한다. 워커 자체에는 허용 규칙을 추가하지 않는다.
+resource "aws_security_group" "node_data" {
+  for_each = var.data_access_node_groups
+
+  name        = "${local.cluster_name}-${each.key}-data"
+  description = "Data client identity for ${each.key} workers"
+  vpc_id      = var.vpc_id
+  ingress     = []
+  egress      = []
+  tags        = { Name = "${local.cluster_name}-${each.key}-data", NodeRole = each.key }
+}
+
 resource "aws_launch_template" "this" {
   for_each      = local.instance_types
   name          = local.node_tags[each.key].Name
@@ -25,7 +37,10 @@ resource "aws_launch_template" "this" {
   network_interfaces {
     device_index                = 0
     associate_public_ip_address = false
-    security_groups             = [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id]
+    security_groups = concat(
+      [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id],
+      [for role, sg in aws_security_group.node_data : sg.id if role == each.key]
+    )
   }
 
   block_device_mappings {

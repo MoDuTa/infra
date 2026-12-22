@@ -39,6 +39,12 @@ AWS 사용 승인 후 [토픽 준비](../terraform/modules/kafka/README.md#서�
 - [ ] 데이터가 있는 토픽을 두고 서비스를 재기동해 토픽 ID·설정·기존 레코드를 대조한다. 선언과 다르면 자동 변경 없이 준비가 보류되는지 확인한다.
 - [ ] 두 Pod가 동시에 같은 토픽을 요청해 토픽이 하나만 생성되고 두 Pod 모두 설정과 리더를 확인한 뒤 준비되는지 확인한다.
 
+## 노드 그룹별 데이터 접근
+
+- [x] **코드와 로컬 검증** — [정책](../terraform/modules/node-access/)과 [EKS 연결](../terraform/modules/eks/node-groups.tf)을 구현했다. [sandbox](../terraform/environments/sandbox/tests/node-access.tftest.hcl)의 미확정 SG ID와 [demo](../terraform/environments/demo/tests/node-access.tftest.hcl)의 추가·회수·분리를 모의 검증했다. 기본값은 두 환경 모두 `node_data_access = {}`다.
+- [ ] **팀 협의** — 역할과 서비스별 담당자·목적지·포트·승인 기간을 기록한다. 중앙·서울·대전만 검토하고 AI·플랫폼은 제외한다. 수동 SG의 소유자와 실제 송신 인터페이스를 대조한다.
+- [ ] **AWS 승인 후** — [단계별 변경과 복구](../terraform/modules/node-access/README.md#승인-후-추가회수와-복구)에 따라 워커 교체 영향, 공용 SG 유지, 등록·DNS·제어 영역 통신, 허용·거부·회수, 기존 세션과 ENI 분리를 확인한다. 동일 노드의 Pod 격리, NetworkPolicy 집행, PostgreSQL 권한·Redis ACL·Kafka ACL과 서비스 인증을 함께 시험한다.
+
 ## 데이터 계층 구축과 복구 전
 
 ### 확정된 설계
@@ -51,7 +57,6 @@ AWS 사용 승인 후 [토픽 준비](../terraform/modules/kafka/README.md#서�
 ### 실제 검증과 운영 협의
 
 - [ ] **인프라** — [환경별 입력](../terraform/README.md#데이터-계층-활성화)과 리전별 엔진·사양, 사설 서브넷과 포트별 전용 SG를 대조한다. 클러스터 공통 SG는 데이터 접근 목록에서 제외한다.
-- [ ] **T3 접근 제어 검토** — `t3.large`·`t3.medium`은 Pod별 SG를 지원하지 않는다. [후속 검토안](../terraform/README.md#t3-워커를-유지하는-후속-검토안)에 따라 중앙·서울·대전 노드 그룹별 전용 SG와 접근 범위 분리, AI·플랫폼 기본 차단, 기존 클러스터 통신 보존을 서비스 소유자와 협의한다. Kubernetes NetworkPolicy, PostgreSQL 서비스별 사용자 권한과 Redis 사용자별 ACL도 함께 검증한다.
 - [ ] **배포 담당자** — [전체 저장 계획 검사](../terraform/modules/rds/README.md#배포-전-필수-변경-검사)로 용량·실제 백업 시간과 유지보수 구간을 확인한다. 검사 실패 시 중단한다. 승인된 전용 SG의 실제 연결 대상과 공용 SG 차단도 확인한다.
 - [ ] **DB 격리** — [권한 시험](../terraform/modules/rds/README.md#중앙과-지역-데이터-격리)으로 서울·대전 양방향 조회·변경 차단, 타 스키마 직접 조회·JOIN·수정 거부, `tenant_id` 조건 누락 검출, 중앙 관리자 범위와 연결 풀 재사용 시 격리를 확인한다. 복원 후에도 반복한다. 반납·Outbox 원자성, TLS 인증서 검증과 평문 거부도 시험한다.
 - [ ] **Flyway** — 실행 계정과 마이그레이션 계정의 권한을 구분한다. 서비스별 변경 이력을 대조하고 같은 지역 서비스의 스키마 버전이 모든 지자체에서 일치하는지 확인한다. [실행 주체·동시 실행 방지·복구 및 재실행 기준](../terraform/modules/rds/README.md#추가-운영-협의), 자격 증명 주입·교체와 서비스별 연결 상한을 협의한다. Pod당 연결 5개는 초기 제안값이며 HikariCP 크기는 부하 시험 후 결정한다.

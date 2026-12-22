@@ -17,9 +17,10 @@
 | `admin_role_arn`, `operator_security_group_id` | 같은 계정의 설치·복구용 IAM 역할과 관리 호스트 전용 SG. 둘 다 필수다. |
 | `kubernetes_version` | 기본 `1.36`. 2027년 1월 기준 `1.35`, `1.36`, `1.37` 허용 |
 | `addon_versions` | 선택한 애드온 이름별 `vX.Y.Z-eksbuild.N`. 기본은 빈 맵이다. |
+| `data_access_node_groups` | 환경의 `node_data_access` 키로 받은 역할 집합. 기본은 비어 있고 중앙·서울·대전만 허용한다. |
 | `node_group_scaling` | 그룹별 `min_size`, `desired_size`, `max_size` 재정의. 시험 중 1~2의 정수이며 최소 ≤ 초기 희망 ≤ 최대 순이다. |
 
-출력은 `cluster_name`, `cluster_endpoint`, `cluster_security_group_id`, `node_groups`(이름·유형·최소/희망/최대·라벨), `addon_versions`다. 환경에서는 `eks`로 묶어서 출력한다. 실행 후 희망 수량은 마지막으로 새로 고친 상태의 값이며 실제 준비된 노드 수는 따로 확인한다.
+출력은 `cluster_name`, `cluster_endpoint`, `cluster_security_group_id`, `node_security_group_ids`(신청 역할별 전용 SG ID), `node_groups`(이름·유형·최소/희망/최대·라벨), `addon_versions`다. 환경에서는 `eks`로 묶어서 출력한다. 실행 후 희망 수량은 마지막으로 새로 고친 상태의 값이며 실제 준비된 노드 수는 따로 확인한다.
 
 ## 최초 생성 전 Service CIDR 확인
 
@@ -32,11 +33,12 @@
 | `moduta.io/role` 라벨 값 | On-Demand 유형 | 최소 / 초기 / 최대 | 배치할 업무 |
 | --- | --- | --- | --- |
 | `central` | t3.large | 1 / 1 / 2 | Spring Cloud Gateway, 관리자 웹, Account, Tenant, 중앙 Rental·Billing·Payment |
-| `seoul` | t3.large | 1 / 1 / 2 | 서울 지자체 백엔드 |
-| `daejeon` | t3.large | 1 / 1 / 2 | 대전 지자체 백엔드 |
-| `ai` | t3.medium | 1 / 1 / 2 | 서울·대전 수요 예측, 공용 마일리지 추천 |
+| `seoul` | t3.large | 1 / 1 / 2 | 서울 지자체 백엔드와 AI API를 호출하는 지역 Prediction |
+| `daejeon` | t3.large | 1 / 1 / 2 | 대전 지자체 백엔드와 AI API를 호출하는 지역 Prediction |
+| `ai` | t3.medium | 1 / 1 / 2 | 서울·대전 수요 예측과 공용 마일리지 추천용 추론 서버 |
 | `platform` | t3.large | 1 / 1 / 2 | Argo CD, Prometheus, Grafana, AWS Load Balancer Controller, Cluster Autoscaler |
 
+- [데이터 접근](../node-access/)을 신청한 역할의 워커에는 기존 클러스터 SG와 역할별 전용 SG를 함께 지정한다. 전용 SG에는 수신·송신 규칙이 없다. 제어 영역 ENI·다른 역할에는 연결하지 않는다. 역할 키가 바뀌면 시작 템플릿의 새 버전을 따라 워커가 교체될 수 있으므로 기존 제어 영역 통신·DNS·노드 등록과 Pod 가용성을 대조한다.
 - 워커는 통합 5대, 부하 최대 10대다. 별도 Kafka EC2 한 대를 포함한 전체는 6대와 11대다. Kafka와 위 업무 소프트웨어는 이 모듈이 설치하지 않는다.
 - [시작 템플릿](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html)에 인스턴스 유형과 AL2023 x86_64용 암호화 gp3 루트 디스크 30GiB, 종료 시 삭제를 지정한다. 노드 그룹에는 유형과 디스크를 중복 지정하지 않는다. 인스턴스·볼륨·그룹에 `Environment`와 `NodeRole` 등을 태깅한다. SSH 키를 생략하고 공인 IP 할당을 끈다.
 - [AWS 공급자 6.25.0](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ec2/ec2_launch_template.go#L1247-L1259)은 시작 템플릿의 인스턴스 유형을 조회한 뒤 크레딧 설정을 전달한다. 배포 주체에게 `ec2:DescribeInstanceTypes` 권한이 필요하다.

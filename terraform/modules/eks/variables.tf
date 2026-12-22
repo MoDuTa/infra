@@ -164,6 +164,20 @@ variable "addon_versions" {
   }
 }
 
+variable "data_access_node_groups" {
+  description = "데이터 서비스의 출발지 식별용 SG를 연결할 노드 그룹입니다."
+  type        = set(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for role in var.data_access_node_groups : try(contains(["central", "seoul", "daejeon"], role), false)
+    ])
+    error_message = "데이터 접근 전용 SG는 central, seoul, daejeon에만 연결할 수 있습니다."
+  }
+}
+
 variable "node_group_scaling" {
   description = "그룹별 시험 용량 재정의. desired_size는 처음 만들 때만 반영합니다."
   type = map(object({

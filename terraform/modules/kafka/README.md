@@ -28,7 +28,7 @@
 | `instance_type` | demo는 신청 사양 고정. sandbox는 x86_64와 예산을 고려해 `t3.small`·`t3.medium`으로 후보를 한정했다. 자동 선택이나 무료 제공 가정은 없다. |
 | `volume_size` | 전체 EBS 용량을 GiB 정수로 입력한다. sandbox의 30GiB는 모듈 상한이며 실제 승인은 별도다. |
 | `client_port` | 현재 TCP 9092만 허용한다. 포트 지정으로 TLS나 인증이 활성화되지는 않는다. |
-| `client_security_group_ids` | 서비스 이름과 중복 없는 승인 SG ID의 맵. 기본 `{}`로 수신 규칙이 없다. |
+| `client_security_group_ids` | 수동 서비스 키 및 승인된 `eks-node-<역할>` 키와 중복 없는 SG ID의 맵. 기본 `{}`로 수신 규칙이 없다. |
 | `eks_cluster_security_group_id` | 환경에서 활성 EKS의 공용 SG를 전달한다. 비활성 시 `null`이다. |
 | `kafka.associate_public_ip_address` | 환경 입력에서 `true`를 거부한다. EC2의 공인 IPv4는 항상 비활성이다. |
 
@@ -38,7 +38,7 @@
 
 - 기존 데이터 서브넷은 RDS·Redis용으로 인터넷 기본 경로가 없다. 서버 패치와 관리 경로를 별도로 승인할 수 있도록 Kafka는 첫 워크로드 사설 서브넷에 둔다. AZ 순서를 바꾸면 서브넷과 EC2가 교체될 수 있다. 다른 AZ의 클라이언트도 VPC 내부 경로를 이용하며 AZ 간 전송 비용을 확인한다.
 - [전용 SG](security.tf)에 승인된 클라이언트 SG별로 TCP 9092 수신 규칙을 선언한다. 목록 밖에서 추가한 규칙은 [전체 수신 규칙 대조](#전체-수신-규칙-대조)로 확인한다. CIDR, SSH, 컨트롤러 포트, 추가 EIP, 키 페어와 인스턴스 프로파일을 구성하지 않는다. IMDSv2 토큰을 요구하고 응답 홉 제한은 1이다. 공용 EKS SG는 환경 입력과 수신 규칙 생성 전 조건에서 ID로 차단한다.
-- [현재 EKS 워커](../eks/node-groups.tf)는 클러스터 공용 SG만 사용하므로 Kafka에 접근할 수 없다. [서비스별 또는 노드 그룹별 전용 SG](../../README.md#t3-워커를-유지하는-후속-검토안)를 준비하고 소유자·송신 인터페이스 부착·TCP 9092 송신과 클라이언트 인증을 확인할 때까지 허용 목록을 비워 둔다.
+- [EKS 워커](../eks/node-groups.tf)는 기본적으로 클러스터 공용 SG만 사용한다. [노드 그룹별 접근](../node-access/)에서 `kafka`를 명시한 역할의 전용 SG와 수동으로 승인한 서비스 SG만 수신 목록에 넣는다. 실제 송신 ENI·TCP 9092 송신, TLS·클라이언트 인증과 토픽별 ACL을 확인한다. 접근 회수 시 Kafka 입력과 기존 루트 볼륨을 유지한다.
 - 승인 후 [aws_ami](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/website/docs/d/ami.html.markdown)가 해당 리전에서 지정한 ID만 조회한다. 사용 가능 상태, x86_64, HVM, ENA와 제품 코드 부재를 검사한다. [EC2의 `platform`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Image.html)은 Linux에서 비어 있으므로 과금 분류인 `platform_details`가 `Linux/UNIX`인 이미지만 허용한다. 소유자 자동 검증은 없다. AMI 승인 시 리전·ID와 `owner_id`를 신뢰하는 배포처의 기록과 대조하고 OS·패치, EBS 암호화 키 사용 권한, 할당량과 AZ별 인스턴스 지원을 확인한다.
 - [블록 장치 매핑](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html)은 `root_device_name`과 장치명이 정확히 일치하는 EBS 루트 하나만 허용한다. 이름이 비었거나 루트 크기를 확인할 수 없거나 승인한 전체 용량을 초과하면 중단한다.
 - 사전 구성 AMI를 우선 검토한다. Kafka·JDK 바이너리만 포함하고 기존 클러스터 메타데이터, 인증서 개인키나 비밀번호를 복제하지 않는다. 패키지 설치 시에도 검증된 배포처, 서명과 체크섬을 대조하고 승인된 사설 전달 경로를 사용한다. 자동 다운로드나 설치 User Data는 없다.
