@@ -8,7 +8,7 @@
 
 현재 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)을 검사하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
-아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 각각 기본 비활성이고 AWS 검증은 승인 후 진행합니다. Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
+아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 기본 비활성입니다. demo 전용 Controller 권한도 기본 비활성입니다. Controller와 공유 내부 ALB용 Ingress의 Kustomize 구성은 로컬에서 검증하며 실제 구축은 승인 대기입니다. 애플리케이션 배포 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
 
 ```text
 MoDuTa/infra/
@@ -21,6 +21,7 @@ MoDuTa/infra/
 │       ├── network/
 │       ├── iam/
 │       ├── eks/
+│       ├── alb-controller/
 │       ├── node-access/
 │       ├── gateway/
 │       ├── rds/
@@ -38,6 +39,7 @@ MoDuTa/infra/
 │   ├── overlays/
 │   │   ├── seoul/
 │   │   └── daejeon/
+│   ├── controller/
 │   ├── ingress/
 │   ├── ai/
 │   └── monitoring/
@@ -53,17 +55,18 @@ MoDuTa/infra/
 
 ## Terraform 환경과 파일
 
-`terraform/`에서 AWS 자원을 정의합니다. `bootstrap/`은 환경별 상태 저장소가 없을 때 최초 한 번 준비하는 구성입니다. `environments/`가 계정별 설정과 사용할 모듈을 선택하고, `modules/`는 두 환경에서 재사용할 자원 정의를 모읍니다.
+`terraform/`에서 AWS 자원을 정의합니다. [`bootstrap/`](../terraform/bootstrap/README.md)에는 승인 후 demo 전용 상태 저장소를 준비할 때의 확인 사항을 기록합니다. `environments/`가 계정별 설정과 사용할 모듈을 선택하고, `modules/`는 자원별 정의를 모읍니다.
 
 - **로컬 검증과 조기 시험** — 2027년 1월 12일은 코드 동결일입니다. AWS 사용 승인 전에는 코드 작성, 로컬 정적·모의 검증, Kubernetes YAML 렌더링과 배포 자동화 설정 준비만 진행합니다. 2026년 12월 29일과 2027년 1월 6일의 [조기 시험](../README.md#aws-사용-신청-일정)은 별도 승인이 필요합니다.
-- **AWS 사용 승인 후** — 승인된 계정·시간·자원 범위에서만 작업합니다. `environments/sandbox/`는 팀원 프리티어 프로젝트의 시드니(`ap-southeast-2`)에서 별도 승인 후 지원 서비스와 최소 자원을 확인하는 용도입니다. 전체 EKS 구축은 미정입니다. `environments/demo/`는 교육기관 AWS 서울(`ap-northeast-2`)에서 v0.45에 따라 구축하고 통합·부하 시험을 진행합니다. 계정별 인증 정보와 상태 저장 위치를 분리하고 실행 계획도 환경별로 새로 만듭니다.
+- **sandbox** — 시드니(`ap-southeast-2`) 설정의 정적 검사·모의 시험 전용입니다. 개인 AWS 프리티어 계정은 사용하지 않습니다. 자격 증명이나 S3 백엔드를 연결하지 않으며 계정·상태 설정은 demo와 분리합니다. [운영 방침과 코드상 제약](../terraform/README.md#sandbox-검증-경계)을 구분합니다.
+- **demo** — 교육기관의 승인 후 서울(`ap-northeast-2`)에서 v0.45에 따라 구축하고 통합·부하·복구 시험을 진행합니다. 계정·시간·자원 범위를 확인하고 실제 사용 계획은 demo에서만 만듭니다.
 
 | 환경별 파일 | 역할 |
 | --- | --- |
 | `main.tf` | 환경별 공급자 리전을 고정하고 필요한 모듈을 호출합니다. 모듈 사이의 입력과 출력을 연결합니다. |
 | `variables.tf` | 네트워크 범위, AZ, 워커 용량, 서비스 목록, 모델 경로, DB·캐시 사양, Kafka AMI·인스턴스·볼륨과 각 클라이언트 SG 등 환경마다 달라지는 입력과 제약을 선언합니다. |
 | `outputs.tf` | 다른 구성과 검증 단계에서 참조할 클러스터 식별자 등 필요한 출력만 정의합니다. |
-| `backend.tf` | 환경별 상태 저장 위치를 지정합니다. 실제 인증 정보와 상태 파일은 커밋하지 않습니다. |
+| `backend.tf` | 환경별 상태 키와 리전을 분리합니다. sandbox에서는 `init -backend=false`로만 검사합니다. 실제 인증 정보와 상태 파일은 커밋하지 않습니다. |
 
 ### 자원별 모듈
 
@@ -72,19 +75,20 @@ MoDuTa/infra/
 | [`network/`](../terraform/modules/network/README.md) | VPC 1개, 두 AZ의 서브넷 6개와 기본 SG를 관리합니다. sandbox는 라우팅 테이블 3개와 NAT·EIP·S3 Endpoint 각 0개, demo는 테이블 4개와 AZ별 NAT·EIP 각 1개를 구성합니다. demo의 두 워크로드 테이블만 S3 Gateway Endpoint 1개를 공유합니다. |
 | `iam/` | EKS 제어 영역·워커·CNI 역할을 분리합니다. 이미지 발행, 모델 발행, AI 실행 역할은 후속 작업입니다. |
 | `eks/` | 서울·대전이 공유하는 EKS 1개와 중앙·서울·대전·AI·플랫폼 노드 그룹을 관리합니다. 통합 시 그룹당 워커 1대, 부하 시 최대 2대입니다. |
+| [`alb-controller/`](../terraform/modules/alb-controller/README.md) | demo에 Controller 전용 IAM 역할·정책, Pod Identity 연결과 ALB 전용 SG·통신 규칙을 구성합니다. 중앙 워커의 대상 SG는 `eks/`에서 관리합니다. |
 | `node-access/` | [노드 접근 정책](../terraform/modules/node-access/)은 EKS 전용 SG와 수동 SG를 목적지별로 검증해 RDS·Redis·Kafka의 기존 수신 규칙에 전달합니다. 두 환경의 기본값은 `node_data_access = {}`입니다. |
-| `gateway/` | CloudFront, AWS WAF Web ACL, 내부 ALB를 원본으로 사용하는 VPC Origin을 구성합니다. CloudFront에 연결한 WAF가 과도한 API 요청과 외부 `/api/device/*` 요청을 차단합니다. |
+| `gateway/` | 후속 구현 예정. CloudFront·AWS WAF·VPC Origin을 연결하고 과도한 API 요청과 외부 `/api/device/*` 요청 차단을 검증합니다. |
 | `rds/` | [사설 PostgreSQL 한 대](../terraform/modules/rds/)에 TLS와 관리형 암호, 백업과 삭제 보호를 적용합니다. [배포 전 증설·백업 검사](../terraform/modules/rds/README.md#배포-전-필수-변경-검사)와 서비스별 권한, 반납 처리와 Outbox 저장의 원자성을 확인합니다. |
 | `redis/` | [Redis OSS 한 대](../terraform/modules/redis/)에 TLS와 기존 RBAC 그룹을 연결합니다. 전용 `redis7` 그룹으로 세션·한도 키의 조기 축출을 막습니다. F-TNT-13·D-TNT-14에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 일반 지도·검색 응답을 캐시하지 않으며 대여·구매는 각각 Rental·Billing의 사본으로 판단합니다. |
 | `kafka/` | [공유 Kafka 전용 EC2](../terraform/modules/kafka/) 1대를 EKS 밖의 첫 워크로드 사설 서브넷에 배치합니다. demo는 암호화 gp3 루트 30GiB에 OS·로그·메타데이터를 함께 보관합니다. 설치와 실제 연동은 승인 후 진행합니다. |
 | `ecr/` | [서비스별 Private ECR](../terraform/modules/ecr/)에 태그 불변성, AES256, 기본 푸시 검사와 선택형 미태그 정리를 설정합니다. SHA 검증은 발행 단계에서 담당합니다. |
 | `s3/` | [모델 전용 S3](../terraform/modules/s3/)의 접근 차단·HTTPS·암호화·버전 관리와 모델별 URI를 구성합니다. 백엔드 버킷과 분리하며 Terraform으로 파일을 올리지 않습니다. |
 
-**연결 순서** — 네트워크·권한과 EKS를 준비한 다음 AWS Load Balancer Controller와 Ingress를 구성합니다. 내부 ALB가 준비되면 식별자를 확인해 CloudFront VPC Origin에 연결합니다. Ingress가 관리하는 ALB를 Terraform에서 별도로 생성하지 않습니다.
+**승인 후 연결 순서** — demo 네트워크·권한과 EKS를 준비하고 cert-manager, Controller와 웹훅 TLS를 확인합니다. 대상 Service를 준비하고 두 Ingress에 같은 ALB 전용 SG와 두 워크로드 서브넷을 지정합니다. [등록 준비 조건](../kubernetes/ingress/README.md)에 따라 대상 그룹 연결을 확인한 뒤 애플리케이션 Pod를 시작합니다. Controller가 ALB·리스너·대상 그룹을 관리합니다. ALB의 수신은 기본 차단합니다. 후속 VPC Origin 연결 시 승인된 출발지에 한해 전용 SG를 변경합니다.
 
 ## Kubernetes 설정
 
-`kubernetes/`는 서비스가 실행될 위치, 이미지, 모델 버전 및 요청 경로를 관리합니다. 아래 표의 경로는 이 폴더를 기준으로 합니다.
+`kubernetes/`는 서비스가 실행될 위치, 이미지, 모델 버전 및 요청 경로를 관리합니다. 아래 표의 경로는 이 폴더를 기준으로 합니다. 현재 `controller/`와 `ingress/`를 구현했고 나머지는 설계안입니다.
 
 | 경로 | 역할 |
 | --- | --- |
@@ -93,19 +97,20 @@ MoDuTa/infra/
 | `common/gateway/routes.yaml` | 중앙 워커에서 동작하는 Spring Cloud Gateway의 경로 설정입니다. 앞의 `/api`를 제거하고 공통·지자체별 업무에 따라 전달할 서비스를 선택합니다. |
 | `base/rental/`, `base/station/` | 지역 대여·반납 서비스와 대여소 서비스의 공통 YAML입니다. Station은 Rental의 `EV-RNT-05`를 받아 지자체·대여소별 재고를 저장합니다(F-STN-06). 전국 중복 대여를 확인하는 중앙 Rental은 `common/`에 둡니다. |
 | `overlays/seoul/`, `overlays/daejeon/` | 각 지자체가 사용할 기본 리소스를 선택하고 네임스페이스, 이미지 태그와 노드 조건 차이만 적용합니다. |
-| `ingress/api.yaml` | 공통 내부 ALB의 `/api` 경로를 `Prefix`로 지정해 접두사를 유지한 채 Gateway로 전달합니다. |
-| `ingress/web.yaml` | 같은 ALB의 기본 `/` 요청을 Next.js로 보냅니다. 두 Ingress는 동일한 그룹과 `internal` 스킴을 사용합니다. API 우선순위 10, 웹 900은 예시입니다. |
+| [`controller/`](../kubernetes/controller/README.md) | `kube-system`의 AWS Load Balancer Controller 설치 구성입니다. 플랫폼 노드에서 전용 Pod Identity를 사용합니다. |
+| [`ingress/api.yaml`](../kubernetes/ingress/api.yaml) | 우선순위 `10`으로 `/api`를 `Prefix`로 지정해 접두사를 유지한 채 `central/gateway:8080`에 전달합니다. |
+| [`ingress/web.yaml`](../kubernetes/ingress/web.yaml) | 같은 내부 ALB에서 우선순위 `900`으로 나머지 `/` 요청을 Next.js에 전달합니다. `central/admin-web:80` → Pod 3000은 [연동 제안](../kubernetes/ingress/README.md)입니다. |
 | `ai/` | 서울·대전 수요 예측과 공용 마일리지 추천의 실행 이미지와 S3 모델 경로를 각각 관리합니다. |
 | `monitoring/` | Prometheus의 지표 수집과 Grafana 대시보드를 관리합니다. 서비스별 오류율·응답 시간, Pod 수와 워커 수를 비교합니다. |
 
 ### 요청 경로와 접근 정책
 
-[README의 요청 경로도](../README.md#요청이-서비스에-도달하는-과정)에서 실선은 요청, 점선은 설정 관계입니다. Terraform의 `gateway/`가 CloudFront와 WAF를 연결합니다. 허용된 외부 요청만 VPC Origin을 통해 내부 ALB에 도달합니다. Kubernetes의 `common/gateway/`는 Spring Cloud Gateway의 인증·인가, 활성 세션 확인, 호출 제한과 라우팅을 설정합니다.
+[README의 요청 경로도](../README.md#요청이-서비스에-도달하는-과정)에서 실선은 요청, 점선은 설정 관계입니다. 향후 Terraform의 `gateway/`에서 CloudFront와 WAF를 연결합니다. 허용된 외부 요청만 VPC Origin을 통해 내부 ALB에 도달하도록 설계합니다. Kubernetes의 `common/gateway/`는 Spring Cloud Gateway의 인증·인가, 활성 세션 확인, 호출 제한과 라우팅을 설정합니다.
 
 - **시민 대여** — 로그인한 시민의 `/api/me/rental/...` 요청에서 인증 정보와 `X-Tenant-ID: 001`을 Gateway까지 전달합니다. `001`은 서울을 가정한 예시이며 권한 검증은 별도로 합니다. ALB는 경로를 유지하고 Gateway가 선두 `/api`만 한 번 제거합니다.
 - **관리자** — 일반 관리자 웹과 플랫폼 운영진 전용 `/api/ops/*` 모두 고정 IP·허용 IP 대역 제한을 두지 않으며 VPN을 전제하지 않습니다. 계정 인증, 역할 기반 인가, 소속 지자체 및 데이터 접근 권한 검증을 적용합니다. 운영진 API는 운영진 역할과 해당 작업 권한을 요구합니다.
 - **AWS WAF** — Rate-based Rule로 과도한 API 요청을 차단하고 URI Path 규칙으로 외부 `/api/device/*` 접근을 차단합니다. 차단 임계치와 세부 탐지 조건은 협의 중입니다. [서울 리전 공개 견적](../README.md#공통-인프라)의 세전 총액 267.78 USD에는 WAF 7.72 USD가 포함됩니다. WAF 구현과 실제 요청량 검증은 후속 작업입니다.
-- **내부 단말 통신** — 실물 단말 도입 전까지 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Gateway로 직접 요청합니다. 백엔드 D-GWY-15·16은 [최신 접근 정책](../README.md#관리자와-단말-접근-정책)에 맞게 운영진 IP 제한 문구를 갱신해야 합니다.
+- **내부 단말 통신** — 실물 단말 도입 전까지 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Gateway로 직접 요청합니다. 백엔드 D-GWY-15·16과 [관리자와 단말 접근 정책](../README.md#관리자와-단말-접근-정책)에 맞춰 외부 경로 차단과 내부 통신을 따로 시험합니다.
 
 ### 공통 YAML과 지역별 차이
 
@@ -130,40 +135,45 @@ MoDuTa/infra/
 | 경로 | 역할과 구현 상태 |
 | --- | --- |
 | `argocd/apps/` | 구현 예정. Argo CD Application마다 승인된 `infra/main` 경로와 배포 대상을 연결합니다. `argocd/apps/seoul.yaml`은 `kubernetes/overlays/seoul`과 서울 네임스페이스를 지정합니다. |
-| `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 아래 여섯 배포 경로의 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
-| `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
+| `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 배포 경로별 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
+| `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform, [check-alb.sh](../scripts/check-alb.sh)로 Controller와 두 Ingress의 연결을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
 향후 서버 이미지는 서비스 저장소의 GitHub Actions에서 빌드해 ECR에 발행하고, 모델은 로컬 검증 후 GitHub Actions를 통해 S3에 올립니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
 
 ## 구현 후 검증
 
-[Terraform 로컬 검사](../terraform/README.md#로컬-검사)와 [README의 Helm 검증](../README.md#처음-시작하기)은 지금 실행할 수 있습니다. Kustomize 명령은 설정 파일이 준비된 뒤 사용할 예시입니다.
+[Terraform 로컬 검사](../terraform/README.md#로컬-검사), [Controller와 Ingress 검사](../kubernetes/controller/README.md), [기존 차트 검증](../README.md#처음-시작하기)은 실제 배포 없이 실행할 수 있습니다.
 
 ### 코드 동결 전 로컬 검증
 
-깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 공급자가 없을 때는 `./scripts/check-terraform.sh --no-provider`로 주소 계산, 노드 접근 정책과 Python 회귀 검사를 따로 실행할 수 있습니다. 초기화 시 공급자와 모듈을 내려받을 수 있어야 합니다.
-
-`common/`, 두 지자체의 overlay, `ai/`, `ingress/`, `monitoring/`은 각각 독립적인 배포 단위입니다. 여섯 경로에 각각 `kustomization.yaml`을 두고 `argocd/apps/`의 Application별 `spec.source.path`와 아래 렌더링 경로를 일치시킵니다. `base/`는 overlay가 참조하고, 별도 배포하는 세 경로는 `common/`과 overlay에 중복 포함하지 않습니다.
+깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 공급자가 없을 때는 `./scripts/check-terraform.sh --no-provider`로 주소 계산, 노드 접근 정책과 Python 회귀 검사를 따로 실행할 수 있습니다. 초기화 시 공급자를 내려받거나 로컬 미러를 사용합니다. [Controller 검사 준비](../kubernetes/controller/README.md)에 따라 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정합니다.
 
 ```sh
 ./scripts/check-terraform.sh
+./scripts/check-alb.sh
+```
 
+`controller/`와 `ingress/`는 독립적으로 렌더링합니다. 로컬 시험용 값이나 원본의 자리표시자를 배포하지 않습니다. 승인된 demo 출력으로 두 구성을 각각 검증하고, 애플리케이션 Service와 검증용 계약이 중복 배포되지 않게 합니다.
+
+향후 `common/`, 두 지자체의 overlay, `ai/`, `monitoring/`을 추가합니다. 아래는 **추가 구현 후**의 렌더링 예시입니다. `base/`는 overlay가 참조하고 별도 배포하는 경로는 중복 포함하지 않습니다.
+
+```sh
 kubectl kustomize kubernetes/common
 kubectl kustomize kubernetes/overlays/seoul
 kubectl kustomize kubernetes/overlays/daejeon
 kubectl kustomize kubernetes/ai
-kubectl kustomize kubernetes/ingress
 kubectl kustomize kubernetes/monitoring
 ```
 
-PR 전후에 여섯 경로를 각각 렌더링합니다. 명령이 실패하거나 출력이 비어 있거나 변경하려던 리소스에 차이가 없으면 검증 실패로 처리합니다.
+Argo CD 연동 시 Application별 `spec.source.path`와 최종 렌더링 입력을 대조합니다. PR 전후에 배포 경로별로 렌더링합니다. 명령이 실패하거나 출력이 비어 있거나 변경하려던 리소스에 차이가 없으면 검증 실패로 처리합니다.
 
 | 변경 대상 | 렌더링 결과 비교 |
 | --- | --- |
 | 공통 기본값과 지역별 설정 | 네임스페이스, 이미지, 노드 조건, Service 선택자와 포트를 대조합니다. 기본값 변경은 모든 참조 지역을 확인하고 지역별 변경은 대상 밖의 YAML이 같은지 확인합니다. |
-| 서울 예측 모델만 교체 | `ai/` 출력에서 서울 예측 Deployment의 Pod 템플릿이 참조하는 S3 모델 경로가 지정한 새 버전으로 바뀌어야 합니다. 대전 예측·공용 추천 모델 경로와 모든 이미지, 다른 다섯 경로의 출력은 그대로여야 합니다. |
-| Ingress와 모니터링 | `ingress/`에서 웹·API 경로와 우선순위, 대상 Service를 확인합니다. `monitoring/`에서 수집 대상과 대시보드 설정을 대조합니다. |
+| 서울 예측 모델만 교체 | `ai/` 출력에서 서울 예측 Deployment의 Pod 템플릿이 참조하는 S3 모델 경로가 지정한 새 버전으로 바뀌어야 합니다. 대전 예측·공용 추천 모델 경로와 모든 이미지, 다른 경로의 출력은 그대로여야 합니다. |
+| Controller와 Ingress | 클러스터·리전·VPC와 전용 SG·서브넷을 대조하고 웹·API 경로와 우선순위, 대상 Service와 준비 상태 확인 경로를 검증합니다. |
+| 모니터링 | `monitoring/`에서 수집 대상과 대시보드 설정을 대조합니다. |
 
 ### AWS 사용 승인 후 확인할 항목
 

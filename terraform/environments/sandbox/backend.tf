@@ -1,6 +1,6 @@
-# 승인 후 별도 .tfbackend 파일로 환경 전용 bucket과 allowed_account_ids를 전달한다.
+# sandbox는 로컬 검증 전용이다. init -backend=false로 검사하고 실제 버킷에 연결하지 않는다.
 terraform {
-  # 백엔드는 공급자와 독립적이며 아래 리전은 이 환경의 신규 상태 버킷 위치다.
+  # 환경별 리전·키 분리를 유지한다. 이 블록 자체가 원격 상태 접근을 차단하지는 않는다.
   backend "s3" {
     key          = "moduta/sandbox/terraform.tfstate"
     region       = "ap-southeast-2"

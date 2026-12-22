@@ -1,11 +1,11 @@
 variable "aws_account_id" {
-  description = "부트캠프 또는 별도 승인된 대상 계정의 12자리 ID"
+  description = "로컬 모의 검사에 사용할 가상 계정 ID 12자리"
   type        = string
   nullable    = false
 
   validation {
     condition     = can(regex("^[0-9]{12}$", var.aws_account_id))
-    error_message = "승인된 대상 계정 ID 12자리를 확인하세요."
+    error_message = "모의 계정 ID 12자리를 확인하세요."
   }
 }
 
@@ -16,7 +16,7 @@ variable "vpc_cidr" {
 }
 
 variable "availability_zones" {
-  description = "계정에서 확인한 시드니 리전의 표준 AZ 두 개를 고정된 순서로 입력합니다."
+  description = "모의 검사에 사용할 시드니 리전의 표준 AZ 두 개를 고정된 순서로 입력합니다."
   type        = tuple([string, string])
   nullable    = false
 
@@ -27,7 +27,7 @@ variable "availability_zones" {
 }
 
 variable "eks" {
-  description = "승인 후에만 입력할 EKS 구성. null이면 IAM과 EKS를 모두 비활성화합니다."
+  description = "모의 EKS 구성. null이면 IAM과 EKS를 모두 비활성화합니다."
   type = object({
     admin_role_arn             = string
     operator_security_group_id = string
@@ -59,19 +59,19 @@ variable "eks" {
 
   validation {
     condition     = var.eks == null || var.workload_egress_verified
-    error_message = "NAT가 없는 sandbox에서는 ECR, S3, EC2, EKS Auth 등 워커 통신 경로를 검증한 뒤에만 EKS를 활성화할 수 있습니다."
+    error_message = "NAT가 없는 sandbox의 EKS 모의 시험은 워커 송신 경로 확인 조건(workload_egress_verified)이 필요합니다."
   }
 }
 
 variable "workload_egress_verified" {
-  description = "사설 워커의 필수 AWS 서비스 접근 경로를 별도로 확보하고 검증한 경우에만 true로 설정합니다."
+  description = "EKS 모의 시험에서 사설 워커의 AWS 서비스 접근 경로가 검증된 조건을 나타냅니다. 실제 배포를 승인하지 않습니다."
   type        = bool
   default     = false
   nullable    = false
 }
 
 variable "ecr" {
-  description = "승인된 서버 서비스의 Private ECR 구성. null이면 저장소를 생성하지 않습니다."
+  description = "모의 Private ECR 구성. null이면 저장소를 생성하지 않습니다."
   type = object({
     services             = set(string)
     untagged_expiry_days = optional(number)
@@ -110,7 +110,7 @@ variable "node_data_access" {
 }
 
 variable "rds" {
-  description = "승인된 PostgreSQL 구성. 기존 DB를 정지할 때 null로 변경하면 삭제가 계획됩니다."
+  description = "모의 PostgreSQL 구성. 기존 DB를 정지할 때 null로 변경하면 삭제가 계획됩니다."
   type = object({
     engine_version            = string
     instance_class            = optional(string)
@@ -132,12 +132,12 @@ variable "rds" {
 
   validation {
     condition     = var.rds == null ? true : var.rds.instance_class != null && var.rds.allocated_storage != null
-    error_message = "sandbox에서는 별도 승인한 DB 인스턴스 클래스와 용량을 반드시 지정하세요."
+    error_message = "sandbox 모의 입력에 DB 인스턴스 클래스와 용량을 반드시 지정하세요."
   }
 }
 
 variable "redis" {
-  description = "사전 승인된 사용자 그룹과 연결할 Redis OSS 구성. null로 변경하면 기존 복제 그룹 삭제가 계획됩니다."
+  description = "모의 사용자 그룹과 연결할 Redis OSS 구성. null로 변경하면 기존 복제 그룹 삭제가 계획됩니다."
   type = object({
     engine_version            = string
     node_type                 = optional(string)
@@ -155,17 +155,17 @@ variable "redis" {
 
   validation {
     condition     = var.redis == null ? true : try(trimspace(var.redis.user_group_id) != "", false)
-    error_message = "Redis를 활성화하려면 승인된 기존 ElastiCache 사용자 그룹 ID가 필요합니다."
+    error_message = "Redis 모의 시험에 기존 ElastiCache 사용자 그룹을 나타내는 ID가 필요합니다."
   }
 
   validation {
     condition     = var.redis == null ? true : var.redis.node_type != null
-    error_message = "sandbox에서는 별도 승인한 Redis 노드 유형을 반드시 지정하세요."
+    error_message = "sandbox 모의 입력에 Redis 노드 유형을 반드시 지정하세요."
   }
 }
 
 variable "kafka" {
-  description = "승인한 단일 Kafka EC2 구성. 기존 입력을 null로 바꾸면 EC2와 로그가 있는 루트 볼륨이 삭제 대상입니다."
+  description = "단일 Kafka EC2 모의 구성. 기존 입력을 null로 바꾸면 EC2와 로그가 있는 루트 볼륨이 삭제 대상입니다."
   type = object({
     ami_id                      = string
     instance_type               = optional(string)
@@ -178,7 +178,7 @@ variable "kafka" {
 
   validation {
     condition     = var.kafka == null ? true : var.kafka.instance_type != null && var.kafka.volume_size != null
-    error_message = "sandbox Kafka는 사전 승인된 인스턴스 유형과 EBS 용량을 명시하세요."
+    error_message = "sandbox Kafka 모의 입력에 인스턴스 유형과 EBS 용량을 명시하세요."
   }
 
   validation {

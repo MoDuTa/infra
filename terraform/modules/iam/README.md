@@ -1,6 +1,6 @@
 # EKS IAM 역할
 
-[환경 설정](../../README.md)에서 EKS를 활성화할 때만 이 모듈을 호출한다. 같은 계정에서도 역할 이름은 `moduta-<환경>-eks-<키>`로 구분한다. 역할별 신뢰 정책과 아래 AWS 관리형 정책 연결을 구현했다. 실제 계정의 권한과 Pod 인증은 구축 승인 후 검증한다.
+[환경 설정](../../README.md)에서 EKS를 활성화할 때만 이 모듈을 호출한다. 같은 계정에서도 역할 이름은 `moduta-<환경>-eks-<키>`로 구분한다. 역할별 신뢰 정책과 아래 AWS 관리형 정책 연결을 구현했다. sandbox는 로컬 모의 시험에만 사용한다. 실제 계정의 권한과 Pod 인증은 교육기관의 demo 사용 승인 후 검증한다.
 
 | 키와 책임 | 신뢰 주체 | AWS 관리형 정책 |
 | --- | --- | --- |
@@ -32,8 +32,14 @@ CNI 역할은 [신뢰 정책](https://docs.aws.amazon.com/eks/latest/userguide/p
 
 승인 후 생성 방식에서는 역할 생성·태깅·정책 연결 권한을 확인한다. 두 방식 모두 배포 주체가 각 역할을 서비스에 전달할 [iam:PassRole](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-association.html) 권한과 EKS 작업 권한이 필요하다. 재사용 시 실제 역할의 신뢰 관계와 정책, 권한 경계, 환경별 분리는 계정 담당자가 검증한다. ARN 형식 검증으로 이 항목을 확인할 수 없다.
 
+## Load Balancer Controller 전용 역할
+
+[alb-controller 모듈](../alb-controller/README.md)은 demo에서 명시적으로 선택한 경우에만 별도 역할을 생성하거나 승인된 전용 역할을 재사용한다. 기존 `cluster`·`node`·`cni` 인터페이스와 `aws-node` 연결은 유지한다. 워커에 ALB 관리 권한을 추가하지 않는다.
+
+`pods.eks.amazonaws.com`에 `sts:AssumeRole`과 `sts:TagSession`을 허용할 때 demo 클러스터 ARN과 `kube-system/aws-load-balancer-controller`의 네임스페이스·서비스 계정 태그를 모두 제한한다. 재사용 시에도 실제 신뢰 조건과 정책을 대조한다. 같은 서비스 계정에 IRSA를 함께 설정하지 않는다.
+
 ## 후속 설계
 
-GitHub Actions 발행 역할은 저장소와 승인된 브랜치 또는 환경을 제한한 OIDC 신뢰를 사용한다. AI 모델 읽기는 승인된 S3 경로로, Load Balancer Controller와 Cluster Autoscaler는 대상 클러스터의 자원으로 한정한다. 세 워크로드는 별도 서비스 계정과 역할을 하나씩 연결할 예정이다. 이 역할들은 아직 생성하지 않는다.
+GitHub Actions 발행 역할은 저장소와 승인된 브랜치 또는 환경을 제한한 OIDC 신뢰를 사용한다. AI 모델 읽기는 승인된 S3 경로로, Cluster Autoscaler는 대상 클러스터의 자원으로 한정한다. 두 워크로드에 별도 서비스 계정과 역할을 하나씩 연결할 예정이다. 이 역할들은 아직 생성하지 않는다.
 
 저장소 루트에서 `./scripts/check-terraform.sh`로 실행한다. IAM 테스트는 모의 AWS 공급자의 `command = plan`으로 신뢰 정책, 허용 정책 목록, 환경 분리와 잘못된 재사용 입력을 검사한다.

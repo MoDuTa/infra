@@ -1,5 +1,7 @@
 # 모두타 도시별 배포 전략 초안
 
+> 초기 설계 기록입니다. 아래 4개 노드 그룹, API Gateway·VPC Link, Helm 배포안은 현행 구성이 아닙니다. 현재는 [v3 폴더 구조](infra-v3.md)와 [공유 내부 ALB · Kustomize 구성](../kubernetes/ingress/README.md)을 따릅니다. Helm은 기존 관리자 웹 차트 검증에만 사용합니다.
+
 서비스 담당자는 **서비스 저장소**에서 코드를 바꾸고 배포할 이미지를 만든다. **`MoDuTa/infra`는 공통 Config 저장소**로, 각 도시·서비스가 사용할 이미지 태그를 관리한다. 실제 배포를 연결한 뒤에는 팀이 `infra/develop → main` PR에서 배포할 변경 전체를 승인하고, Argo CD가 `infra/main`의 설정을 EKS에 동기화한다.
 
 ## 현재 GitHub에서 검증하는 범위

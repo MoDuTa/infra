@@ -2,14 +2,18 @@
 
 [환경별 입력](../../README.md#환경별-네트워크와-활성화) · [CIDR 계산](layout/main.tf) · [경로 구성](routes.tf) · [모의 시험](tests/routes.tftest.hcl) · [운영 체크리스트](../../../docs/infra-implementation-checklist.md#v045-네트워크와-시험-일정)
 
-v0.45에서도 환경마다 VPC 1개와 서브넷 6개를 구성한다. `availability_zones`에 입력한 두 AZ의 순서가 서브넷·NAT의 인덱스다. 계정별 실제 AZ와 순서를 승인 후 확인하고 기존 환경에서는 재정렬하지 않는다.
+v0.45에서도 환경마다 VPC 1개와 서브넷 6개를 구성한다. `availability_zones`에 입력한 두 AZ의 순서가 서브넷·NAT의 인덱스다. demo 사용 승인 후 실제 AZ와 순서를 확인하고 기존 환경에서는 재정렬하지 않는다.
 
 | 환경 | `enable_nat` | NAT / EIP | 명시적 라우팅 테이블 | S3 Gateway Endpoint |
 | --- | --- | --- | --- | --- |
 | sandbox · 시드니 | `false` | 0 / 0 | public, workload, data | 없음 |
 | demo · 서울 | `true` | 2 / 2 | public, workload, workload-1, data | 워크로드 두 테이블이 1개 공유 |
 
-위 두 조합만 허용한다. sandbox에서 EKS를 활성화하려면 별도로 승인한 워커 송신 경로를 검증하고 `workload_egress_verified`를 설정해야 한다.
+위 두 조합만 허용한다. sandbox는 로컬 정적·모의 검증 전용이다. `workload_egress_verified`의 기본값은 `false`이며 EKS 모의 시험에서만 송신 경로가 검증된 조건을 가정한다. 실제 AWS 구축은 교육기관의 사용 승인을 받은 demo로 한정한다.
+
+## 내부 ALB 배치
+
+두 AZ의 `workload-0`과 `workload-1`에만 `kubernetes.io/role/internal-elb = 1` 검색 태그를 유지한다. [demo의 Controller 설정](../alb-controller/README.md)에 전달하는 `workload_subnet_ids`를 기존 VPC·AZ 순서와 대조한다. [두 Ingress](../../../kubernetes/ingress/README.md)에 같은 두 서브넷과 수신을 닫은 전용 SG를 명시한다. public·data 서브넷이나 기본 SG로 대체하지 않는다. ALB·리스너·대상 그룹은 Controller가 관리한다.
 
 ## 기본 경로와 S3
 

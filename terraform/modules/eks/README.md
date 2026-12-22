@@ -4,7 +4,7 @@
 
 **구현 완료** — 활성화한 환경마다 `moduta-<환경>` 클러스터 하나를 중앙·서울·대전이 공유한다. 제어 영역과 관리형 노드 그룹은 기존 두 AZ의 워크로드 서브넷에만 연결한다. 데이터 서브넷은 중복 검사용이다. 실제 AWS 연결과 배포는 승인 후 검증한다.
 
-환경 루트의 AWS 공급자를 상속한다. 실제 구축 대상인 demo는 서울(`ap-northeast-2`)이다. sandbox는 시드니(`ap-southeast-2`)에서 지원 범위와 사설 통신 경로를 별도 확인한 뒤에만 검토한다. 양쪽 모두 기본값은 `eks = null`이다. `seoul`·`daejeon`은 서비스 배치 라벨이다.
+환경 루트의 AWS 공급자를 상속한다. 실제 구축 대상인 demo는 서울(`ap-northeast-2`)이다. 시드니(`ap-southeast-2`) 설정의 sandbox는 로컬 정적·모의 검증 전용이다. 양쪽 모두 기본값은 `eks = null`이다. `seoul`·`daejeon`은 서비스 배치 라벨이다.
 
 ## 입력과 출력
 
@@ -18,9 +18,10 @@
 | `kubernetes_version` | 기본 `1.36`. 2027년 1월 기준 `1.35`, `1.36`, `1.37` 허용 |
 | `addon_versions` | 선택한 애드온 이름별 `vX.Y.Z-eksbuild.N`. 기본은 빈 맵이다. |
 | `data_access_node_groups` | 환경의 `node_data_access` 키로 받은 역할 집합. 기본은 비어 있고 중앙·서울·대전만 허용한다. |
+| `enable_alb_targets` | 기본 `false`. demo의 Controller 연동 시에만 중앙 워커에 ALB 대상용 SG를 추가한다. |
 | `node_group_scaling` | 그룹별 `min_size`, `desired_size`, `max_size` 재정의. 시험 중 1~2의 정수이며 최소 ≤ 초기 희망 ≤ 최대 순이다. |
 
-출력은 `cluster_name`, `cluster_endpoint`, `cluster_security_group_id`, `node_security_group_ids`(신청 역할별 전용 SG ID), `node_groups`(이름·유형·최소/희망/최대·라벨), `addon_versions`다. 환경에서는 `eks`로 묶어서 출력한다. 실행 후 희망 수량은 마지막으로 새로 고친 상태의 값이며 실제 준비된 노드 수는 따로 확인한다.
+출력은 `cluster_name`, `cluster_endpoint`, `cluster_security_group_id`, `node_security_group_ids`(신청 역할별 전용 SG ID), `node_groups`(이름·유형·최소/희망/최대·라벨), `addon_versions`다. 이와 별도로 `alb_target_security_group_id`는 [ALB 연결 모듈](../alb-controller/)에 넘기며 비활성 시 `null`이다. 실행 후 희망 수량은 마지막으로 새로 고친 상태의 값이며 실제 준비된 노드 수는 따로 확인한다.
 
 ## 최초 생성 전 Service CIDR 확인
 
@@ -42,9 +43,16 @@
 - 워커는 통합 5대, 부하 최대 10대다. 별도 Kafka EC2 한 대를 포함한 전체는 6대와 11대다. Kafka와 위 업무 소프트웨어는 이 모듈이 설치하지 않는다.
 - [시작 템플릿](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html)에 인스턴스 유형과 AL2023 x86_64용 암호화 gp3 루트 디스크 30GiB, 종료 시 삭제를 지정한다. 노드 그룹에는 유형과 디스크를 중복 지정하지 않는다. 인스턴스·볼륨·그룹에 `Environment`와 `NodeRole` 등을 태깅한다. SSH 키를 생략하고 공인 IP 할당을 끈다.
 - [AWS 공급자 6.25.0](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ec2/ec2_launch_template.go#L1247-L1259)은 시작 템플릿의 인스턴스 유형을 조회한 뒤 크레딧 설정을 전달한다. 배포 주체에게 `ec2:DescribeInstanceTypes` 권한이 필요하다.
-- IMDSv2 토큰과 응답 홉 제한 1을 사용한다. 일반 Pod는 Pod Identity를 사용하고 `hostNetwork` Pod의 IMDS 접근은 별도로 통제한다. 향후 컨트롤러가 IMDS로 리전·VPC를 찾지 못하면 설정으로 전달한다. [T3 Standard](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 CPU 크레딧 과금을 피한다. 크레딧 소진 시 성능이 제한될 수 있어 시험 중 잔량을 함께 기록한다.
+- IMDSv2 토큰과 응답 홉 제한 1을 사용한다. 일반 Pod는 Pod Identity를 사용하고 `hostNetwork` Pod의 IMDS 접근은 별도로 통제한다. [Load Balancer Controller](../../../kubernetes/controller/README.md)는 클러스터 이름·리전·VPC ID를 명시한다. [T3 Standard](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 CPU 크레딧 과금을 피한다. 크레딧 소진 시 성능이 제한될 수 있어 시험 중 잔량을 함께 기록한다.
 - **배치 설계** — Kustomize의 `overlays/seoul`은 `nodeSelector: {moduta.io/role: seoul}`, 대전은 `daejeon`을 사용한다. 네임스페이스와 이미지 태그, Argo CD Application을 분리해 한 지역만 복원한다. 라벨은 배치 조건이므로 별도 RBAC와 네트워크 정책도 필요하다. 새 지자체는 비용 승인 후 `local.instance_types`에 한 행을 추가하고 구성 검증과 overlay를 갱신한다.
 - 현재 taint는 없다. 전용 노드를 강제할 때는 해당 서비스의 toleration과 CNI·Agent·kube-proxy·CoreDNS 배치를 먼저 검증한다. 두 AZ에 연결되어도 그룹당 한 대면 이중화되지 않는다. Gateway 장애 시험은 서로 다른 AZ에서 중앙 워커와 Gateway Pod가 각각 Ready일 때만 실시한다.
+
+### demo의 내부 ALB 연결
+
+Controller는 `moduta.io/role=platform`, Gateway와 관리자 웹의 대상 Pod는 `central`에 배치한다. 통합 시험에서는 역할별 워커가 한 대이므로 다중 Pod가 여러 AZ에 배치된다고 가정하지 않는다. 기존 Pod Identity Agent를 통해 Controller 서비스 계정에 전용 역할을 제공하고 CNI의 `kube-system/aws-node` 연결을 유지한다.
+
+- ALB 전용 SG에서 중앙 워커의 대상 SG로만 TCP 8080·3000을 허용한다. 트래픽과 헬스 체크가 이 포트를 공유한다. SG는 워커 단위라 같은 노드의 다른 Pod를 구분하지 않는다. [Service 선택자와 실제 등록 IP](../../../kubernetes/ingress/README.md)를 확인한다. 데이터 접근 SG와 승인 목록은 별개다.
+- 대상 SG를 추가·제거하면 시작 템플릿 변경으로 중앙 워커가 교체될 수 있다. 여유 용량과 중단 영향을 먼저 확인한다. 클러스터 SG를 유지하고 사설 API·DNS, 제어 영역에서 Controller의 웹훅으로 연결되는 경로와 TLS 검증을 확인한다.
 
 ## 제어 영역과 애드온
 
@@ -59,7 +67,7 @@
 
 ### 신규 설치와 업그레이드
 
-신규 설치에서 버전을 생략하면 생성 시점의 [호환 기본 빌드](https://docs.aws.amazon.com/eks/latest/userguide/creating-an-add-on.html)를 사용한다. 자동으로 최신 버전을 추적하지 않는다. 승인 후 demo는 서울, sandbox는 시드니에서 각각 `DescribeAddonVersions`와 `DescribeAddonConfiguration`으로 네 애드온의 호환 버전·플랫폼·아키텍처·권한을 확인하고 재현성이 필요하면 `addon_versions`로 고정한다. CNI는 [Pod Identity 최소 빌드](https://docs.aws.amazon.com/eks/latest/userguide/retreive-iam-info.html) `v1.15.5-eksbuild.1` 이상, kube-proxy는 클러스터와 같은 마이너를 요구한다. 실제 Pod IP 할당, 서비스 통신과 DNS 조회를 시험한다.
+신규 설치에서 버전을 생략하면 생성 시점의 [호환 기본 빌드](https://docs.aws.amazon.com/eks/latest/userguide/creating-an-add-on.html)를 사용한다. 자동으로 최신 버전을 추적하지 않는다. 사용 승인을 받은 demo의 서울 리전에서 `DescribeAddonVersions`와 `DescribeAddonConfiguration`으로 네 애드온의 호환 버전·플랫폼·아키텍처·권한을 확인하고 재현성이 필요하면 `addon_versions`로 고정한다. CNI는 [Pod Identity 최소 빌드](https://docs.aws.amazon.com/eks/latest/userguide/retreive-iam-info.html) `v1.15.5-eksbuild.1` 이상, kube-proxy는 클러스터와 같은 마이너를 요구한다. 실제 Pod IP 할당, 서비스 통신과 DNS 조회를 시험한다.
 
 기존 클러스터의 [애드온은 제어 영역과 함께 자동으로 업데이트되지 않는다](https://docs.aws.amazon.com/eks/latest/userguide/updating-an-add-on.html). 입력만으로 신규 생성과 업그레이드를 구별할 수 없으므로 변경 담당자가 다음을 확인한다.
 
@@ -103,7 +111,7 @@
 4. 상태 잠금과 복원 지점, 기존 IAM·네트워크·애드온·노드 설정, Kubernetes 선언 파일과 영구 데이터의 백업 및 복원 시험 결과를 점검한다. Terraform 상태만으로 워크로드 데이터를 복구할 수 없다.
 5. 동시 Terraform 변경을 막고 Argo CD 자동 동기화, HPA 및 Cluster Autoscaler의 조정을 일시 중지한다.
 6. 서비스별 PDB와 대체 용량, 트래픽 차단·이전 순서, 허용 중단 시간을 검토한다. 안전하게 비울 수 없으면 중단한다.
-7. 트래픽과 작업을 이전하거나 쓰기를 멈추고 워크로드를 안전하게 종료한다. 컨트롤러가 살아 있을 때 클러스터가 소유한 Ingress·LoadBalancer Service와 관련 finalizer를 정리한다. 상태 저장 볼륨의 보존과 분리를 확인한다.
+7. 트래픽과 작업을 이전하거나 쓰기를 멈추고 워크로드를 안전하게 종료한다. CloudFront 등 연결된 원본 의존성을 먼저 해제하고 Controller가 살아 있을 때 [Ingress와 관련 finalizer](../../../kubernetes/ingress/README.md)를 정리한다. 마지막 Ingress 제거 시 공유 ALB가 삭제될 수 있다. 잔존 ALB·대상 그룹·SG 참조를 확인한 뒤 Controller와 전용 권한·SG를 정리한다. 상태 저장 볼륨의 보존과 분리를 확인한다.
 
 ### 단계별 삭제와 복원
 
@@ -142,6 +150,6 @@
 ### 일일 정지와 복원
 
 - [시험일별 종료와 복원](../../../README.md#시험일별-종료와-복원)은 운영안이다. 동기화와 자동 확장을 멈추고 작업과 중단 예산을 확인해 안전하게 비운 후, 클러스터 밖에서 그룹별 최소·희망을 0으로 내린다. 플랫폼은 마지막에 내린다. 정지 중에는 Terraform 변경을 보류한다. `eks = null`로 바꾸면 삭제 계획이 생길 수 있다.
-- 다음 시험 시작 시 플랫폼부터 최소·희망 1, 최대 2로 복원한다. Ready 확인 후 나머지를 복원하고 시스템 Pod와 워커 5대를 확인한 다음 자동 조정을 재개한다. 두 AZ에서 [ECR 인증과 S3 이미지 레이어 다운로드 경로](../../README.md#demo의-s3와-ecr-경로)를 확인한다. 워커 0대에서도 demo의 제어 영역과 NAT Gateway 2개·공인 IPv4 2개에는 비용이 발생한다. [노드 업데이트](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-update-behavior.html)는 일시적으로 ASG 상한과 희망 수를 늘릴 수 있어 시험과 분리해 비용·할당량을 확인한다.
+- 다음 시험 시작 시 플랫폼부터 최소·희망 1, 최대 2로 복원한다. 플랫폼 워커가 Ready가 되면 나머지를 복원하고 시스템 Pod와 워커 5대를 확인한다. Controller를 사용한다면 웹훅 인증서·연결, 기존 ALB와 대상 그룹 상태를 확인한 다음 자동 조정을 재개한다. 두 AZ에서 [ECR 인증과 S3 이미지 레이어 다운로드 경로](../../README.md#demo의-s3와-ecr-경로)를 확인한다. 워커 0대에서도 demo의 제어 영역과 NAT Gateway 2개·공인 IPv4 2개, 유지 중인 내부 ALB에는 비용이 발생한다. [노드 업데이트](https://docs.aws.amazon.com/eks/latest/userguide/managed-node-update-behavior.html)는 일시적으로 ASG 상한과 희망 수를 늘릴 수 있어 시험과 분리해 비용·할당량을 확인한다.
 
 저장소 루트에서 `./scripts/check-terraform.sh`를 실행하면 [모의 계획 테스트](tests/cluster.tftest.hcl)를 포함해 검사한다. 계정 권한, 연결성, 실제 자동 확장과 일일 복원은 이 검사 범위 밖이다.

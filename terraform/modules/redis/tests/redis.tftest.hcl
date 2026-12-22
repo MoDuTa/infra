@@ -98,7 +98,7 @@ run "sandbox_outputs_and_approved_clients" {
       aws_elasticache_replication_group.this.engine_version == "7.0" &&
       one(aws_elasticache_replication_group.this.user_group_ids) == "sandbox-sessions"
     )
-    error_message = "sandbox의 Redis 이름, 버전, 승인된 노드 유형과 사용자 그룹을 확인하세요."
+    error_message = "sandbox 모의 입력의 Redis 이름, 버전, 노드 유형과 사용자 그룹을 확인하세요."
   }
 }
 
