@@ -13,6 +13,11 @@ output "cluster_security_group_id" {
   value       = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
 }
 
+output "node_security_group_ids" {
+  description = "데이터 접근용 출발지 SG를 연결한 노드 그룹별 전용 SG ID"
+  value       = { for role, sg in aws_security_group.node_data : role => sg.id }
+}
+
 output "node_groups" {
   description = "역할별 노드 그룹 이름, 인스턴스 유형, 용량 범위와 Kubernetes 라벨"
   value = { for name, group in aws_eks_node_group.this : name => {

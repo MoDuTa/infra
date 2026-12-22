@@ -1,12 +1,14 @@
 # 모두타 Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka
 
-[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
+[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [노드 접근 정책](modules/node-access/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
 
 **2027년 1월 12일 코드 동결과 AWS 사용 승인 전에는 로컬 검사만 수행한다.** 서울·대전은 같은 환경의 지자체다. AWS 계정, 리전, 입력과 S3 상태는 `sandbox`와 `demo`로 분리한다.
 
 | 상태 | 범위 |
 | --- | --- |
-| 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, 운영자 접근 설정, 서비스별 Private ECR, 모델 전용 S3, RDS와 Redis, Kafka 전용 EC2·암호화 루트 볼륨·SG, 로컬 검사 |
+| 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, 노드 그룹별 데이터 접근 정책, 운영자 접근 설정, 서비스별 Private ECR, 모델 전용 S3, RDS와 Redis, Kafka 전용 EC2·암호화 루트 볼륨·SG, 로컬 검사 |
+| 로컬 검증 완료 | 공급자 없는 접근 정책, 모의 SG 연결·권한 추가와 회수, 합성 계획의 Kafka 축소·교체 차단 |
+| 팀 협의 대기 | 서비스별 실제 허용 조합과 운영 입력, 네임스페이스·배치 및 인증 방식 |
 | 설계 완료 | 노드 선택 라벨과 Kustomize 연동 기준, HPA·Cluster Autoscaler 관리 범위, 일일 종료·복원 순서, 이미지·모델 발행과 AI 읽기 역할 분리, DB 사용자·세션·호출 제한 운영안 |
 | 승인 및 AWS 검증 대기 | 계정 권한과 할당량, 실제 AZ·버전·이미지 및 통신 가능 여부, 관리 호스트와 복구 경로, 워커 등록·Pod Identity·DNS·확장 시험, TLS·Redis ACL·백업 복원, Kafka 설치·인증·이벤트 복구 |
 
@@ -16,15 +18,17 @@ Terraform CLI `>= 1.10.0, < 2.0.0`과 Bash가 필요하다. 전체 검사에는 
 
 ```sh
 ./scripts/check-terraform.sh --layout-only
+./scripts/check-terraform.sh --no-provider
 ./scripts/check-terraform.sh
 git diff --check
 git diff --cached --check
 ```
 
 - `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
-- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사), [RDS](../scripts/test_rds_changes.py)와 [Kafka 변경 회귀 검사](../scripts/test_kafka_changes.py)를 합성한 계획 데이터로 수행한다. 단독 실행은 `python3 -B scripts/test_eks_replacement.py`, `python3 -B scripts/test_rds_changes.py`와 `python3 -B scripts/test_kafka_changes.py`를 사용한다. 이후 network, iam, eks, ecr, s3, rds, redis, kafka와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
+- `--no-provider`는 위 절차에 이어 [노드 접근 정책](modules/node-access/tests/)을 공급자 없이 초기화·검증·시험한다. [EKS 교체](modules/eks/README.md#교체-회귀-검사), [노드 SG 참조](../scripts/test_node_access_changes.py), [RDS](../scripts/test_rds_changes.py)와 [Kafka 변경](../scripts/test_kafka_changes.py)은 합성 계획으로, [Kafka 수신 규칙](../scripts/test_kafka_ingress.py)은 합성 승인표와 SG 조회 결과로 검사한다. 단독 실행 명령은 `python3 -B scripts/test_eks_replacement.py`, `python3 -B scripts/test_node_access_changes.py`, `python3 -B scripts/test_rds_changes.py`, `python3 -B scripts/test_kafka_changes.py`, `python3 -B scripts/test_kafka_ingress.py`다.
+- 전체 검사는 위 절차를 모두 수행하고 network, iam, eks, ecr, s3, rds, redis, kafka와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
-- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[Kafka](modules/kafka/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결, 스냅샷 회차 변경 전후 DB ID와 Kafka EC2·볼륨·SG 출력 검사에 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
+- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[Kafka](modules/kafka/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결, 스냅샷 회차 변경 전후 DB ID, Kafka EC2·볼륨·SG 출력, 워커 전용 SG 연결과 접근 회수 검사에 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
 ## 이미지와 모델 저장소 활성화
 
@@ -87,7 +91,7 @@ sandbox는 [별도 사양을 지정한 모의 입력](environments/sandbox/tests
 
 ### 데이터 계층 검증과 운영
 
-- **배포 전 필수** — AWS 사용 승인 이후 [RDS 전체 저장 계획 검사](modules/rds/README.md#배포-전-필수-변경-검사)를 통과한 동일 계획만 검토한다. 기존 용량의 10% 미만 증설·축소 및 실제 백업 시간 중복을 차단한다. 생성 시에는 리전별 배정 구간에 연속 30분을 확보한다.
+- **배포 전 필수** — AWS 사용 승인 이후 일반 배포에서는 [RDS 전체 저장 계획 검사](modules/rds/README.md#배포-전-필수-변경-검사)를 통과한 동일 계획만 검토한다. 기존 용량의 10% 미만 증설·축소 및 실제 백업 시간 중복을 차단한다. 생성 시에는 리전별 배정 구간에 연속 30분을 확보한다.
 - [PostgreSQL 실행·마이그레이션 권한](modules/rds/README.md#계정-발급과-권한-시험-기준)을 분리하고 다른 서비스·지자체 접근 거부를 복원 후에도 재검증한다.
 - Redis는 전용 `redis7` 그룹과 `noeviction`을 사용한다. [권한표와 장애 시험](modules/redis/README.md#용도별-접근-권한)에서 메모리 부족 시 로그인·인증번호 한도 증가 실패와 세션 검증 후 대여 사전 조회 장애를 구분한다.
 - F-TNT-13·D-TNT-14에 따라 Tenant만 Redis의 지자체 상태를 갱신하고 지도 조회에서 참고한다. 일반 지도·검색 캐시는 제외한다. Rental과 Billing은 각각 자체 사본으로 대여와 이용권 구매 가능 여부를 판단한다.
@@ -98,20 +102,21 @@ sandbox는 [별도 사양을 지정한 모의 입력](environments/sandbox/tests
 - 각 블록 안에 별도의 `client_security_group_ids` 맵을 지정한다. 예를 들어 RDS에만 `rental` 키와 승인된 앱 SG ID를 지정하면 해당 SG에서 TCP 5432만 허용한다. Redis는 따로 승인한 SG에서 TCP 6379만 허용한다. 서비스 이름이 규칙의 고정 키이므로 ID는 계획 이후 결정될 수 있다. SG 소유자·VPC·실제 연결 대상·송신 규칙을 대조한다.
 - 같은 환경에서 EKS가 켜지면 두 허용 목록을 `cluster_security_group_id` 값과 비교해 공용 SG 입력을 거부한다. 계획 시 ID가 미확정이어도 각 수신 규칙의 `precondition`에서 생성 전에 차단한다. EKS가 없으면 공용 SG 비교 대상은 `null`이다. 다른 SG의 소유권과 전용 여부는 별도 확인한다. [AWS 지원 조건](https://docs.aws.amazon.com/eks/latest/userguide/security-groups-for-pods.html)에 따라 `t3.large`와 `t3.medium`은 Pod별 SG를 지원하지 않는다.
 
-#### T3 워커를 유지하는 후속 검토안
+### 노드 그룹별 데이터 접근
 
-현재 EKS 구성은 유지한다. 아래 범위는 서비스 소유자와 협의한 뒤 결정한다.
+두 환경이 각각 `node_data_access = {}`로 시작한다. 기본 설정은 전용 노드 SG나 수신 규칙을 추가하지 않는다. 기존 서비스별 수동 SG는 유지한다. [모의 입력과 접근표](modules/node-access/)는 운영 승인을 의미하지 않는다.
 
-1. 중앙·서울·대전 노드 그룹마다 전용 SG를 추가하고 RDS와 Redis 각각에 필요한 출발지와 포트를 구분한다. AI·플랫폼 그룹의 데이터 접근은 기본 차단하는 안을 검토한다. [시작 템플릿에 SG를 직접 지정하면](https://docs.aws.amazon.com/eks/latest/userguide/launch-templates.html) EKS가 클러스터 SG를 자동으로 추가하지 않으므로 기존 제어 영역·워커 통신에 필요한 SG와 규칙을 명시적으로 보존하고 노드 등록·DNS·프로브를 확인한다.
-2. 노드 SG는 같은 노드의 Pod를 구분하지 못한다. 워크로드 배치 격리와 Kubernetes NetworkPolicy를 병행하고 실제 정책 집행 여부를 확인한다. PostgreSQL 서비스별 사용자 권한과 Redis 사용자별 키·명령 ACL로 허용 범위를 더 좁힌다.
-3. 향후 Pod별 SG가 필요하면 지원 인스턴스 변경 비용과 VPC CNI 버전·Pod ENI 설정, VPC 리소스 컨트롤러 권한, 트렁크·브랜치 ENI, IP 여유, SecurityGroupPolicy 선택자와 송신 경로를 별도로 검토한다.
+- EKS와 대상 서비스를 활성화한 환경에서만 `central`·`seoul`·`daejeon`별로 `rds`, `redis`, `kafka`를 선택한다. `ai`와 `platform`은 거부한다. [워커 시작 템플릿](modules/eks/node-groups.tf)은 공용 SG를 유지하고 요청한 역할의 전용 SG를 추가한다. 대상 서비스는 전용 SG에서 오는 TCP 5432·6379·9092 중 자기 포트만 허용한다.
+- 세 서비스 모두 `eks-node-central`, `eks-node-seoul`, `eks-node-daejeon`을 수동 키로 사용할 수 없다. 역할 제거 뒤 수동 이름을 바꿔 이전 ID를 남긴 경우도 [적용 전 노드 SG 참조 검사](modules/node-access/README.md#적용-전-노드-sg-참조-검사)로 차단한다.
+- `역할 = []`로 연결을 준비하고 승인한 목적지만 추가한다. 회수 시에는 수신 규칙을 먼저 제거하고 역할 키를 나중에 뺀다. [워커 교체와 롤백](modules/node-access/README.md#승인-후-추가회수와-복구)을 검토한다. Pod의 실제 송신 ENI, NetworkPolicy, 서비스별 계정·ACL과 인증을 함께 확인한다.
+- 향후 Pod별 SG가 필요하면 지원 인스턴스 변경 비용과 VPC CNI 버전·Pod ENI 설정, VPC 리소스 컨트롤러 권한, 트렁크·브랜치 ENI, IP 여유, SecurityGroupPolicy 선택자와 송신 경로를 별도로 검토한다.
 
 ### 시험일 운영 기준
 
 2027년 1월 13~15일 구축·통합 27시간, 19~20일 부하·확장 16시간, 21일 최종 검증·인계·정리 8시간을 유지한다. [일자별 절차](../README.md#시험일별-종료와-복원)와 아래 모듈 절차는 승인 후 수행할 운영안이다. 자동 종료나 삭제 작업은 구현하지 않았다.
 
-- **`rds = null`은 삭제 계획이다.** 정지할 때는 구성을 유지한다. 반납과 Outbox, DB 연결 상태를 확인한 뒤 [일일 정지와 복원](modules/rds/README.md#일일-정지와-복원)을 따른다. [최종 폐기](modules/rds/README.md#최종-폐기와-복구)는 삭제 보호 해제와 실제 삭제를 분리한다. DB 단독 교체·복원 뒤에는 [최종 스냅샷 회차](modules/rds/README.md#최종-스냅샷-회차)를 갱신한다.
-- **`redis = null`도 삭제 계획이다.** [시험 종료와 재개](modules/redis/README.md#시험-종료와-재개)에 따라 보존 시험과 초기화 시험을 구분하고 기존 세션 거부와 호출 제한을 확인한다.
+- **`rds = null`은 삭제 계획이다.** 정지할 때는 구성을 유지한다. 반납과 Outbox, DB 연결 상태를 확인한 뒤 [일일 정지와 복원](modules/rds/README.md#일일-정지와-복원)을 따른다. [최종 폐기](modules/rds/README.md#최종-폐기와-복구)는 삭제 보호를 유지한 채 모든 역할의 RDS 접근부터 회수·검증한다. 보호 해제와 실제 삭제는 각각 별도 승인을 받고, 중단 시 DB 상태에 따라 보호를 복구한다. DB 단독 교체·복원 뒤에는 [최종 스냅샷 회차](modules/rds/README.md#최종-스냅샷-회차)를 갱신한다.
+- **`redis = null`도 삭제 계획이다.** [초기화 시험](modules/redis/README.md#초기화-시험)에서는 Redis를 유지한 채 먼저 모든 역할의 Redis 접근만 별도로 회수한다. [시험 종료와 재개](modules/redis/README.md#시험-종료와-재개)에 따라 보존 시험과 초기화 시험을 구분하고 기존 세션 거부와 호출 제한을 확인한다.
 - 신청액 중 RDS는 11.75 USD, Redis는 1.22 USD다. [Secrets Manager 요금](https://aws.amazon.com/secrets-manager/pricing/), 정지 중 스토리지, 백업·최종 스냅샷, 복원용 임시 자원, 시험 사이의 노드 유지 및 기동 지연은 별도 점검한다.
 
 ## Kafka 활성화
@@ -127,10 +132,10 @@ kafka = {
 
 - demo는 `t3.medium` 한 대와 암호화 gp3 루트 30GiB를 사용한다. sandbox에서는 `instance_type`과 `volume_size`도 필수다. [sandbox 모의 입력](environments/sandbox/tests/kafka.tftest.hcl)의 값은 승인 사양이나 무료 제공 조건이 아니다.
 - 승인 후 지정한 AMI만 해당 리전에서 조회한다. 실환경에는 `ec2:DescribeImages` 권한이 필요하다. 로컬 검사는 [공통 모의 AMI](modules/kafka/tests/ami.tfmock.hcl)를 사용한다. 실제 설치와 통신은 검증 대기다.
-- `client_security_group_ids`는 서비스별 전용 SG 맵이다. 사설 TCP 9092만 검토하며 공용 EKS SG는 거부한다. [T3 접근 제어 제약](#t3-워커를-유지하는-후속-검토안)은 Kafka에도 적용된다. 전용 SG와 클라이언트 인증 준비 전에는 빈 맵을 유지한다.
+- `client_security_group_ids`는 서비스별 전용 SG 맵이다. 사설 TCP 9092만 검토하며 공용 EKS SG는 거부한다. [노드 그룹별 데이터 접근](#노드-그룹별-데이터-접근)은 별도 입력으로 지정한다. 전용 SG와 클라이언트 인증 준비 전에는 빈 맵을 유지한다.
 - sandbox와 demo 모두 전용 SG는 일반 신규 송신을 허용하지 않지만 허용된 연결의 응답과 VPC Resolver DNS 질의는 가능하다. 활성화 전 [송신과 DNS 정책](modules/kafka/README.md#송신과-dns-정책)을 확인한다.
 - 일반 배포는 [Kafka 전체 저장 계획 검사](modules/kafka/README.md#배포-전-루트-볼륨-검사)를 통과한 동일 파일만 검토한다. 루트 축소, EC2 삭제·교체, 외부 삭제 후 재생성, 용량 미확정 등 검사 실패 시 중단한다.
-- **입력 제거·`null` 전환과 EC2 교체는 기존 루트 볼륨까지 삭제한다.** [중지 후 재사용](modules/kafka/README.md#재시작과-폐기) 시 입력을 유지한다. 전체 시험 후 [승인된 최종 폐기](modules/kafka/README.md#승인된-최종-폐기)에서만 예상한 Kafka 삭제로 인한 코드 1을 별도 심사한다. 전체 변경을 대조하고 지정 승인자가 승인한 SHA-256과 일치하는 저장 계획만 사용한다. 코드 2는 예외가 없다.
+- **입력 제거·`null` 전환과 EC2 교체는 기존 루트 볼륨까지 삭제한다.** [중지 후 재사용](modules/kafka/README.md#재시작과-폐기) 시 입력을 유지한다. 전체 시험 후에는 모든 역할의 Kafka 접근만 먼저 별도로 회수하고 [승인된 최종 폐기](modules/kafka/README.md#승인된-최종-폐기)에서만 예상한 Kafka 삭제로 인한 코드 1을 별도 심사한다. 전체 변경을 대조하고 지정 승인자가 승인한 SHA-256과 일치하는 저장 계획만 사용한다. 코드 2는 예외가 없다.
 
 ## 환경별 네트워크와 활성화
 

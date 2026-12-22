@@ -90,6 +90,13 @@ variable "model_s3" {
   }
 }
 
+variable "node_data_access" {
+  description = "승인된 central·seoul·daejeon 노드 그룹별 데이터 서비스(rds, redis, kafka). 기본값은 접근 없음입니다."
+  type        = map(set(string))
+  default     = {}
+  nullable    = false
+}
+
 variable "rds" {
   description = "승인된 PostgreSQL 구성. 기존 DB를 정지할 때 null로 변경하면 삭제가 계획됩니다."
   type = object({

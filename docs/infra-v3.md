@@ -21,6 +21,7 @@ MoDuTa/infra/
 │       ├── network/
 │       ├── iam/
 │       ├── eks/
+│       ├── node-access/
 │       ├── gateway/
 │       ├── rds/
 │       ├── redis/
@@ -71,6 +72,7 @@ MoDuTa/infra/
 | `network/` | 환경별 리전에 VPC 1개, 두 가용 영역의 서브넷, 라우팅과 보안 그룹을 구성합니다. NAT Gateway와 EIP는 sandbox 0개, demo 1개씩입니다. |
 | `iam/` | EKS 제어 영역·워커·CNI 역할을 분리합니다. 이미지 발행, 모델 발행, AI 실행 역할은 후속 작업입니다. |
 | `eks/` | 서울·대전이 공유하는 EKS 1개와 중앙·서울·대전·AI·플랫폼 노드 그룹을 관리합니다. 통합 시 그룹당 워커 1대, 부하 시 최대 2대입니다. |
+| `node-access/` | [노드 접근 정책](../terraform/modules/node-access/)은 EKS 전용 SG와 수동 SG를 목적지별로 검증해 RDS·Redis·Kafka의 기존 수신 규칙에 전달합니다. 두 환경의 기본값은 `node_data_access = {}`입니다. |
 | `gateway/` | CloudFront, AWS WAF Web ACL, 내부 ALB를 원본으로 사용하는 VPC Origin을 구성합니다. CloudFront에 연결한 WAF가 과도한 API 요청과 외부 `/api/device/*` 요청을 차단합니다. |
 | `rds/` | [사설 PostgreSQL 한 대](../terraform/modules/rds/)에 TLS와 관리형 암호, 백업과 삭제 보호를 적용합니다. [배포 전 증설·백업 검사](../terraform/modules/rds/README.md#배포-전-필수-변경-검사)와 서비스별 권한, 반납 처리와 Outbox 저장의 원자성을 확인합니다. |
 | `redis/` | [Redis OSS 한 대](../terraform/modules/redis/)에 TLS와 기존 RBAC 그룹을 연결합니다. 전용 `redis7` 그룹으로 세션·한도 키의 조기 축출을 막습니다. F-TNT-13·D-TNT-14에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 일반 지도·검색 응답을 캐시하지 않으며 대여·구매는 각각 Rental·Billing의 사본으로 판단합니다. |
@@ -140,7 +142,7 @@ MoDuTa/infra/
 
 ### 코드 동결 전 로컬 검증
 
-깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 초기화 시 공급자와 모듈을 내려받을 수 있어야 합니다.
+깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 공급자가 없을 때는 `./scripts/check-terraform.sh --no-provider`로 주소 계산, 노드 접근 정책과 Python 회귀 검사를 따로 실행할 수 있습니다. 초기화 시 공급자와 모듈을 내려받을 수 있어야 합니다.
 
 `common/`, 두 지자체의 overlay, `ai/`, `ingress/`, `monitoring/`은 각각 독립적인 배포 단위입니다. 여섯 경로에 각각 `kustomization.yaml`을 두고 `argocd/apps/`의 Application별 `spec.source.path`와 아래 렌더링 경로를 일치시킵니다. `base/`는 overlay가 참조하고, 별도 배포하는 세 경로는 `common/`과 overlay에 중복 포함하지 않습니다.
 

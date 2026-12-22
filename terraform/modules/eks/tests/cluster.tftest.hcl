@@ -65,6 +65,11 @@ run "five_private_node_groups" {
   command = plan
 
   assert {
+    condition     = length(aws_security_group.node_data) == 0 && length(output.node_security_group_ids) == 0
+    error_message = "명시적으로 선택한 그룹이 없으면 워커용 데이터 SG를 만들지 마세요."
+  }
+
+  assert {
     condition = { for name, group in output.node_groups : name => group.instance_type } == {
       central  = "t3.large"
       seoul    = "t3.large"
@@ -379,4 +384,89 @@ run "reject_service_cidr_without_vpc" {
     service_ipv4_cidr = "10.44.0.0/16"
   }
   expect_failures = [aws_eks_cluster.this]
+}
+
+run "reject_ai_data_sg" {
+  command = plan
+  variables {
+    data_access_node_groups = ["ai"]
+  }
+  expect_failures = [var.data_access_node_groups]
+}
+
+run "reject_platform_data_sg" {
+  command = plan
+  variables {
+    data_access_node_groups = ["platform"]
+  }
+  expect_failures = [var.data_access_node_groups]
+}
+
+run "reject_unknown_data_group" {
+  command = plan
+  variables {
+    data_access_node_groups = ["central", "unknown"]
+  }
+  expect_failures = [var.data_access_node_groups]
+}
+
+run "reject_null_data_group" {
+  command = plan
+  variables {
+    data_access_node_groups = [null]
+  }
+  expect_failures = [var.data_access_node_groups]
+}
+
+run "attach_selected_data_groups" {
+  command = apply
+  variables {
+    data_access_node_groups = ["central", "daejeon"]
+    node_group_scaling      = { central = { desired_size = 2 } }
+  }
+
+  # ASG 태그가 참조하는 EKS 반환값을 모의 상태에 제공한다.
+  override_resource {
+    target = aws_eks_node_group.this
+    values = {
+      resources = [{ autoscaling_groups = [{ name = "mock-workers" }], remote_access_security_group_id = "" }]
+    }
+  }
+  override_resource {
+    target = aws_security_group.node_data["central"]
+    values = { id = "sg-00000011" }
+  }
+  override_resource {
+    target = aws_security_group.node_data["daejeon"]
+    values = { id = "sg-00000012" }
+  }
+
+  assert {
+    condition = (
+      output.node_security_group_ids == { central = "sg-00000011", daejeon = "sg-00000012" } &&
+      alltrue([for role, sg in aws_security_group.node_data :
+        sg.vpc_id == var.vpc_id && sg.tags.NodeRole == role && length(sg.ingress) == 0 && length(sg.egress) == 0
+      ])
+    )
+    error_message = "선택한 역할마다 같은 VPC에 수신·송신 규칙이 없는 별도의 SG가 필요합니다."
+  }
+
+  assert {
+    condition = alltrue([for role, lt in aws_launch_template.this :
+      lt.network_interfaces[0].security_groups == toset(compact([
+        output.cluster_security_group_id, lookup(output.node_security_group_ids, role, null)
+      ]))
+    ])
+    error_message = "다섯 그룹 모두 클러스터 SG를 유지하고 선택된 역할에만 해당 전용 SG를 추가하세요."
+  }
+
+  assert {
+    condition = length(aws_eks_node_group.this) == 5 && alltrue([for role, group in aws_eks_node_group.this : (
+      group.ami_type == "AL2023_x86_64_STANDARD" && group.labels["moduta.io/role"] == role &&
+      length(group.taint) == 0 && aws_launch_template.this[role].instance_type == (role == "ai" ? "t3.medium" : "t3.large") &&
+      group.scaling_config[0].min_size == 1 && group.scaling_config[0].max_size == 2 &&
+      group.scaling_config[0].desired_size == (role == "central" ? 2 : 1)
+    )])
+    error_message = "전용 SG 연결 시 기존 AMI, 라벨, taint, 인스턴스 유형과 그룹별 용량을 유지하세요."
+  }
 }

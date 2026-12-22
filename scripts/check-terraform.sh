@@ -4,8 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 case "${1:-}" in
-  ""|--layout-only) ;;
-  *) echo "Usage: $0 [--layout-only]" >&2; exit 2 ;;
+  ""|--layout-only|--no-provider) ;;
+  *) echo "Usage: $0 [--layout-only|--no-provider]" >&2; exit 2 ;;
 esac
 
 export TF_IN_AUTOMATION=1 AWS_EC2_METADATA_DISABLED=true CHECKPOINT_DISABLE=1
@@ -16,18 +16,26 @@ scratch="$(mktemp -d "${TMPDIR:-/tmp}/moduta-tf.XXXXXXXX")"
 trap 'rm -rf -- "$scratch"' EXIT
 
 terraform fmt -check -recursive -diff terraform
+check_local_module() {
+  local root="$1"
+  export TF_DATA_DIR="$scratch/${root##*/}"
+  terraform -chdir="$root" init -backend=false -input=false
+  terraform -chdir="$root" validate
+  terraform -chdir="$root" test
+}
+
 layout=terraform/modules/network/layout
-export TF_DATA_DIR="$scratch/layout"
-terraform -chdir="$layout" init -backend=false -input=false
-terraform -chdir="$layout" validate
-terraform -chdir="$layout" test
+check_local_module "$layout"
 
 if [[ "${1:-}" == --layout-only ]]; then
   echo '주소 계산 검증 완료. AWS 모듈과 두 환경의 검증은 생략했습니다.'
   exit 0
 fi
 
-# 실제 계획이나 계정 없이 합성 JSON으로 EKS 교체, RDS·Kafka 변경과 Kafka 수신 규칙을 검사한다.
+# 역할과 서비스 정책은 공급자나 원격 상태 없이 독립적으로 검사한다.
+check_local_module terraform/modules/node-access
+
+# 합성 JSON으로 EKS 교체, 노드 SG 참조, RDS·Kafka 변경과 Kafka 수신 규칙을 검사한다.
 result=0
 if py -3 -c 'import dataclasses' 2>/dev/null; then
   runner=(py -3)
@@ -41,9 +49,15 @@ else
 fi
 if [[ "$result" == 0 ]]; then
   "${runner[@]}" -B scripts/test_eks_replacement.py || result=1
+  "${runner[@]}" -B scripts/test_node_access_changes.py || result=1
   "${runner[@]}" -B scripts/test_rds_changes.py || result=1
   "${runner[@]}" -B scripts/test_kafka_changes.py || result=1
   "${runner[@]}" -B scripts/test_kafka_ingress.py || result=1
+fi
+
+if [[ "${1:-}" == --no-provider ]]; then
+  echo '주소 계산, 노드 접근 정책과 Python 회귀 검사만 실행했습니다.'
+  exit "$result"
 fi
 
 # 각 모듈도 환경과 같은 잠금 파일로 검사하되 저장소에 별도 잠금을 만들지 않는다.

@@ -64,6 +64,7 @@ module "eks" {
   kubernetes_version         = var.eks.kubernetes_version
   addon_versions             = var.eks.addon_versions
   node_group_scaling         = var.eks.node_group_scaling
+  data_access_node_groups    = keys(var.node_data_access)
 }
 
 module "ecr" {
@@ -90,6 +91,19 @@ locals {
   eks_cluster_security_group_id = one(module.eks[*].cluster_security_group_id)
 }
 
+module "node_access" {
+  source = "../../modules/node-access"
+
+  eks_enabled             = var.eks != null
+  node_data_access        = var.node_data_access
+  node_security_group_ids = var.eks == null || length(var.node_data_access) == 0 ? {} : module.eks[0].node_security_group_ids
+  service_clients = {
+    rds   = var.rds == null ? null : var.rds.client_security_group_ids
+    redis = var.redis == null ? null : var.redis.client_security_group_ids
+    kafka = var.kafka == null ? null : var.kafka.client_security_group_ids
+  }
+}
+
 module "rds" {
   source = "../../modules/rds"
   count  = var.rds == null ? 0 : 1
@@ -98,7 +112,7 @@ module "rds" {
   vpc_id                        = module.network.vpc_id
   data_subnet_ids               = module.network.data_subnet_ids
   eks_cluster_security_group_id = local.eks_cluster_security_group_id
-  client_security_group_ids     = var.rds.client_security_group_ids
+  client_security_group_ids     = module.node_access.client_security_group_ids.rds
   engine_version                = var.rds.engine_version
   instance_class                = var.rds.instance_class
   allocated_storage             = var.rds.allocated_storage
@@ -116,7 +130,7 @@ module "redis" {
   vpc_id                        = module.network.vpc_id
   data_subnet_ids               = module.network.data_subnet_ids
   eks_cluster_security_group_id = local.eks_cluster_security_group_id
-  client_security_group_ids     = var.redis.client_security_group_ids
+  client_security_group_ids     = module.node_access.client_security_group_ids.redis
   engine_version                = var.redis.engine_version
   node_type                     = var.redis.node_type
   user_group_id                 = var.redis.user_group_id
@@ -130,7 +144,7 @@ module "kafka" {
   vpc_id                        = module.network.vpc_id
   subnet_id                     = module.network.workload_subnet_ids[0]
   eks_cluster_security_group_id = local.eks_cluster_security_group_id
-  client_security_group_ids     = var.kafka.client_security_group_ids
+  client_security_group_ids     = module.node_access.client_security_group_ids.kafka
   ami_id                        = var.kafka.ami_id
   instance_type                 = var.kafka.instance_type
   volume_size                   = var.kafka.volume_size
