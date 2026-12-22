@@ -19,12 +19,15 @@ module "layout" {
 locals {
   prefix = "moduta-${var.environment}"
   tiers  = toset(["public", "workload", "data"])
+  # 첫 AZ와 sandbox는 기존 라우팅 테이블 주소를 유지한다.
+  workload_table_keys = ["workload", var.enable_nat ? "workload-1" : "workload"]
   subnets = merge([
     for index, zone in module.layout.subnets : {
       for tier in local.tiers : "${tier}-${index}" => {
-        tier = tier
-        az   = zone.az
-        cidr = zone[tier]
+        tier        = tier
+        az          = zone.az
+        cidr        = zone[tier]
+        route_table = tier == "workload" ? local.workload_table_keys[index] : tier
       }
     }
   ]...)

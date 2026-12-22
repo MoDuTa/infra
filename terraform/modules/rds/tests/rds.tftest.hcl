@@ -23,7 +23,7 @@ run "demo_single_private_postgres" {
       aws_db_instance.this.storage_encrypted && aws_db_instance.this.max_allocated_storage == 0 &&
       aws_db_instance.this.monitoring_interval == 0 && !aws_db_instance.this.performance_insights_enabled
     )
-    error_message = "demo는 암호화된 gp3 50GiB의 사설 Single-AZ DB만 신청 사양으로 구성하세요."
+    error_message = "demo는 기존 Terraform 기준인 암호화된 gp3 50GiB의 사설 Single-AZ DB를 유지하세요."
   }
 
   assert {

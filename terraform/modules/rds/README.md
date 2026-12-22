@@ -4,7 +4,7 @@
 
 ## 구현한 구성
 
-활성화한 환경에서 중앙·서울·대전이 PostgreSQL 인스턴스 **한 대**를 공유한다. demo 신청 사양은 `db.t4g.medium`, Single-AZ, 50GB, 51시간에 11.75 USD다. 스토리지 종류가 명시되지 않아 [gp3](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html) 50GiB를 제안값으로 구현했다. 자동 용량 확장과 유료 추가 모니터링은 껐다. Read Replica, RDS Proxy, 별도 KMS 키는 만들지 않는다.
+활성화한 환경에서 중앙·서울·대전이 PostgreSQL 인스턴스 **한 대**를 공유한다. demo의 [v0.45 공개 견적](../../../README.md#비용-관리)은 `db.t4g.medium`, Single-AZ, 72시간 기준 세전 13.89 USD다. 견적은 gp2, [Terraform 구성](main.tf)은 gp3 50GiB다. 배포 전 [스토리지 유형](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/CHAP_Storage.html)과 요금 차이를 확인하고 사용 승인을 받는다. 자동 용량 확장과 유료 추가 모니터링은 껐다. Read Replica, RDS Proxy, 별도 KMS 키는 만들지 않는다.
 
 | 모듈 입력 | 기준 |
 | --- | --- |
@@ -104,7 +104,9 @@ terraform -chdir=terraform/environments/demo show -json "$PLAN_PATH" |
 
 **`rds = null`이나 입력 제거는 삭제 계획을 만든다. 일일 정지에는 기존 Terraform 구성을 그대로 둔다.**
 
-시험 종료 시 새 요청·예약 작업을 막고 트랜잭션, 미발행 Outbox와 소비 결과를 대조한다. 업무 Pod와 연결 풀을 내린 뒤 운영자 승인을 받아 [RDS 임시 정지](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)를 수행하고 정지 시각과 상태를 기록한다. 정지 중에도 스토리지·백업·스냅샷 비용이 남고 연속 7일 후 자동 기동된다. 다음 시험 전 승인된 기동 후 가용 상태, TLS, 백업 시점, Outbox와 연결 풀을 확인하고 트래픽을 재개한다.
+시험 종료 시 새 요청·예약 작업을 막고 트랜잭션, 미발행 Outbox와 소비 결과를 대조한다. 업무 Pod와 연결 풀을 내린 뒤 운영자 승인을 받아 [RDS 임시 정지](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)를 수행하고 정지 시각과 상태를 기록한다. 정지 중에도 스토리지·백업·스냅샷 비용이 남고 연속 7일 후 자동 기동된다.
+
+첫 시험이 끝나는 2026년 12월 29일 18시부터 2027년 1월 6일 09시까지는 **183시간**이다. 18시 정지 완료를 가정하면 1월 5일 18시에 168시간이 지나 다음 시험보다 15시간 먼저 자동 기동될 수 있다. 조기 사용을 신청할 때 실제 정지 시각 기준으로 기동 예정 시각과 추가 가동 비용, 상태 확인 담당자를 정하고 승인 범위를 확인한다. 다음 시험 전에는 현재 상태부터 확인하고 정지 중일 때만 승인 후 기동한다. 가용 상태, TLS, 백업 시점, Outbox와 연결 풀을 검증하고 트래픽을 재개한다.
 
 ## 최종 스냅샷 회차
 

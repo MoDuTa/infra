@@ -18,8 +18,11 @@ run "network_only_by_default" {
     error_message = "승인된 입력이 없으면 IAM과 EKS를 생성할 수 없습니다."
   }
   assert {
-    condition     = module.network.nat_gateway_count == 1
-    error_message = "demo NAT Gateway 한 대를 유지하세요."
+    condition = (
+      module.network.nat_gateway_count == 2 && module.network.s3_gateway_endpoint_count == 1 &&
+      output.model_s3 == null && output.ecr == null && length(var.node_data_access) == 0
+    )
+    error_message = "demo는 모델 버킷·ECR·노드 접근이 비활성인 기본 구성에서도 AZ별 NAT 두 개와 S3 Gateway Endpoint 한 개를 유지해야 합니다."
   }
 }
 
@@ -39,7 +42,7 @@ run "enabled_demo" {
       length(output.eks.node_groups) == 5 && !contains(keys(output.eks.node_groups), "kafka") &&
       sum([for g in values(output.eks.node_groups) : g.desired_size]) == 5 &&
       sum([for g in values(output.eks.node_groups) : g.max_size]) == 10 &&
-      module.network.nat_gateway_count == 1
+      module.network.nat_gateway_count == 2
     )
     error_message = "demo는 클러스터 한 개와 워커 기본 5대, 최대 10대를 구성해야 합니다."
   }

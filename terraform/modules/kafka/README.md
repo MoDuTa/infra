@@ -2,7 +2,7 @@
 
 [환경별 활성화](../../README.md#kafka-활성화) · [검증 체크리스트](../../../docs/infra-implementation-checklist.md#kafka-구축과-시험-종료-전) · [시험 예산](../../../README.md#비용-관리)
 
-중앙·서울·대전 서비스가 대여·반납, 대여소 재고와 마일리지 이벤트를 한 브로커로 전달한다. EKS 워커 교체와 Cluster Autoscaler 축소가 브로커 수명에 영향을 주지 않도록 EKS 밖에 EC2 한 대를 둔다. 지자체별 인스턴스나 관리형 MSK는 51시간 신청 범위에 추가하지 않는다. 설치, 패치, 장애 대응과 로그 복구는 팀이 담당한다.
+중앙·서울·대전 서비스가 대여·반납, 대여소 재고와 마일리지 이벤트를 한 브로커로 전달한다. EKS 워커 교체와 Cluster Autoscaler 축소가 브로커 수명에 영향을 주지 않도록 EKS 밖에 EC2 한 대를 둔다. 지자체별 인스턴스나 관리형 MSK는 v0.45의 72시간 시험 범위에 추가하지 않는다. 설치, 패치, 장애 대응과 로그 복구는 팀이 담당한다.
 
 | 상태 | 범위 |
 | --- | --- |
@@ -19,7 +19,7 @@
 | 리전 | 시드니 `ap-southeast-2` | 서울 `ap-northeast-2` |
 | EC2 | 승인 후 1대, 유형 필수 | `t3.medium` 1대 |
 | gp3 합계 | 승인 용량 필수, AMI 루트 이상 30GiB 이하 | 30GiB 고정 |
-| 기존 NAT / EIP | 0 / 0 | 1 / 1 |
+| 환경의 NAT / EIP / S3 게이트웨이 엔드포인트 | 0 / 0 / 0 | 2 / 2 / 1 |
 
 | 입력 | 제약 |
 | --- | --- |
@@ -81,12 +81,12 @@
 
 ### 송신과 DNS 정책
 
-sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 허용 규칙이 없다(`egress = []`). [SG는 상태 기반](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)이므로 허용된 TCP 9092 연결의 응답은 나갈 수 있다. sandbox에는 NAT가 없고 demo의 NAT만으로는 패키지 다운로드, SSM이나 외부 지표 전송을 허용할 수 없다.
+sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 허용 규칙이 없다(`egress = []`). [SG는 상태 기반](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html)이므로 허용된 TCP 9092 연결의 응답은 나갈 수 있다. sandbox에는 NAT와 S3 엔드포인트가 없다. demo의 첫 워크로드 서브넷은 [같은 AZ의 NAT와 공유 S3 게이트웨이 엔드포인트](../network/README.md)에 연결된다. 경로가 있어도 전용 SG는 S3 요청, 패키지 다운로드, SSM 및 외부 지표 전송을 위한 신규 연결을 허용하지 않는다.
 
 두 환경 모두 [VPC DNS](../network/main.tf)를 사용한다. **[SG 규칙으로는 Route 53 Resolver(AmazonProvidedDNS)와 주고받는 DNS 질의를 차단할 수 없다](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html).** [VPC 내부 리졸버](https://docs.aws.amazon.com/vpc/latest/userguide/AmazonDNS-concepts.html)를 통해 공인 IP나 NAT 없이도 외부 도메인을 조회할 수 있다. 이름이 해석돼도 해당 서비스에 연결하려면 별도 경로와 통신 허용이 필요하다. 반면 질의 이름 자체에 정보가 담겨 외부로 유출될 위험은 남는다.
 
 - AWS 사용 승인 후 Kafka 활성화 전에 배포 담당자가 각 VPC의 DNS 정책을 확인한다. 승인된 사설 DNS와 내부 서비스 이름, 브로커의 `advertised.listeners` 주소가 올바르게 해석되는지 시험하고 외부 도메인 질의와 실제 연결 허용 범위를 각각 대조한다. 설치·관리·인증서 주입·모니터링 경로를 검증할 때까지 활성화를 보류한다.
-- 필요하면 [Route 53 Resolver DNS Firewall](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall.html)과 DNS 질의 로그·이상 질의 모니터링을 검토한다. 같은 VPC의 기존 서비스에 미치는 영향과 추가 비용을 확인하고 별도 승인을 받는다. 현재 구성에는 이 기능이나 추가 NAT·엔드포인트·관리 호스트를 도입하지 않는다.
+- 필요하면 [Route 53 Resolver DNS Firewall](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall.html)과 DNS 질의 로그·이상 질의 모니터링을 검토한다. 같은 VPC의 기존 서비스에 미치는 영향과 추가 비용을 확인하고 별도 승인을 받는다. Kafka 모듈은 이 기능이나 별도 NAT·엔드포인트·관리 호스트를 생성하지 않는다.
 
 ## 단일 브로커 운영 제안
 
@@ -108,7 +108,7 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 2. [SASL](https://kafka.apache.org/43/security/authentication-using-sasl/)과 [StandardAuthorizer](https://kafka.apache.org/43/security/authorization-and-acls/)를 구성한다. 노드·초기 관리 주체와 애플리케이션 사용자를 분리한다. 기본 거부 후 [담당 토픽과 그룹별 ACL](#토픽과-컨슈머-그룹별-acl)을 적용한다. 인증서·개인키·비밀번호는 승인한 외부 주입·회전 경로로 전달한다. Terraform 입력·상태·출력, AMI, 로그에 넣지 않는다.
 3. 전용 비특권 사용자와 systemd 서비스를 준비한다. 저장 경로·권한·볼륨 ID와 `meta.properties`의 Cluster ID, Node ID, 디렉터리별 ID를 대조한다. 오류 시 기동을 중단하고 자동 초기화를 금지한다. 정상 종료 시간을 확보하고 장애 재시작 횟수를 제한한다. 시작 후 정족수 리더, 내부 토픽, TLS·인증 오류와 허용·차단 ACL을 시험한다.
 4. [T3](https://aws.amazon.com/ec2/instance-types/t3/)의 2 vCPU와 메모리(small 2GiB, medium 4GiB)를 기준으로 OS·페이지 캐시·JVM 네이티브 메모리 여유를 둔다. demo 힙 1GiB는 초기 시험 제안이다. sandbox의 작은 사양으로 실행이 보장되지 않는다. GC·RSS·OOM, CPU 크레딧, 디스크 지연과 소비 지연을 측정해 systemd 자원 한도와 힙을 조정한다. [Standard 모드](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 크레딧 과금을 피하되 소진 시 처리량 저하를 시험한다.
-5. 토픽 수, 파티션 수와 [보존 정책](https://kafka.apache.org/43/configuration/topic-configs/)은 발생량과 재처리 목표에 맞춰 협의한다. `retention.bytes`는 파티션별이며 삭제는 세그먼트 단위다. 설치 후 루트 파일시스템의 실제 가용량을 측정한다. OS와 서비스 로그의 추가 사용량, 메타데이터·내부 토픽, 활성 세그먼트와 삭제 지연에 필요한 여유를 뺀 범위에서 파티션별 보존량 합계를 정한다. 실측 전에는 30GiB 전체를 로그 예산으로 잡지 않는다. 디스크 사용률·inode 여유·증가 속도와 가장 오래된 미처리 이벤트의 나이를 감시하고, 복구 예상 시간보다 먼저 용량이 소진될 전망이면 유입을 중단한다. 149시간 중지 후에도 시간 기준 만료로 로그가 사라질 수 있다.
+5. 토픽 수, 파티션 수와 [보존 정책](https://kafka.apache.org/43/configuration/topic-configs/)은 발생량과 재처리 목표에 맞춰 협의한다. `retention.bytes`는 파티션별이며 삭제는 세그먼트 단위다. 설치 후 루트 파일시스템의 실제 가용량을 측정한다. OS와 서비스 로그의 추가 사용량, 메타데이터·내부 토픽, 활성 세그먼트와 삭제 지연에 필요한 여유를 뺀 범위에서 파티션별 보존량 합계를 정한다. 실측 전에는 30GiB 전체를 로그 예산으로 잡지 않는다. 디스크 사용률·inode 여유·증가 속도와 가장 오래된 미처리 이벤트의 나이를 감시하고, 복구 예상 시간보다 먼저 용량이 소진될 전망이면 유입을 중단한다. 최장 183시간의 공백 뒤에는 브로커를 다시 켜도 시간 기준 보존 기간이 지난 로그가 삭제될 수 있다. 중지 전 미처리 범위를 확인하고 재기동 후 파티션별 첫 오프셋과 소비 위치를 대조한다.
 
 ### 서비스 기동과 토픽 생성
 
@@ -281,6 +281,6 @@ AWS 사용 승인 후 **전체 통합 시험과 부하 시험이 모두 끝난 �
 
 ## 비용과 검증 범위
 
-통합 35시간 1.96 USD와 부하 16시간 0.88 USD를 더한 Kafka EC2·EBS **2.84 USD**는 기존 세전 206.04 USD에 포함된다. 시험 사이 149시간 동안 EBS 보존, EC2 추가 가동, 스냅샷·복원, AZ 간 전송, 관리·관측 경로와 sandbox 사용은 추가 비용을 확인한다.
+[v0.45 공개 견적](../../../README.md#비용-관리)은 Kafka 한 대를 포함한 전체 EC2·EBS에 구축·통합 54시간 29.28 USD, 부하·복구 18시간 18.53 USD를 반영했다. 시험 사이 공백 489시간 내내 암호화된 gp3 루트 30GiB를 보존하면 EC2를 중지한 동안에도 EBS 비용이 발생한다. EC2 추가 가동, 스냅샷·복원, AZ 간 전송, 관리·관측 경로와 sandbox 사용 비용을 별도로 확인한다.
 
 저장소 루트에서 `./scripts/check-terraform.sh`를 실행한다. [모듈 테스트](tests/)와 [sandbox](../../environments/sandbox/tests/kafka.tftest.hcl)·[demo](../../environments/demo/tests/kafka.tftest.hcl)는 공통 모의 AMI와 모의 AWS 공급자를 사용한다. 실제 리전의 AMI 내용, IAM 권한, 네트워크 통신이나 Kafka 실행은 이 검사로 확인할 수 없다.

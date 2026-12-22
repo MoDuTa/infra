@@ -18,8 +18,11 @@ run "network_only_by_default" {
     error_message = "승인된 입력이 없으면 IAM과 EKS를 생성할 수 없습니다."
   }
   assert {
-    condition     = module.network.nat_gateway_count == 0
-    error_message = "sandbox는 NAT Gateway를 생성하지 않습니다."
+    condition = (
+      module.network.nat_gateway_count == 0 && module.network.s3_gateway_endpoint_count == 0 &&
+      output.model_s3 == null && output.ecr == null && length(var.node_data_access) == 0
+    )
+    error_message = "sandbox 기본 구성은 NAT와 S3 Gateway Endpoint를 만들거나 저장소·노드 접근을 활성화하지 않습니다."
   }
 }
 
@@ -47,10 +50,11 @@ run "verified_network_only" {
   }
   assert {
     condition = (
-      module.network.nat_gateway_count == 0 && output.eks.cluster_name == "moduta-sandbox" &&
+      module.network.nat_gateway_count == 0 && module.network.s3_gateway_endpoint_count == 0 &&
+      output.eks.cluster_name == "moduta-sandbox" &&
       length(module.iam[0].managed_role_names) == 3
     )
-    error_message = "경로 검증 후에도 sandbox 이름과 NAT 0개를 유지해야 합니다."
+    error_message = "경로 검증 후에도 sandbox 이름을 유지하고 NAT와 S3 Gateway Endpoint를 추가하지 마세요."
   }
 }
 

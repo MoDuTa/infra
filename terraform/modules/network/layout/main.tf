@@ -39,7 +39,7 @@ variable "aws_region" {
 }
 
 variable "availability_zones" {
-  description = "지정 리전의 서로 다른 표준 AZ 두 개. 첫 번째 AZ는 단일 NAT의 위치입니다."
+  description = "지정 리전의 서로 다른 표준 AZ 두 개. 입력 순서로 서브넷과 demo의 AZ별 NAT를 연결합니다."
   type        = tuple([string, string])
   nullable    = false
 

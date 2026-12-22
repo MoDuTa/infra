@@ -19,3 +19,8 @@ output "nat_gateway_count" {
   description = "환경별로 구성한 NAT Gateway 수"
   value       = length(aws_nat_gateway.this)
 }
+
+output "s3_gateway_endpoint_count" {
+  description = "워크로드 라우팅 테이블이 공유하는 S3 Gateway Endpoint 수"
+  value       = length(aws_vpc_endpoint.s3)
+}
