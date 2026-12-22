@@ -13,7 +13,7 @@ run "network_only_without_data" {
       var.rds == null && var.redis == null && length(module.rds) == 0 && length(module.redis) == 0 &&
       output.rds == null && output.redis == null &&
       length(module.iam) == 0 && output.eks == null && output.ecr == null && output.model_s3 == null &&
-      local.aws_region == "ap-northeast-2" && module.network.nat_gateway_count == 1
+      local.aws_region == "ap-northeast-2" && module.network.nat_gateway_count == 2
     )
     error_message = "demo 기본값은 기존 리전의 네트워크만 유지해야 합니다."
   }
@@ -65,7 +65,7 @@ run "independent_clients_without_eks" {
       output.rds.client_security_group_ids == { rental = "sg-00000002" } &&
       output.redis.client_security_group_ids == { gateway = "sg-00000003" } &&
       output.eks == null && length(module.iam) == 0 && output.ecr == null && output.model_s3 == null &&
-      module.network.nat_gateway_count == 1
+      module.network.nat_gateway_count == 2
     )
     error_message = "서로 다른 서비스의 접근 승인 목록을 섞거나 다른 모듈을 켜지 마세요."
   }
@@ -120,7 +120,7 @@ run "all_modules" {
       output.redis.subnet_group_name == "moduta-demo-redis" &&
       output.rds.client_security_group_ids == { account = "sg-00000004" } &&
       length(output.redis.client_security_group_ids) == 0 &&
-      module.network.nat_gateway_count == 1 && local.aws_region == "ap-northeast-2"
+      module.network.nat_gateway_count == 2 && local.aws_region == "ap-northeast-2"
     )
     error_message = "전체 모듈 조합에서 기존 환경을 유지하고 Account의 DB 승인만 반영하세요."
   }

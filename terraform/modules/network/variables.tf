@@ -36,7 +36,12 @@ variable "availability_zones" {
 }
 
 variable "enable_nat" {
-  description = "워크로드의 외부 통신용 NAT Gateway 1개와 탄력적 IP를 생성할지 결정합니다."
+  description = "demo에서만 AZ별 NAT Gateway·EIP와 공유 S3 Gateway Endpoint를 구성합니다."
   type        = bool
   nullable    = false
+
+  validation {
+    condition     = var.enable_nat == (var.environment == "demo")
+    error_message = "sandbox는 enable_nat = false, demo는 enable_nat = true만 지원합니다."
+  }
 }

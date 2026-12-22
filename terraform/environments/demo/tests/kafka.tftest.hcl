@@ -14,7 +14,7 @@ run "kafka_disabled_by_default" {
   assert {
     condition = (
       var.kafka == null && length(module.kafka) == 0 && output.kafka == null &&
-      local.aws_region == "ap-northeast-2" && module.network.nat_gateway_count == 1
+      local.aws_region == "ap-northeast-2" && module.network.nat_gateway_count == 2
     )
     error_message = "기본 Kafka 자원과 출력은 없고 기존 환경의 리전과 NAT 수를 유지해야 합니다."
   }
@@ -79,7 +79,7 @@ run "kafka_with_other_services" {
 
   assert {
     condition = (
-      module.network.nat_gateway_count == 1 &&
+      module.network.nat_gateway_count == 2 &&
       output.eks.cluster_name == "moduta-demo" && length(output.eks.node_groups) == 5 &&
       !contains(keys(output.eks.node_groups), "kafka") && length(module.iam[0].managed_role_names) == 3 &&
       output.ecr != null && output.model_s3 != null && output.rds != null && output.redis != null &&
@@ -113,4 +113,43 @@ run "reject_public_kafka" {
     kafka = { ami_id = "ami-00000000000000001", associate_public_ip_address = true }
   }
   expect_failures = [var.kafka]
+}
+
+run "kafka_uses_first_workload_subnet_with_zonal_nat" {
+  command = apply
+  variables {
+    availability_zones = ["ap-northeast-2c", "ap-northeast-2a"]
+    kafka              = { ami_id = "ami-00000000000000001" }
+  }
+
+  # 네트워크 모듈의 출력을 대체하지 않고 ID 정렬과 입력 순서를 구별한다.
+  override_resource {
+    target = module.network.aws_vpc.this
+    values = { id = "vpc-00000001" }
+  }
+  override_resource {
+    target = module.network.aws_subnet.this["workload-0"]
+    values = { id = "subnet-00000002" }
+  }
+  override_resource {
+    target = module.network.aws_subnet.this["workload-1"]
+    values = { id = "subnet-00000001" }
+  }
+  override_resource {
+    target = module.network.aws_subnet.this["data-0"]
+    values = { id = "subnet-00000004" }
+  }
+  override_resource {
+    target = module.network.aws_subnet.this["data-1"]
+    values = { id = "subnet-00000003" }
+  }
+
+  assert {
+    condition = (
+      output.workload_subnet_ids == ["subnet-00000002", "subnet-00000001"] &&
+      output.data_subnet_ids == ["subnet-00000004", "subnet-00000003"] &&
+      output.kafka.subnet_id == output.workload_subnet_ids[0]
+    )
+    error_message = "AZ별 NAT 구성에서도 워크로드·데이터 서브넷 출력 순서와 Kafka의 첫 워크로드 서브넷을 유지하세요."
+  }
 }

@@ -14,7 +14,7 @@ run "storage_disabled_by_default" {
       length(module.ecr) == 0 && length(module.s3) == 0 &&
       output.ecr == null && output.model_s3 == null &&
       output.eks == null && length(module.iam) == 0 &&
-      local.aws_region == "ap-northeast-2" && module.network.nat_gateway_count == 1
+      local.aws_region == "ap-northeast-2" && module.network.nat_gateway_count == 2
     )
     error_message = "demo 기본값은 기존 리전과 네트워크만 구성해야 합니다."
   }
@@ -67,7 +67,7 @@ run "both_without_eks" {
       output.ecr.repositories["ai-backend"].name == "moduta/demo/ai-backend" &&
       length(output.model_s3.model_uris) == 2 &&
       output.eks == null && length(module.iam) == 0 &&
-      module.network.nat_gateway_count == 1
+      module.network.nat_gateway_count == 2 && module.network.s3_gateway_endpoint_count == 1
     )
     error_message = "이미지와 모델을 함께 구성해도 EKS나 추가 네트워크가 필요하지 않습니다."
   }
@@ -94,7 +94,7 @@ run "both_with_eks" {
       length(module.iam[0].managed_role_names) == 3 &&
       output.ecr.repositories["ai-backend"].name == "moduta/demo/ai-backend" &&
       output.model_s3.bucket_name == "moduta-demo-models-mockstore01" &&
-      module.network.nat_gateway_count == 1
+      module.network.nat_gateway_count == 2 && module.network.s3_gateway_endpoint_count == 1
     )
     error_message = "EKS와 같이 활성화해도 노드 그룹, IAM 역할 수와 환경별 네트워크 구성을 유지하세요."
   }

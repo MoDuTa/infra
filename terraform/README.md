@@ -1,13 +1,13 @@
 # 모두타 Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka
 
-[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [노드 접근 정책](modules/node-access/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
+[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [네트워크](modules/network/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [노드 접근 정책](modules/node-access/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
 
-**2027년 1월 12일 코드 동결과 AWS 사용 승인 전에는 로컬 검사만 수행한다.** 서울·대전은 같은 환경의 지자체다. AWS 계정, 리전, 입력과 S3 상태는 `sandbox`와 `demo`로 분리한다.
+**AWS 사용 승인을 받기 전에는 로컬 검사만 수행한다.** 2027년 1월 12일 코드 동결은 개발 일정이다. 동결 전인 2026년 12월 29일과 2027년 1월 6일 시험은 조기 사용 계획이며 별도 승인이 필요하다. 서울·대전은 같은 환경의 지자체다. AWS 계정, 리전, 입력과 S3 상태는 `sandbox`와 `demo`로 분리한다.
 
 | 상태 | 범위 |
 | --- | --- |
 | 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, 노드 그룹별 데이터 접근 정책, 운영자 접근 설정, 서비스별 Private ECR, 모델 전용 S3, RDS와 Redis, Kafka 전용 EC2·암호화 루트 볼륨·SG, 로컬 검사 |
-| 로컬 검증 완료 | 공급자 없는 접근 정책, 모의 SG 연결·권한 추가와 회수, 합성 계획의 Kafka 축소·교체 차단 |
+| 로컬 검증 완료 | AZ별 NAT와 S3 게이트웨이 엔드포인트의 라우팅 테이블 연결, 공급자 없는 접근 정책, 모의 SG 연결·권한 추가와 회수, 합성 계획의 Kafka 축소·교체 차단 |
 | 팀 협의 대기 | 서비스별 실제 허용 조합과 운영 입력, 네임스페이스·배치 및 인증 방식 |
 | 설계 완료 | 노드 선택 라벨과 Kustomize 연동 기준, HPA·Cluster Autoscaler 관리 범위, 일일 종료·복원 순서, 이미지·모델 발행과 AI 읽기 역할 분리, DB 사용자·세션·호출 제한 운영안 |
 | 승인 및 AWS 검증 대기 | 계정 권한과 할당량, 실제 AZ·버전·이미지 및 통신 가능 여부, 관리 호스트와 복구 경로, 워커 등록·Pod Identity·DNS·확장 시험, TLS·Redis ACL·백업 복원, Kafka 설치·인증·이벤트 복구 |
@@ -113,11 +113,11 @@ sandbox는 [별도 사양을 지정한 모의 입력](environments/sandbox/tests
 
 ### 시험일 운영 기준
 
-2027년 1월 13~15일 구축·통합 27시간, 19~20일 부하·확장 16시간, 21일 최종 검증·인계·정리 8시간을 유지한다. [일자별 절차](../README.md#시험일별-종료와-복원)와 아래 모듈 절차는 승인 후 수행할 운영안이다. 자동 종료나 삭제 작업은 구현하지 않았다.
+시험은 2026년 12월 29일과 2027년 1월 6일·13–15일·19–21일, 매일 09:00–18:00 KST로 계획한다. 1월 19–20일에 부하·복구 시험 18시간, 나머지 6일에 구축·통합 시험 54시간을 배정한다. 첫 시작부터 마지막 종료까지 561시간 중 시험은 72시간, 공백은 489시간이다. [일자별 절차](../README.md#시험일별-종료와-복원)와 아래 모듈 절차는 승인 후 수행할 운영안이다. 자동 종료나 삭제 작업은 구현하지 않았다.
 
 - **`rds = null`은 삭제 계획이다.** 정지할 때는 구성을 유지한다. 반납과 Outbox, DB 연결 상태를 확인한 뒤 [일일 정지와 복원](modules/rds/README.md#일일-정지와-복원)을 따른다. [최종 폐기](modules/rds/README.md#최종-폐기와-복구)는 삭제 보호를 유지한 채 모든 역할의 RDS 접근부터 회수·검증한다. 보호 해제와 실제 삭제는 각각 별도 승인을 받고, 중단 시 DB 상태에 따라 보호를 복구한다. DB 단독 교체·복원 뒤에는 [최종 스냅샷 회차](modules/rds/README.md#최종-스냅샷-회차)를 갱신한다.
 - **`redis = null`도 삭제 계획이다.** [초기화 시험](modules/redis/README.md#초기화-시험)에서는 Redis를 유지한 채 먼저 모든 역할의 Redis 접근만 별도로 회수한다. [시험 종료와 재개](modules/redis/README.md#시험-종료와-재개)에 따라 보존 시험과 초기화 시험을 구분하고 기존 세션 거부와 호출 제한을 확인한다.
-- 신청액 중 RDS는 11.75 USD, Redis는 1.22 USD다. [Secrets Manager 요금](https://aws.amazon.com/secrets-manager/pricing/), 정지 중 스토리지, 백업·최종 스냅샷, 복원용 임시 자원, 시험 사이의 노드 유지 및 기동 지연은 별도 점검한다.
+- 72시간 기준 세전 견적은 RDS 13.89 USD, Redis 1.73 USD다. RDS 견적은 gp2, 구현은 gp3이므로 사용 전 사양과 금액을 다시 확인한다. 첫 공백 183시간은 [RDS 연속 정지 한도](modules/rds/README.md#일일-정지와-복원)를 넘는다. 자동 재시작 비용, [Secrets Manager 요금](https://aws.amazon.com/secrets-manager/pricing/), 정지 중 스토리지, 백업·최종 스냅샷, 복원용 임시 자원, 시험 사이의 노드 유지 및 기동 지연을 별도 점검한다.
 
 ## Kafka 활성화
 
@@ -139,24 +139,30 @@ kafka = {
 
 ## 환경별 네트워크와 활성화
 
-| 환경 | 공급자와 신규 상태 버킷 리전 | S3 키 | NAT / EIP | IAM과 EKS 기본값 | 활성화 전 확인 |
+| 환경 | 공급자와 신규 상태 버킷 리전 | S3 키 | NAT / EIP / S3 게이트웨이 엔드포인트 | IAM과 EKS 기본값 | 활성화 전 확인 |
 | --- | --- | --- | --- | --- | --- |
-| [sandbox](environments/sandbox/) | Sydney `ap-southeast-2` | `moduta/sandbox/terraform.tfstate` | 0 / 0 | 비활성 | 사전 검증용 별도 비용 승인, 워커 통신 경로 확보와 검증 후 `workload_egress_verified = true` 및 `eks` 입력 |
-| [demo](environments/demo/) | Seoul `ap-northeast-2` | `moduta/demo/terraform.tfstate` | 1 / 1 | 비활성 | 부트캠프 승인 후 NAT 경로·접근 권한을 확인하고 `eks` 입력 |
+| [sandbox](environments/sandbox/) | Sydney `ap-southeast-2` | `moduta/sandbox/terraform.tfstate` | 0 / 0 / 0 | 비활성 | 사전 검증용 별도 비용 승인, 워커 통신 경로 확보와 검증 후 `workload_egress_verified = true` 및 `eks` 입력 |
+| [demo](environments/demo/) | Seoul `ap-northeast-2` | `moduta/demo/terraform.tfstate` | 2 / 2 / 1 | 비활성 | 부트캠프 승인 후 두 AZ의 NAT 및 S3 경로·접근 권한을 확인하고 `eks` 입력 |
 
 - 로컬에서는 AWS에 접속하지 않고 정적 검증과 모의 테스트를 수행한다.
 - sandbox는 팀원 프리티어 프로젝트에 [할당된 리전](https://docs.aws.amazon.com/accounts/latest/reference/project-regions.html)을 따른다. 별도 승인 후 [서비스별 지원 범위](https://docs.aws.amazon.com/accounts/latest/reference/supported-services-sign-up-new.html), 권한·할당량·비용을 확인해 최소 규모로 검증한다. 무료 사용이나 전체 EKS 구축은 확정하지 않았다. `workload_egress_verified`의 기본값은 `false`다.
-- demo는 교육기관 계정에서 v0.34의 통합·부하 시험을 진행한다. 환경별 `main.tf`의 고정 리전을 공급자와 network·iam에 전달하며 EKS는 같은 공급자를 상속한다. 지자체 이름은 AWS 위치와 무관하다.
+- demo는 교육기관 계정에서 v0.45의 통합·부하 시험을 계획한다. 환경별 `main.tf`의 고정 리전을 공급자와 network·iam에 전달하며 EKS는 같은 공급자를 상속한다. 지자체 이름은 AWS 위치와 무관하다.
 
-[network](modules/network/)는 환경별 VPC 하나에 두 AZ를 사용하고 각 계층별 서브넷을 하나씩 만든다. 모든 서브넷의 공인 IP 자동 할당은 꺼져 있다. 기본 SG의 수신·송신 허용 규칙은 비워 둔다.
+[네트워크 모듈](modules/network/README.md)은 환경별 VPC 하나에 두 AZ를 사용하고 각 AZ에 세 계층의 서브넷을 하나씩 만든다. 서브넷은 두 환경 모두 6개이고 명시적으로 관리하는 라우팅 테이블은 sandbox 3개, demo 4개다. 모든 서브넷의 공인 IP 자동 할당은 꺼져 있다. 기본 SG의 수신·송신 허용 규칙은 비워 둔다.
 
 | 계층 | 용도 | 인터넷 기본 경로 |
 | --- | --- | --- |
-| `public` | NAT 위치 | 인터넷 게이트웨이 |
-| `workload` | EKS·내부 ALB·Kafka 전용 EC2. 내부 로드 밸런서 검색 태그는 이 계층에만 적용 | demo에서만 NAT |
-| `data` | RDS·Redis용 별도 라우팅 테이블 | 없음 |
+| `public` | 두 AZ가 라우팅 테이블 한 개를 공유. demo에서 AZ마다 NAT Gateway 한 개와 EIP 한 개를 연결 | 인터넷 게이트웨이 |
+| `workload` | EKS·내부 ALB·Kafka 전용 EC2. 내부 로드 밸런서 검색 태그는 이 계층에만 적용 | sandbox는 없음. demo는 [같은 AZ의 NAT](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html)로 송신하며 다른 AZ로 자동 전환하지 않음 |
+| `data` | 두 AZ의 데이터 서브넷이 라우팅 테이블 한 개를 공유. S3 엔드포인트 연결 없음 | 없음 |
 
-예를 들어 `10.42.0.0/16`을 입력하면 워크로드는 `10.42.0.0/18`과 `10.42.64.0/18`, 데이터는 `10.42.128.0/24`와 `10.42.129.0/24`, 퍼블릭은 `10.42.192.0/24`와 `10.42.193.0/24`로 분리된다. 모듈은 `vpc_id`, `workload_subnet_ids`, `data_subnet_ids`와 검사용 `nat_gateway_count`를 출력한다.
+예를 들어 `10.42.0.0/16`을 입력하면 워크로드는 `10.42.0.0/18`과 `10.42.64.0/18`, 데이터는 `10.42.128.0/24`와 `10.42.129.0/24`, 퍼블릭은 `10.42.192.0/24`와 `10.42.193.0/24`로 분리된다. 기존 `vpc_id`, `workload_subnet_ids`, `data_subnet_ids`와 검사용 `nat_gateway_count`를 유지하고 `s3_gateway_endpoint_count`를 네트워크 모듈 출력에 추가했다. Kafka가 사용하는 첫 워크로드 서브넷을 유지하려면 승인받은 `availability_zones`의 순서를 바꾸지 않는다.
+
+### demo의 S3와 ECR 경로
+
+- demo의 워크로드 라우팅 테이블 두 개만 `com.amazonaws.ap-northeast-2.s3` 게이트웨이 엔드포인트 한 개를 공유한다. 모델 버킷 활성화 여부와 무관하게 구성한다. 같은 리전의 S3 모델과 [ECR 이미지 레이어](https://docs.aws.amazon.com/AmazonECR/latest/userguide/vpc-endpoints.html) 다운로드는 NAT를 거치지 않는다.
+- ECR 인증·API·매니페스트 조회와 GitHub·Argo CD의 Git 조회, 외부 API 요청은 각 AZ의 NAT 경로를 사용한다. 인터페이스 엔드포인트는 생성하지 않는다. [엔드포인트 기본 정책](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-access.html)을 사용하며 기존 IAM·버킷 정책과 SG 규칙을 유지한다.
+- 사용 승인 후 전체 계획에서 기존 NAT·EIP와 서브넷 및 하위 자원의 교체 여부를 확인한다. 라우팅 테이블 연결 전환과 [S3 경로 변경 시 기존 TCP 연결 중단](https://docs.aws.amazon.com/vpc/latest/privatelink/vpc-endpoints-s3.html)에 대비해 점검 시간을 확보하고 두 AZ에서 재연결을 시험한다.
 
 ### sandbox에서 워커가 통신하려면
 
@@ -168,7 +174,7 @@ sandbox에 ECR과 S3를 구성해도 워크로드에는 NAT와 VPC 엔드포인�
 | `ec2`, `eks-auth` 인터페이스 | 노드·VPC CNI의 EC2 API, Pod Identity Agent의 EKS Auth 요청 |
 | 사용 기능별 추가 인터페이스 | EKS 관리 API 호출 시 `eks`, STS 직접 호출·IRSA 시 리전 `sts`, 향후 `autoscaling`, `elasticloadbalancing`, `logs` 등 |
 
-사설 DNS와 각 AZ의 경로, 워커 SG에서 엔드포인트 SG로 가는 TCP 443, 엔드포인트 정책을 검증한다. 외부 레지스트리 이미지는 사전 복제 또는 별도 경로가 필요하다. [인터페이스 엔드포인트](https://aws.amazon.com/privatelink/pricing/)는 서비스별 AZ·시간과 처리량에 따라 과금된다. [S3 게이트웨이 엔드포인트](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html)는 엔드포인트 자체에 추가 요금이 없다. 이 구성에는 엔드포인트와 추가 NAT가 없다.
+사설 DNS와 각 AZ의 경로, 워커 SG에서 인터페이스 엔드포인트 SG로 가는 TCP 443, 엔드포인트 정책을 검증한다. 외부 레지스트리 이미지는 사전 복제 또는 별도 경로가 필요하다. [인터페이스 엔드포인트](https://aws.amazon.com/privatelink/pricing/)는 서비스별 AZ·시간과 처리량에 따라 과금된다. [S3 게이트웨이 엔드포인트](https://docs.aws.amazon.com/vpc/latest/privatelink/gateway-endpoints.html)는 엔드포인트 자체에 추가 요금이 없다. sandbox에는 엔드포인트와 NAT를 생성하지 않는다.
 
 ## 승인 후 입력과 순서
 
@@ -181,8 +187,10 @@ sandbox에 ECR과 S3를 구성해도 워크로드에는 NAT와 VPC 엔드포인�
 
 클러스터 교체 계획이 보이면 일반 변경을 중단하고 [동일 이름의 EKS 클러스터 교체](modules/eks/README.md#동일-이름의-eks-클러스터-교체) 절차를 검토한다. 이미 구축한 환경의 `eks` 입력을 제거하면 관리 대상이 삭제될 수 있다. 일일 정지는 [그룹별 종료·복원 절차](modules/eks/README.md#자동-확장과-일일-운영-설계)를 따른다. 승인된 실제 입력, 자격 증명, 상태와 실행 계획 파일은 커밋하지 않는다.
 
-## 신청 견적과 실제 비용
+## 공개 견적과 실제 비용
 
-[51시간 신청 견적](../README.md#비용-관리)은 통합 35시간·부하 16시간에 세전 206.04 USD다. demo의 관리형 그룹은 중앙·서울·대전·플랫폼 t3.large와 AI t3.medium, 그룹당 초기 1대·상한 2대, gp3 30GiB다. 워커 5~10대에 별도 Kafka 1대를 합쳐 EC2 6~11대다. Kafka EC2와 EBS의 신청액은 통합 1.96 USD와 부하 0.88 USD, 합계 2.84 USD다. 149시간 동안 루트를 보존하거나 백업을 남기면 별도 요금이 발생할 수 있다.
+[v0.45 서울 리전 공개 견적](../README.md#비용-관리)은 EC2·EBS 47.81 USD(구축·통합 29.28 USD, 부하·복구 18.53 USD)와 공통 인프라 219.97 USD를 더해 **세전 267.78 USD**다. demo의 관리형 그룹은 중앙·서울·대전·플랫폼 t3.large와 AI t3.medium, 그룹당 초기 1대·상한 2대, gp3 30GiB다. 워커 5~10대에 별도 Kafka 1대를 합쳐 EC2 6~11대다.
 
-ECR 10GB와 S3 Standard 100GB는 비용 산정 기준이다. 실제 이미지·모델 버전 누적량, 미완료 업로드, 요청·전송 비용을 별도 점검한다. 클러스터 한 개와 NAT 한 개는 월 730시간 기준이다. demo의 [단일 NAT](https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-basics.html)가 있는 첫 AZ에 장애가 나면 두 AZ의 외부 통신이 영향을 받는다. AZ 간 전송량, NAT 처리량, 업데이트 중 임시 워커와 볼륨, 시험 외 가동 시간은 실제 청구액을 바꿀 수 있다. sandbox 추가 가동·엔드포인트·관리 호스트 비용은 별도 검토한다. 이 코드는 사용 시간을 자동으로 제한하지 않는다.
+EC2·RDS·Redis는 시험 72시간, EKS 제어 영역·내부 ALB·NAT Gateway 2개·공인 IPv4 2개는 월 730시간 기준이다. 워커를 0대로 줄여도 NAT와 할당한 EIP의 비용은 계속 발생한다. 월 기준 금액에 공백 시간을 중복 합산하지 않는다. Terraform은 사용 시간을 제한하거나 NAT를 자동 삭제하지 않는다.
+
+ECR 10GB와 S3 Standard 100GB는 비용 산정 기준이다. 이미지·모델 버전 누적량, 미완료 업로드, AZ 간 전송과 NAT 처리량, 업데이트 중 임시 워커와 볼륨, 시험 외 가동 시간과 Kafka EBS 보존을 따로 확인한다. sandbox 추가 가동·엔드포인트·관리 호스트 비용도 별도 검토한다.
