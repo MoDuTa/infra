@@ -25,6 +25,8 @@ def resource(module, kind, name, key, actions, before, after, unknown=None):
 
 def node(role="central", old=CENTRAL, actions=("delete",)):
     before = {"id": old} if old else None
+    if actions == ("no-op",):
+        return resource("eks", "aws_security_group", "node_data", role, list(actions), before, before.copy())
     after = None if actions == ("delete",) else {}
     return resource("eks", "aws_security_group", "node_data", role, list(actions), before, after,
                     {"id": True} if after is not None else {})
@@ -80,27 +82,63 @@ class NodeAccessChangesTests(unittest.TestCase):
             with self.subTest(actions=actions):
                 self.assertEqual(exit_code(plan(node(actions=actions), rule())), 1)
 
-    def test_rule_replacement_compares_only_new_source(self):
+    def test_rule_replacement_checks_both_sources(self):
         for actions in (("delete", "create"), ("create", "delete")):
-            self.assertEqual(exit_code(plan(node(), rule(old=MANUAL, actions=actions))), 1)
-            self.assertEqual(exit_code(plan(node(), rule(new=MANUAL, actions=actions))), 0)
+            with self.subTest(actions=actions):
+                self.assertEqual(exit_code(plan(node(), rule(old=MANUAL, actions=actions))), 1)
+                self.assertEqual(exit_code(plan(node(), rule(new=MANUAL, actions=actions))), 1)
 
-    def test_delete_rule_together_with_node(self):
-        self.assertEqual(exit_code(plan(node(), rule(new=None, actions=("delete",)))), 0)
+    def test_block_rule_and_node_deletion_in_either_order(self):
+        for service in ("rds", "redis", "kafka"):
+            with self.subTest(service=service):
+                deleted = rule(service, new=None, actions=("delete",))
+                self.assertEqual(exit_code(plan(node(), deleted)), 1)
+                self.assertEqual(exit_code(plan(deleted, node())), 1)
 
-    def test_change_source_to_another_group(self):
-        self.assertEqual(exit_code(plan(rule(new=MANUAL, actions=("update",)), node())), 0)
+    def test_block_source_change_during_node_deletion(self):
+        self.assertEqual(exit_code(plan(rule(new=MANUAL, actions=("update",)), node())), 1)
+
+    def test_block_rule_deletion_during_node_replacement(self):
+        for actions in (("delete", "create"), ("create", "delete")):
+            with self.subTest(actions=actions):
+                deleted = rule("redis", new=None, actions=("delete",))
+                self.assertEqual(exit_code(plan(deleted, node(actions=actions))), 1)
+
+    def test_block_simultaneous_node_and_rule_replacement(self):
+        replacement = rule("kafka", new=MANUAL, actions=("create", "delete"))
+        self.assertEqual(exit_code(plan(node(actions=("delete", "create")), replacement)), 1)
+
+    def test_block_new_rule_referencing_retiring_node(self):
+        added = rule("redis", "billing", old=None, actions=("create",))
+        self.assertEqual(exit_code(plan(added, node())), 1)
+
+    def test_moved_manual_rule_still_requires_prior_revocation(self):
+        client = rule("rds", "billing", new=MANUAL, actions=("update",))
+        client["previous_address"] = rule(key="payments")["address"]
+        self.assertEqual(exit_code(plan(client, node())), 1)
+
+    def test_retained_reference_on_another_service(self):
+        deleted = rule("rds", "reports", old=MANUAL, new=None, actions=("delete",))
+        self.assertEqual(exit_code(plan(deleted, node(), rule("kafka", "billing"))), 1)
 
     def test_revoke_before_detaching(self):
-        self.assertEqual(exit_code(plan(rule(new=None, actions=("delete",)))), 0)
+        revoked = [rule(service, new=None, actions=("delete",)) for service in ("rds", "redis", "kafka")]
+        self.assertEqual(exit_code(plan(node(actions=("no-op",)), *revoked)), 0)
         self.assertEqual(exit_code(plan(node())), 0)
+        self.assertEqual(exit_code(plan(*revoked, node())), 1)
+
+    def test_grant_update_and_keep_without_retirement(self):
+        kept = node(actions=("no-op",))
+        added = rule(old=None, actions=("create",))
+        update = rule("redis", "billing", old=MANUAL, actions=("update",))
+        self.assertEqual(exit_code(plan(kept, added, update)), 0)
+        self.assertEqual(exit_code(plan(kept, rule())), 0)
 
     def test_keep_unrelated_manual_source(self):
         self.assertEqual(exit_code(plan(node(), rule("redis", "billing", MANUAL, MANUAL))), 0)
 
     def test_remove_one_of_two_roles(self):
         kept = node("seoul", SEOUL, ("no-op",))
-        kept["change"].update(after={"id": SEOUL}, after_unknown={})
         client = rule("kafka", "eks-node-seoul", SEOUL, SEOUL)
         self.assertEqual(exit_code(plan(kept, client, node())), 0)
         self.assertEqual(exit_code(plan(kept, client, node(), rule())), 1)
@@ -152,6 +190,26 @@ class NodeAccessChangesTests(unittest.TestCase):
             entry = node()
             entry["change"]["before"] = value
             self.assertEqual(exit_code(plan(entry)), 2)
+
+    def test_missing_or_corrupt_before_on_deleted_rule(self):
+        for before in (None, {}, {SOURCE: None}, {SOURCE: "invalid"}, {SOURCE: MANUAL}):
+            with self.subTest(before=before):
+                deleted = rule(new=None, actions=("delete",))
+                data = plan(node(), deleted)
+                if before is None:
+                    del deleted["change"]["before"]
+                else:
+                    deleted["change"]["before"] = before
+                self.assertEqual(exit_code(data), 2)
+
+    def test_incomplete_plan_takes_precedence_over_prior_reference(self):
+        deleted = rule(new=None, actions=("delete",))
+        unknown = rule("kafka", old=None, actions=("create",))
+        unknown["change"].update(after={}, after_unknown={SOURCE: True})
+        self.assertEqual(exit_code(plan(node(), deleted, unknown)), 2)
+        data = plan(node(), deleted, rule("redis"))
+        data["resource_changes"].pop()
+        self.assertEqual(exit_code(data), 2)
 
     def test_invalid_client_reference(self):
         for value in ({}, {SOURCE: None}, {SOURCE: []}, {SOURCE: "sg-xyz"}):

@@ -97,7 +97,8 @@ def check_plan(plan):
     prior = unique_object(snapshot(state["values"]["root_module"])) if "values" in state else {}
     planned = unique_object(snapshot(plan["planned_values"]["root_module"]))
     retiring = set()
-    sources = set()
+    before_sources = set()
+    after_sources = set()
     seen = set()
 
     for entry in list_field(plan, "resource_changes"):
@@ -125,21 +126,24 @@ def check_plan(plan):
             # Moved resources may already be indexed under the new address.
             if prior.pop(previous if previous in prior else address) != old:
                 raise ValueError
-            if field == "id" and "delete" in actions:
+            # Revocation must already be complete when the retirement plan starts.
+            if field == SOURCE:
+                before_sources.add(old)
+            elif "delete" in actions:
                 retiring.add(old)
         if after is None:
-            continue  # A deleted ingress rule leaves no reference.
+            continue
 
         value = after_id(change, field, planned.pop(address))
         if actions == ["no-op"] and before[field] != value:
             raise ValueError
         if field == SOURCE:
-            sources.add(value)
+            after_sources.add(value)
 
     # Unmatched addresses mean a change (including a no-op) was omitted.
-    if prior or planned or (retiring and None in sources):
+    if prior or planned or (retiring and None in after_sources):
         raise ValueError
-    return bool(retiring & sources)
+    return bool(retiring & (before_sources | after_sources))
 
 
 def main(stream):
@@ -149,7 +153,8 @@ def main(stream):
         print("노드 SG와 수신 규칙을 확인할 수 없습니다. 전체 저장 계획을 확인하세요.", file=sys.stderr)
         return 2
     if blocked:
-        print("삭제·교체할 노드 SG를 참조하는 수신 규칙이 남아 있습니다. 접근을 먼저 회수하세요.", file=sys.stderr)
+        print("변경 전 또는 후의 수신 규칙이 삭제·교체할 노드 SG를 참조합니다. "
+              "별도 계획으로 접근을 먼저 회수하고 신규 연결 차단을 확인한 뒤 전체 계획을 다시 생성하세요.", file=sys.stderr)
         return 1
     return 0
 
