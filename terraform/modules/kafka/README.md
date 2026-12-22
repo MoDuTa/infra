@@ -69,10 +69,50 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 | 내부 토픽 | `offsets.topic.replication.factor=1`, `transaction.state.log.replication.factor=1`, `transaction.state.log.min.isr=1`을 검토한다. Share Group을 채택할 때는 `share.coordinator.state.topic.replication.factor`와 `share.coordinator.state.topic.min.isr`도 1로 맞춘다. |
 
 1. 최초 생성이 승인된 새 볼륨임을 확인하고 데이터·메타데이터 디렉터리가 모두 비어 있을 때만 새 Cluster ID를 한 번 생성해 기록하고 `kafka-storage.sh format --standalone`으로 초기화한다. 기존 볼륨에서 `meta.properties`가 없거나 저장소 이력이 불분명하면 빈 디렉터리여도 중단한다. **재기동·복구 과정에서 자동 포맷이나 로그 초기화를 하지 않는다.**
-2. [SASL](https://kafka.apache.org/43/security/authentication-using-sasl/)과 [StandardAuthorizer](https://kafka.apache.org/43/security/authorization-and-acls/)를 구성한다. 노드·초기 관리 주체와 애플리케이션 사용자를 분리한다. 기본 거부 후 발행자는 해당 토픽의 Write·Describe, 소비자는 Read·Describe와 해당 그룹 Read만 부여하고 트랜잭션 사용 시 필요한 별도 권한을 확인한다. 인증서·개인키·비밀번호는 승인한 외부 주입·회전 경로로 전달한다. Terraform 입력·상태·출력, AMI, 로그에 넣지 않는다.
+2. [SASL](https://kafka.apache.org/43/security/authentication-using-sasl/)과 [StandardAuthorizer](https://kafka.apache.org/43/security/authorization-and-acls/)를 구성한다. 노드·초기 관리 주체와 애플리케이션 사용자를 분리한다. 기본 거부 후 [담당 토픽과 그룹별 ACL](#토픽과-컨슈머-그룹별-acl)을 적용한다. 인증서·개인키·비밀번호는 승인한 외부 주입·회전 경로로 전달한다. Terraform 입력·상태·출력, AMI, 로그에 넣지 않는다.
 3. 전용 비특권 사용자와 systemd 서비스를 준비한다. 저장 경로·권한·볼륨 ID와 `meta.properties`의 Cluster ID, Node ID, 디렉터리별 ID를 대조한다. 오류 시 기동을 중단하고 자동 초기화를 금지한다. 정상 종료 시간을 확보하고 장애 재시작 횟수를 제한한다. 시작 후 정족수 리더, 내부 토픽, TLS·인증 오류와 허용·차단 ACL을 시험한다.
 4. [T3](https://aws.amazon.com/ec2/instance-types/t3/)의 2 vCPU와 메모리(small 2GiB, medium 4GiB)를 기준으로 OS·페이지 캐시·JVM 네이티브 메모리 여유를 둔다. demo 힙 1GiB는 초기 시험 제안이다. sandbox의 작은 사양으로 실행이 보장되지 않는다. GC·RSS·OOM, CPU 크레딧, 디스크 지연과 소비 지연을 측정해 systemd 자원 한도와 힙을 조정한다. [Standard 모드](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 크레딧 과금을 피하되 소진 시 처리량 저하를 시험한다.
 5. 토픽 수, 파티션 수와 [보존 정책](https://kafka.apache.org/43/configuration/topic-configs/)은 발생량과 재처리 목표에 맞춰 협의한다. `retention.bytes`는 파티션별이며 삭제는 세그먼트 단위다. 설치 후 루트 파일시스템의 실제 가용량을 측정한다. OS와 서비스 로그의 추가 사용량, 메타데이터·내부 토픽, 활성 세그먼트와 삭제 지연에 필요한 여유를 뺀 범위에서 파티션별 보존량 합계를 정한다. 실측 전에는 30GiB 전체를 로그 예산으로 잡지 않는다. 디스크 사용률·inode 여유·증가 속도와 가장 오래된 미처리 이벤트의 나이를 감시하고, 복구 예상 시간보다 먼저 용량이 소진될 전망이면 유입을 중단한다. 149시간 중지 후에도 시간 기준 만료로 로그가 사라질 수 있다.
+
+### 서비스 기동과 토픽 생성
+
+[백엔드 공통 규격 4.3의 6·7항](https://github.com/MoDuTa/backend/blob/21e100da214ecac21b3916f029e4d734cf437027/docs/공통_API·DB규격.md#L122-L123)과 [디렉터리 설계 4.12](https://github.com/MoDuTa/backend/blob/21e100da214ecac21b3916f029e4d734cf437027/docs/백엔드_디렉터리_설계.md#L488-L513)를 기준으로 한다. 아래는 AWS 사용 승인 후 [서비스 기동과 실패 처리 시험](../../../docs/infra-implementation-checklist.md#kafka-토픽과-실패-처리-시험)에서 확인할 운영안이다.
+
+1. **담당 토픽을 선언한다.** 브로커의 `auto.create.topics.enable=false`로 암묵적 생성을 끈다. 서비스 시작 시 Spring Kafka의 `KafkaAdmin`과 `NewTopic` 빈으로 발행 서비스는 자기 업무 토픽만, 수신 서비스는 자기 컨슈머 그룹의 재시도 토픽과 실패 토픽(DLQ)만 명시적으로 만든다. `@RetryableTopic`을 쓸 때는 `autoCreateTopics = "false"`로 지정하고 [설정 빌더](https://docs.spring.io/spring-kafka/api/org/springframework/kafka/retrytopic/RetryTopicConfigurationBuilder.html)를 쓸 때도 `doNotAutoCreateRetryTopics()`로 자동 생성을 끈다.
+2. **이름과 파티션을 대조한다.** [이름 규칙](https://github.com/MoDuTa/backend/blob/21e100da214ecac21b3916f029e4d734cf437027/docs/백엔드_디렉터리_설계.md#L603-L610)에 따라 원본 토픽 + 수신 컨슈머 그룹 + `retry-{간격}` 또는 `dlt`로 분리한다. 실제 그룹 ID·구분자·간격 표기는 백엔드와 대조한다. 파티션 3개는 백엔드 제안이다. 원본 파티션 번호로 전달할 수 있도록 재시도·DLQ의 파티션 수를 원본과 일치시킨다. 단일 KRaft 브로커에서 모두 복제 계수 1, `min.insync.replicas=1`과 `acks=all`을 유지한다.
+3. **기존 토픽을 보존한다.** 생성 전 파티션 수·복제 계수·보존 설정을 선언과 비교한다. [KafkaAdmin](https://docs.spring.io/spring-kafka/reference/kafka/configuring-topics.html)은 기존 파티션 수가 더 작으면 증설을 시도할 수 있다. 애플리케이션에 `Alter`·`AlterConfigs`를 주지 않고 자동 설정 변경도 끈다. 차이가 있거나 확인할 수 없으면 기동 완료를 보류하고 담당자가 검토한다. 기존 데이터가 있는 토픽을 임의 삭제·재생성하지 않는다.
+4. **준비 상태를 확인한다.** 수신자가 먼저 떠도 원본을 대신 만들지 않는다. 각 서비스는 자신이 발행할 토픽을 먼저 준비하고, 구독할 원본이 아직 없으면 대기 후 재조회한다. 여러 Pod가 동시에 생성을 요청해 이미 존재한다는 응답을 받아도 같은 기준으로 다시 대조한다. 담당 토픽의 설정, 모든 파티션의 리더와 필요한 권한을 확인한 뒤 발행·소비를 시작한다. 권한 거부나 대기 시간 초과는 준비 실패로 알린다.
+
+### 토픽과 컨슈머 그룹별 ACL
+
+[Kafka 4.3 권한 표](https://kafka.apache.org/43/security/authorization-and-acls/)에 따라 기본 거부를 유지한다. 담당 서비스의 인증 주체별로 승인한 토픽 이름과 그룹 ID를 정확히 열거한다. `CreateTopics`는 클러스터 생성 권한이 없어도 토픽별 `Create`로 심사할 수 있다. 전체 토픽 와일드카드, `Cluster` 전체 `Create`와 애플리케이션의 `Delete`는 허용하지 않는다.
+
+| 인증 주체 | 허용 범위 | 명시할 권한 | 함께 허용되는 권한 |
+| --- | --- | --- | --- |
+| 발행 서비스 | 자기 업무 토픽 | `Create`, `Write` | `Describe` |
+| 수신 서비스 | 구독을 승인한 업무 토픽 | `Read` | `Describe` |
+| 수신 서비스 | 자기 업무 그룹과 [재시도 리스너의 파생 그룹](https://docs.spring.io/spring-kafka/reference/retrytopic/retry-config.html) | 그룹별 `Read` | 그룹별 `Describe` |
+| 수신 서비스 | 자기 그룹의 재시도 토픽 | `Create`, `Write`, `Read` | `Describe` |
+| 수신 서비스 | 자기 그룹의 DLQ | `Create`, `Write` | `Describe` |
+
+- [Kafka의 권한 포함 규칙](https://kafka.apache.org/43/javadoc/org/apache/kafka/common/acl/AclOperation.html)에 따라 같은 자원의 `Allow Read` 또는 `Allow Write`는 `Describe`를 포함한다. `Create`만으로는 포함되지 않는다. 설정 조회용 `DescribeConfigs`는 별도 권한이다. 필요한 경우 승인한 점검 주체가 대상 토픽에 한해 설정을 대조한다.
+- 다른 그룹의 재시도·DLQ 접근과 다른 지자체의 지역 토픽 접근은 기본 거부한다. 중앙·지역 간에는 승인한 이벤트 계약의 발행·구독 방향과 토픽만 열고 수신 시 봉투의 소속도 확인한다. 토픽 생성 권한은 해당 이름에 미리 부여한다.
+- 멱등 발행은 공식 권한 표의 클러스터 `IdempotentWrite`를 일괄 부여하지 않는다. [4.3.2의 InitProducerId 검사](https://github.com/apache/kafka/blob/4.3.2/core/src/main/scala/kafka/server/KafkaApis.scala#L1603-L1620)는 `transactional.id`가 없으면 토픽 `Write`로도 초기화를 허용한다. 실제 쓰기는 대상별로 검사한다. 트랜잭션 사용 시 지정 `TransactionalId`의 `Write`와 오프셋 처리에 필요한 입력 토픽·그룹 권한을 별도 검증한다. [Spring Kafka의 비차단 재시도](https://docs.spring.io/spring-kafka/reference/retrytopic.html)는 리스너 컨테이너 트랜잭션과 함께 사용할 수 없다.
+- 업무 앱에는 DLQ `Read`, DLQ 소비 그룹 권한이나 재처리용 원본 `Write`를 자동 부여하지 않는다. [기본 DLT 소비자](https://docs.spring.io/spring-kafka/reference/retrytopic/dlt-strategies.html)가 원문을 읽거나 기록하지 않도록 `autoStartDltHandler=false`도 별도로 확인한다. 재처리 담당 주체와 대상별 읽기·재발행 권한은 별도 승인한다.
+
+### 수신 재시도와 DLQ 운영
+
+| 수신 결과 | 처리 기준 |
+| --- | --- |
+| 일시적 오류 | 원본 파티션에서 기다리지 않고 자기 그룹의 재시도 토픽으로 전달한다. 최초 처리 후 1·2·3회는 각각 1초·5초·30초, 4~10회는 매번 5분 뒤에 재시도한다. 성공하면 종료하고 10회째도 실패하면 DLQ로 보낸다. |
+| 형식 오류·미지원 `schemaVersion` 등 반복해도 해결되지 않는 규격 오류 | 재시도 없이 자기 그룹의 DLQ로 보낸다. |
+| 정상적인 업무 거절 | 재시도·DLQ·장애 집계에서 제외한다. `processed_event`를 쓰는 서비스는 처리 완료를 기록한 뒤 오프셋을 커밋하고, 쓰지 않는 서비스는 오프셋만 커밋한다. |
+
+최초 1회와 최대 10회 재시도를 합쳐 총 11회다. `common:event`의 `RetryTopicConfiguration`에서 사용자 정의 간격과 [최초 시도를 포함하는 횟수](https://docs.spring.io/spring-kafka/reference/retrytopic/features.html)(`maxAttempts(11)`)를 함께 검증한다. 재시도·DLQ 전송에 실패하면 원본 또는 직전 재시도 토픽의 오프셋을 먼저 커밋하지 않고 실패를 알린다. 이 횟수는 Outbox 발행 재시도와 구분한다. [Outbox의 FAILED](https://github.com/MoDuTa/backend/blob/21e100da214ecac21b3916f029e4d734cf437027/docs/공통_API·DB규격.md#L285)와 관련된 발행 측 실패 토픽의 이름·주체·권한은 별도 협의한다.
+
+- **인프라팀**은 그룹별 DLQ 적체와 가장 오래된 미처리 건, 컨슈머 그룹·오프셋과 전송 장애를 감시하고 경보를 보낸다. 서비스에서 `EV-COM-01`을 별도 발행하지 않는다. 지표 수집 방식에 따라 대상 토픽·그룹 `Describe` 등 최소 권한을 검토한다. DLQ 소비자가 없으면 소비 지연만으로 적체를 판단할 수 없으므로 유입량과 미처리 내역도 대조한다.
+- **백엔드팀**은 원인을 분석·수정하고 `common:event`의 재처리 도구를 관리한다. 원본 토픽으로 다시 보내면 다른 구독자도 받을 수 있으므로 지자체·대상 그룹·영향 범위를 확인한다. 업무 멱등 키와 버전을 대조해 중복 지급·청구와 다른 그룹의 중복 처리를 막는다. 로그와 알림에는 민감한 이벤트 원문을 남기지 않는다.
+- **용량 검토** 시 원본과 수신 그룹 조합마다 재시도 4개와 DLQ 1개를 가정한다. 반복되는 5분 간격에 한 토픽을 재사용하는지는 실험으로 확인한다. 전체 파티션 수와 단일 브로커의 디스크 사용량·여유를 다시 계산하고 보존 기간과 경보 임계치는 측정 후 협의한다.
 
 ## 반납과 이벤트 처리
 
@@ -86,7 +126,7 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 | EV-RNT-03 `ride-ended` | `rentalId` | `rentalId + isCorrection` | 최초 종료는 `false`, 도난 전환을 단말 증거로 반납 정정할 때 한 번만 `true`다(D-RNT-102). 요금 차수 변경만으로 종료를 추가하지 않는다. |
 | EV-RNT-05 `station-stock-changed` | `stationId` | `stationId + stockSeq + isResend` | Station은 대여 가능 수 `availableCount`의 총량을 반영한다. 재계산 결과는 아래 기준으로 대조한다. |
 
-[Station F-STN-06](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/station/Station_API명세서.md#L1945-L1949), [Mileage F-MIL-06·12](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/mileage/Mileage_API명세서.md#L1298)와 [지역 Prediction F-PRD-03](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/prediction/Prediction_API명세서.md#L992-L994)의 결과를 각각 확인한다. Prediction은 같은 재고 차수의 재전송을 대조하고 최초 정상 반납만 센다. Statistics도 정정 종료를 중복 집계하지 않는다. 재시도·실패 토픽을 거치면 순서가 바뀔 수 있다. 실제 재처리 담당자, 경보와 보존 기한은 백엔드와 합의한다.
+[Station F-STN-06](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/station/Station_API명세서.md#L1945-L1949), [Mileage F-MIL-06·12](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/mileage/Mileage_API명세서.md#L1298)와 [지역 Prediction F-PRD-03](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/prediction/Prediction_API명세서.md#L992-L994)의 결과를 각각 확인한다. Prediction은 같은 재고 차수의 재전송을 대조하고 최초 정상 반납만 센다. Statistics도 정정 종료를 중복 집계하지 않는다. 재시도·실패 토픽을 거치면 순서가 바뀔 수 있다. [수신 재시도와 DLQ 운영](#수신-재시도와-dlq-운영)에 따라 업무 키와 버전을 다시 대조한다.
 
 ## 배포 전 루트 볼륨 검사
 
