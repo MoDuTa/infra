@@ -37,11 +37,47 @@
 ## 네트워크와 AMI 승인
 
 - 기존 데이터 서브넷은 RDS·Redis용으로 인터넷 기본 경로가 없다. 서버 패치와 관리 경로를 별도로 승인할 수 있도록 Kafka는 첫 워크로드 사설 서브넷에 둔다. AZ 순서를 바꾸면 서브넷과 EC2가 교체될 수 있다. 다른 AZ의 클라이언트도 VPC 내부 경로를 이용하며 AZ 간 전송 비용을 확인한다.
-- [전용 SG](security.tf)는 승인한 클라이언트 SG의 TCP 9092만 허용한다. CIDR, SSH, 컨트롤러 포트, 추가 EIP, 키 페어와 인스턴스 프로파일을 구성하지 않는다. IMDSv2 토큰을 요구하고 응답 홉 제한은 1이다. 공용 EKS SG는 환경 입력과 수신 규칙 생성 전 조건에서 ID로 차단한다.
+- [전용 SG](security.tf)에 승인된 클라이언트 SG별로 TCP 9092 수신 규칙을 선언한다. 목록 밖에서 추가한 규칙은 [전체 수신 규칙 대조](#전체-수신-규칙-대조)로 확인한다. CIDR, SSH, 컨트롤러 포트, 추가 EIP, 키 페어와 인스턴스 프로파일을 구성하지 않는다. IMDSv2 토큰을 요구하고 응답 홉 제한은 1이다. 공용 EKS SG는 환경 입력과 수신 규칙 생성 전 조건에서 ID로 차단한다.
 - [현재 EKS 워커](../eks/node-groups.tf)는 클러스터 공용 SG만 사용하므로 Kafka에 접근할 수 없다. [서비스별 또는 노드 그룹별 전용 SG](../../README.md#t3-워커를-유지하는-후속-검토안)를 준비하고 소유자·송신 인터페이스 부착·TCP 9092 송신과 클라이언트 인증을 확인할 때까지 허용 목록을 비워 둔다.
 - 승인 후 [aws_ami](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/website/docs/d/ami.html.markdown)가 해당 리전에서 지정한 ID만 조회한다. 사용 가능 상태, x86_64, HVM, ENA와 제품 코드 부재를 검사한다. [EC2의 `platform`](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_Image.html)은 Linux에서 비어 있으므로 과금 분류인 `platform_details`가 `Linux/UNIX`인 이미지만 허용한다. 소유자 자동 검증은 없다. AMI 승인 시 리전·ID와 `owner_id`를 신뢰하는 배포처의 기록과 대조하고 OS·패치, EBS 암호화 키 사용 권한, 할당량과 AZ별 인스턴스 지원을 확인한다.
 - [블록 장치 매핑](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html)은 `root_device_name`과 장치명이 정확히 일치하는 EBS 루트 하나만 허용한다. 이름이 비었거나 루트 크기를 확인할 수 없거나 승인한 전체 용량을 초과하면 중단한다.
 - 사전 구성 AMI를 우선 검토한다. Kafka·JDK 바이너리만 포함하고 기존 클러스터 메타데이터, 인증서 개인키나 비밀번호를 복제하지 않는다. 패키지 설치 시에도 검증된 배포처, 서명과 체크섬을 대조하고 승인된 사설 전달 경로를 사용한다. 자동 다운로드나 설치 User Data는 없다.
+
+### 전체 수신 규칙 대조
+
+**브로커 활성화 전과 SG 변경 직후마다** 배포 담당자가 새로 조회한다. 두 환경의 `kafka` 출력이 `null`이면 비활성으로 기록하고 검사를 통과한 것으로 표시하지 않는다. 활성 구성에서는 `kafka.security_group_id`와 승인된 조회 대상이 일치해야 한다. [모듈 출력](outputs.tf)의 `client_security_group_ids`는 개별 `aws_vpc_security_group_ingress_rule`로 관리하는 규칙만 보여 준다. 계획에 변경이 없어도 미승인 규칙이 남을 수 있다. 같은 SG에 인라인 `ingress = []`를 섞지 않는다.
+
+1. **승인표를 먼저 확정한다.** 계정·리전·전용 SG ID 및 서비스별 소스 SG를 독립적으로 승인받는다. `APPROVAL`은 저장소 밖에 보관한 승인 JSON 파일의 경로다. 실제 조회 결과나 관리 중인 규칙 출력에서 허용 목록을 만들지 않는다. 아래는 가상의 sandbox 예시다.
+
+```json
+{
+  "account_id": "123456789012",
+  "region": "ap-southeast-2",
+  "security_group_id": "sg-0123456789abcdef0",
+  "client_security_group_ids": {"rental": "sg-0123456789abcdef1"}
+}
+```
+
+2. **AWS 사용 승인 후에만** 읽기 전용 주체의 계정과 대상 환경을 확인한다. 저장소 루트에서 `REGION`과 `TARGET_SG`를 승인표와 대조한 후 다음 Bash 예시를 실행한다. 최신 AWS CLI의 [DescribeSecurityGroups](https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-security-groups.html)로 빈 SG도 식별하고 [DescribeSecurityGroupRules](https://docs.aws.amazon.com/cli/latest/reference/ec2/describe-security-group-rules.html)는 대상 ID만 필터링한다. CLI 자동 페이지 순회로 첫 페이지부터 마지막까지 수집한다. `--no-paginate`, `--max-items`, `--starting-token`이나 응답을 자르는 `--query`를 쓰지 않는다.
+
+```bash
+(
+  set -euo pipefail
+  umask 077
+  capture="$(mktemp -d)"
+  trap 'rm -f "$capture/group.json" "$capture/rules.json"; rmdir "$capture"' EXIT
+  aws ec2 describe-security-groups --region "$REGION" --group-ids "$TARGET_SG" \
+    --output json --no-cli-pager > "$capture/group.json"
+  aws ec2 describe-security-group-rules --region "$REGION" \
+    --filters "Name=group-id,Values=$TARGET_SG" \
+    --output json --no-cli-pager > "$capture/rules.json"
+  python3 -B scripts/check_kafka_ingress.py --approval "$APPROVAL" \
+    --group "$capture/group.json" < "$capture/rules.json"
+)
+```
+
+3. **일치할 때만 진행한다.** [오프라인 검사기](../../../scripts/check_kafka_ingress.py)는 소유 계정·리전·대상 ID를 SG와 규칙의 ARN 및 소유자 정보로 확인한다. 두 조회의 전체 수신을 각각 독립 승인표와 대조한다. 같은 계정의 승인된 소스 SG마다 TCP 9092 단일 포트 규칙이 정확히 하나씩 있어야 한다. 송신은 전체 수집 여부를 확인할 때만 건수를 대조한다. 빈 승인표(`client_security_group_ids = {}`)는 실제 수신도 0개일 때만 일치한다. `10.42.0.0/16`의 TCP 9092 한 건만 남아도 중단한다.
+4. **실패 시 중단한다.** 검사기 종료 코드 0은 일치, 1은 정책 위반, 2는 대상·입력 또는 조회 완전성 확인 불가다. 조회 실패, 일부 페이지, 남은 `NextToken`, ARN 누락이나 두 조회 사이의 변경을 빈 결과로 대체하지 않는다. 파일만으로 수집 경위와 최신성을 증명할 수 없으므로 원본을 편집하거나 이전 결과를 재사용하지 않는다. 자동 삭제·수정 없이 원인을 확인하고 두 조회부터 다시 수행한다. [로컬 회귀 검사](../../../scripts/test_kafka_ingress.py)는 합성 JSON만 사용한다.
 
 ### 송신과 DNS 정책
 
@@ -81,7 +117,15 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 1. **담당 토픽을 선언한다.** 브로커의 `auto.create.topics.enable=false`로 암묵적 생성을 끈다. 서비스 시작 시 Spring Kafka의 `KafkaAdmin`과 `NewTopic` 빈으로 발행 서비스는 자기 업무 토픽만, 수신 서비스는 자기 컨슈머 그룹의 재시도 토픽과 실패 토픽(DLQ)만 명시적으로 만든다. `@RetryableTopic`을 쓸 때는 `autoCreateTopics = "false"`로 지정하고 [설정 빌더](https://docs.spring.io/spring-kafka/api/org/springframework/kafka/retrytopic/RetryTopicConfigurationBuilder.html)를 쓸 때도 `doNotAutoCreateRetryTopics()`로 자동 생성을 끈다.
 2. **이름과 파티션을 대조한다.** [이름 규칙](https://github.com/MoDuTa/backend/blob/21e100da214ecac21b3916f029e4d734cf437027/docs/백엔드_디렉터리_설계.md#L603-L610)에 따라 원본 토픽 + 수신 컨슈머 그룹 + `retry-{간격}` 또는 `dlt`로 분리한다. 실제 그룹 ID·구분자·간격 표기는 백엔드와 대조한다. 파티션 3개는 백엔드 제안이다. 원본 파티션 번호로 전달할 수 있도록 재시도·DLQ의 파티션 수를 원본과 일치시킨다. 단일 KRaft 브로커에서 모두 복제 계수 1, `min.insync.replicas=1`과 `acks=all`을 유지한다.
 3. **기존 토픽을 보존한다.** 생성 전 파티션 수·복제 계수·보존 설정을 선언과 비교한다. [KafkaAdmin](https://docs.spring.io/spring-kafka/reference/kafka/configuring-topics.html)은 기존 파티션 수가 더 작으면 증설을 시도할 수 있다. 애플리케이션에 `Alter`·`AlterConfigs`를 주지 않고 자동 설정 변경도 끈다. 차이가 있거나 확인할 수 없으면 기동 완료를 보류하고 담당자가 검토한다. 기존 데이터가 있는 토픽을 임의 삭제·재생성하지 않는다.
-4. **준비 상태를 확인한다.** 수신자가 먼저 떠도 원본을 대신 만들지 않는다. 각 서비스는 자신이 발행할 토픽을 먼저 준비하고, 구독할 원본이 아직 없으면 대기 후 재조회한다. 여러 Pod가 동시에 생성을 요청해 이미 존재한다는 응답을 받아도 같은 기준으로 다시 대조한다. 담당 토픽의 설정, 모든 파티션의 리더와 필요한 권한을 확인한 뒤 발행·소비를 시작한다. 권한 거부나 대기 시간 초과는 준비 실패로 알린다.
+4. **준비 상태를 확인한다.** 수신자가 먼저 떠도 원본을 대신 만들지 않는다. 각 서비스는 자신이 발행할 토픽을 먼저 준비하고, 구독할 원본이 아직 없으면 대기 후 재조회한다. 여러 Pod가 동시에 생성을 요청해 이미 존재한다는 응답을 받아도 같은 기준으로 다시 대조한다. 담당 토픽의 설정, 모든 파티션의 리더와 필요한 권한을 확인한다. 권한 거부나 대기 시간 초과는 준비 실패로 알린다.
+
+#### 컨슈머 그룹의 소비 시작점
+
+발행자가 먼저 기동하면 [Kafka 4.3의 기본값 `auto.offset.reset=latest`](https://kafka.apache.org/43/configuration/consumer-configs/#consumerconfigs_auto.offset.reset)에서 커밋이 없는 그룹이 이미 발행된 이벤트를 건너뛸 수 있다. **과거 이벤트까지 처리해야 하는 신규 그룹은 수신 서비스에 `auto.offset.reset=earliest`를 명시한다.** 첫 할당 때 토픽·파티션별로 보존된 첫 오프셋과 로그 끝, 그룹의 커밋 유무를 기록한다. 커밋이 없는 신규 그룹의 실제 시작점이 각 파티션의 보존 시작점과 일치하고 필요한 범위가 남아 있어야 준비 완료로 판정한다. 다른 시작점이 필요하면 첫 발행 전에 파티션별 위치를 합의하고 확인할 때까지 발행을 보류한다.
+
+기존 그룹의 유효한 커밋 오프셋은 강제 초기화하지 않고 그대로 이어 읽는다. 커밋이 사라졌거나 보존 범위를 벗어나면 준비를 보류한다. `earliest`로도 만료된 기록은 읽을 수 없다. 백엔드 담당자가 Rental 원본과 적립 원장 등 처리 이력으로 누락 범위를 확인하고 별도 복구한 뒤 보존분을 업무 키로 중복 없이 반영하고 결과와 오프셋을 대조한다.
+
+**선발행 시험**에서는 Rental이 정상 반납 `ride-ended` 한 건을 먼저 발행하고 커밋 이력이 없는 신규 Mileage 그룹을 기동한다. 해당 파티션에서 선발행 건을 읽고 [적립 조건](#대여-종료와-요금-정정-시험)을 충족한 대여의 적립 원장 1건과 잔액 증가 1회를 확인한다. 처리 후 커밋 오프셋이 해당 이벤트 위치를 지났는지 확인한다. 같은 이벤트를 중복 소비하고 그룹을 재기동해도 추가 적립은 0건이고 잔액이 더 늘지 않아야 한다.
 
 ### 토픽과 컨슈머 그룹별 ACL
 
@@ -160,6 +204,14 @@ terraform -chdir=terraform/environments/sandbox show -json "$PLAN" |
 `delete_on_termination = true`다. [종료 시 루트도 삭제](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html)되므로 **`kafka = null` 또는 입력 제거는 EC2와 볼륨을 삭제하는 계획**이다. 별도 보존 옵션, 스냅샷 자동 생성이나 삭제 전 자동 승인 기능은 없다. 오프셋 누락, 처리 실패 또는 결과 불일치가 있으면 종료를 중단한다. 이미 발행한 이벤트는 Outbox만으로 전부 복구된다고 가정하지 않는다.
 
 다음 시험일에는 기존 볼륨인지 새 저장소인지 먼저 판별한다. 재기동 후 볼륨 ID·사설 주소·인증서와 만료 여부, 브로커 상태·KRaft 정족수와 소비 오프셋을 대조한다. 재구축한 경우 새 클러스터와 토픽·인증·ACL·소비 위치를 복원한다. TLS와 이벤트 처리 결과를 확인한 뒤 요청을 재개한다.
+
+### sandbox 인스턴스 유형 변경
+
+루트 20GiB를 유지하고 `t3.small`에서 `t3.medium`으로 유형만 바꾸는 `update`는 [루트 볼륨 검사](#배포-전-루트-볼륨-검사)에서 코드 0이어도 **전체 발행·소비가 중단된다.** [AWS Provider 6.25.0의 유형 변경](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ec2/ec2_instance.go#L1556-L1574)은 [EC2 중지 → 유형 변경 → 재기동](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ec2/ec2_instance.go#L2002-L2022) 순서로 진행된다.
+
+1. 단일 브로커의 점검 시간을 확보하고 신규 업무 유입을 막는다. Outbox를 비우고 발행을 멈춘다. 처리 중인 메시지의 완료와 미처리 건 유무를 확인하고 소비 지연과 파티션별 커밋 오프셋, 루트 볼륨 ID와 KRaft 식별자·정족수 상태를 기록한다. 누락이나 불일치가 있으면 변경을 보류한다.
+2. 소비자와 브로커를 정상 종료한 뒤 승인된 동일 저장 계획으로 유형을 변경한다.
+3. 재기동 후 루트 볼륨 ID, KRaft 메타데이터와 정족수 상태, 소비 오프셋을 변경 전 기록과 대조한다. 시험 이벤트의 발행·수신이 정상일 때만 업무 유입을 재개한다. 불일치나 오류가 있으면 중단을 유지하고 복구한다.
 
 ### 승인된 최종 폐기
 
