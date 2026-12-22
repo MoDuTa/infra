@@ -8,7 +8,7 @@
 
 현재 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)을 검사하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
-아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS와 Redis는 각각 기본 비활성이고 AWS 검증은 승인 후 진행합니다. Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
+아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 각각 기본 비활성이고 AWS 검증은 승인 후 진행합니다. Kustomize 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
 
 ```text
 MoDuTa/infra/
@@ -60,7 +60,7 @@ MoDuTa/infra/
 | 환경별 파일 | 역할 |
 | --- | --- |
 | `main.tf` | 환경별 공급자 리전을 고정하고 필요한 모듈을 호출합니다. 모듈 사이의 입력과 출력을 연결합니다. |
-| `variables.tf` | 네트워크 범위, AZ, 워커 용량, 서비스 목록, 모델 경로, DB·캐시 사양과 각 클라이언트 SG 등 환경마다 달라지는 입력과 제약을 선언합니다. |
+| `variables.tf` | 네트워크 범위, AZ, 워커 용량, 서비스 목록, 모델 경로, DB·캐시 사양, Kafka AMI·인스턴스·볼륨과 각 클라이언트 SG 등 환경마다 달라지는 입력과 제약을 선언합니다. |
 | `outputs.tf` | 다른 구성과 검증 단계에서 참조할 클러스터 식별자 등 필요한 출력만 정의합니다. |
 | `backend.tf` | 환경별 상태 저장 위치를 지정합니다. 실제 인증 정보와 상태 파일은 커밋하지 않습니다. |
 
@@ -74,7 +74,7 @@ MoDuTa/infra/
 | `gateway/` | CloudFront, AWS WAF Web ACL, 내부 ALB를 원본으로 사용하는 VPC Origin을 구성합니다. CloudFront에 연결한 WAF가 과도한 API 요청과 외부 `/api/device/*` 요청을 차단합니다. |
 | `rds/` | [사설 PostgreSQL 한 대](../terraform/modules/rds/)에 TLS와 관리형 암호, 백업과 삭제 보호를 적용합니다. [배포 전 증설·백업 검사](../terraform/modules/rds/README.md#배포-전-필수-변경-검사)와 서비스별 권한, 반납 처리와 Outbox 저장의 원자성을 확인합니다. |
 | `redis/` | [Redis OSS 한 대](../terraform/modules/redis/)에 TLS와 기존 RBAC 그룹을 연결합니다. 전용 `redis7` 그룹으로 세션·한도 키의 조기 축출을 막습니다. F-TNT-13·D-TNT-14에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 일반 지도·검색 응답을 캐시하지 않으며 대여·구매는 각각 Rental·Billing의 사본으로 판단합니다. |
-| `kafka/` | EKS 밖의 Kafka 전용 EC2 1대와 gp3 볼륨을 관리합니다. 재시작 전후 로그 보존 조건과 최종 삭제 시점을 구분합니다. |
+| `kafka/` | [공유 Kafka 전용 EC2](../terraform/modules/kafka/) 1대를 EKS 밖의 첫 워크로드 사설 서브넷에 배치합니다. demo는 암호화 gp3 루트 30GiB에 OS·로그·메타데이터를 함께 보관합니다. 설치와 실제 연동은 승인 후 진행합니다. |
 | `ecr/` | [서비스별 Private ECR](../terraform/modules/ecr/)에 태그 불변성, AES256, 기본 푸시 검사와 선택형 미태그 정리를 설정합니다. SHA 검증은 발행 단계에서 담당합니다. |
 | `s3/` | [모델 전용 S3](../terraform/modules/s3/)의 접근 차단·HTTPS·암호화·버전 관리와 모델별 URI를 구성합니다. 백엔드 버킷과 분리하며 Terraform으로 파일을 올리지 않습니다. |
 
@@ -145,11 +145,7 @@ MoDuTa/infra/
 `common/`, 두 지자체의 overlay, `ai/`, `ingress/`, `monitoring/`은 각각 독립적인 배포 단위입니다. 여섯 경로에 각각 `kustomization.yaml`을 두고 `argocd/apps/`의 Application별 `spec.source.path`와 아래 렌더링 경로를 일치시킵니다. `base/`는 overlay가 참조하고, 별도 배포하는 세 경로는 `common/`과 overlay에 중복 포함하지 않습니다.
 
 ```sh
-terraform fmt -check -recursive terraform
-terraform -chdir=terraform/environments/sandbox init -backend=false
-terraform -chdir=terraform/environments/sandbox validate
-terraform -chdir=terraform/environments/demo init -backend=false
-terraform -chdir=terraform/environments/demo validate
+./scripts/check-terraform.sh
 
 kubectl kustomize kubernetes/common
 kubectl kustomize kubernetes/overlays/seoul

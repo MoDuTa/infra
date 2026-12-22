@@ -27,7 +27,7 @@ if [[ "${1:-}" == --layout-only ]]; then
   exit 0
 fi
 
-# 실제 계획이나 계정 없이 합성한 Terraform JSON으로 EKS 교체와 RDS 변경을 검사한다.
+# 실제 계획이나 계정 없이 합성 JSON으로 EKS 교체, RDS·Kafka 변경과 Kafka 수신 규칙을 검사한다.
 result=0
 if py -3 -c 'import dataclasses' 2>/dev/null; then
   runner=(py -3)
@@ -42,12 +42,14 @@ fi
 if [[ "$result" == 0 ]]; then
   "${runner[@]}" -B scripts/test_eks_replacement.py || result=1
   "${runner[@]}" -B scripts/test_rds_changes.py || result=1
+  "${runner[@]}" -B scripts/test_kafka_changes.py || result=1
+  "${runner[@]}" -B scripts/test_kafka_ingress.py || result=1
 fi
 
 # 각 모듈도 환경과 같은 잠금 파일로 검사하되 저장소에 별도 잠금을 만들지 않는다.
 export TF_PLUGIN_CACHE_DIR="${TF_PLUGIN_CACHE_DIR:-$scratch/cache}"
 mkdir -p "$TF_PLUGIN_CACHE_DIR"
-for target in network iam eks ecr s3 rds redis sandbox demo; do
+for target in network iam eks ecr s3 rds redis kafka sandbox demo; do
   echo "[$target] Terraform"
   export TF_DATA_DIR="$scratch/data-$target"
   case "$target" in
@@ -57,7 +59,8 @@ for target in network iam eks ecr s3 rds redis sandbox demo; do
       root="$scratch/$target"
       mkdir -p "$root/tests"
       cp "$module"/*.tf terraform/environments/demo/.terraform.lock.hcl "$root/"
-      cp "$module"/tests/*.tftest.hcl "$root/tests/"
+      # Kafka 테스트는 두 환경과 동일한 AMI 모의 데이터를 사용한다.
+      cp "$module"/tests/*.hcl "$root/tests/"
       if [[ "$target" == network ]]; then
         mkdir -p "$root/layout"
         cp "$layout"/*.tf "$root/layout/"
