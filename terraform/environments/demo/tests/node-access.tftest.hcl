@@ -126,3 +126,124 @@ run "detach_unused_groups" {
     error_message = "역할 키 제거 후 데이터 자원과 수동 클라이언트는 남아야 합니다."
   }
 }
+
+# 두 삭제 시나리오는 같은 모의 상태에서 각각 접근을 허용한 뒤 시작한다.
+# 회수까지 모의 적용하고 서비스 삭제는 별도 계획만 확인한다.
+run "grant_before_redis_reset" {
+  command = apply
+  variables {
+    node_data_access = { central = ["redis", "kafka"], daejeon = ["redis"] }
+  }
+  assert {
+    condition = (
+      output.redis.client_security_group_ids == { eks-node-central = "sg-00000011", eks-node-daejeon = "sg-00000012" } &&
+      output.kafka.client_security_group_ids == { eks-node-central = "sg-00000011" }
+    )
+    error_message = "초기화 전 중앙·대전의 Redis 접근과 중앙의 Kafka 접근을 확인하세요."
+  }
+}
+
+run "revoke_redis_before_reset" {
+  command = apply
+  variables {
+    node_data_access = { central = ["kafka"], daejeon = [] }
+  }
+  assert {
+    condition = (
+      output.eks.node_security_group_ids == run.grant_before_redis_reset.eks.node_security_group_ids &&
+      output.redis.arn == run.grant_before_redis_reset.redis.arn && length(output.redis.client_security_group_ids) == 0 &&
+      output.kafka.client_security_group_ids == run.grant_before_redis_reset.kafka.client_security_group_ids &&
+      output.rds.client_security_group_ids == { billing = "sg-00000005" }
+    )
+    error_message = "Redis를 유지한 채 모든 Redis 노드 규칙만 제거하고 노드 SG와 다른 접근은 보존하세요."
+  }
+}
+
+run "plan_redis_deletion_after_revocation" {
+  command = plan
+  variables {
+    node_data_access = { central = ["kafka"], daejeon = [] }
+    redis            = null
+  }
+  assert {
+    condition = (
+      output.redis == null && output.eks.node_security_group_ids == run.revoke_redis_before_reset.eks.node_security_group_ids &&
+      output.kafka.client_security_group_ids == run.revoke_redis_before_reset.kafka.client_security_group_ids &&
+      output.rds.client_security_group_ids == run.revoke_redis_before_reset.rds.client_security_group_ids
+    )
+    error_message = "Redis만 삭제할 때 노드 SG와 Kafka·RDS 접근을 변경하지 마세요."
+  }
+}
+
+run "grant_before_kafka_disposal" {
+  command = apply
+  variables {
+    node_data_access = { central = ["redis", "kafka"], daejeon = ["kafka"] }
+  }
+  assert {
+    condition = (
+      output.kafka.client_security_group_ids == { eks-node-central = "sg-00000011", eks-node-daejeon = "sg-00000012" } &&
+      output.redis.client_security_group_ids == { eks-node-central = "sg-00000011" }
+    )
+    error_message = "폐기 전 중앙·대전의 Kafka 접근과 중앙의 Redis 접근을 확인하세요."
+  }
+}
+
+run "revoke_kafka_before_disposal" {
+  command = apply
+  variables {
+    node_data_access = { central = ["redis"], daejeon = [] }
+  }
+  assert {
+    condition = (
+      output.eks.node_security_group_ids == run.grant_before_kafka_disposal.eks.node_security_group_ids &&
+      output.kafka.instance_id == run.grant_before_kafka_disposal.kafka.instance_id &&
+      output.kafka.volume_id == run.grant_before_kafka_disposal.kafka.volume_id && length(output.kafka.client_security_group_ids) == 0 &&
+      output.redis.client_security_group_ids == run.grant_before_kafka_disposal.redis.client_security_group_ids &&
+      output.rds.client_security_group_ids == { billing = "sg-00000005" }
+    )
+    error_message = "브로커와 루트를 유지한 채 모든 Kafka 노드 규칙만 제거하고 노드 SG와 다른 접근은 보존하세요."
+  }
+}
+
+run "plan_kafka_deletion_after_revocation" {
+  command = plan
+  variables {
+    node_data_access = { central = ["redis"], daejeon = [] }
+    kafka            = null
+  }
+  assert {
+    condition = (
+      output.kafka == null && output.eks.node_security_group_ids == run.revoke_kafka_before_disposal.eks.node_security_group_ids &&
+      output.redis.client_security_group_ids == run.revoke_kafka_before_disposal.redis.client_security_group_ids &&
+      output.rds.client_security_group_ids == run.revoke_kafka_before_disposal.rds.client_security_group_ids
+    )
+    error_message = "Kafka만 삭제할 때 노드 SG와 Redis·RDS 접근을 변경하지 마세요."
+  }
+}
+
+# 하위 모듈의 입력 검증을 직접 확인하기 위해 직전 demo 모의 출력을 정책 모듈에 그대로 전달한다.
+run "grant_central_rds" {
+  command = apply
+  variables {
+    node_data_access = { central = ["rds"] }
+  }
+  assert {
+    condition     = output.rds.client_security_group_ids == { billing = "sg-00000005", eks-node-central = "sg-00000011" }
+    error_message = "기존 수동 SG와 중앙의 PostgreSQL 접근을 확인하세요."
+  }
+}
+
+run "reject_copied_rds_clients_without_central" {
+  command = plan
+  module {
+    source = "../../modules/node-access"
+  }
+  variables {
+    eks_enabled             = true
+    node_data_access        = {}
+    node_security_group_ids = {}
+    service_clients         = { rds = run.grant_central_rds.rds.client_security_group_ids }
+  }
+  expect_failures = [var.service_clients]
+}

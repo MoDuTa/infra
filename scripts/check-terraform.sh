@@ -35,7 +35,7 @@ fi
 # 역할과 서비스 정책은 공급자나 원격 상태 없이 독립적으로 검사한다.
 check_local_module terraform/modules/node-access
 
-# 실제 계획이나 계정 없이 합성 JSON으로 EKS 교체, RDS·Kafka 변경과 Kafka 수신 규칙을 검사한다.
+# 합성 JSON으로 EKS 교체, 노드 SG 참조, RDS·Kafka 변경과 Kafka 수신 규칙을 검사한다.
 result=0
 if py -3 -c 'import dataclasses' 2>/dev/null; then
   runner=(py -3)
@@ -49,6 +49,7 @@ else
 fi
 if [[ "$result" == 0 ]]; then
   "${runner[@]}" -B scripts/test_eks_replacement.py || result=1
+  "${runner[@]}" -B scripts/test_node_access_changes.py || result=1
   "${runner[@]}" -B scripts/test_rds_changes.py || result=1
   "${runner[@]}" -B scripts/test_kafka_changes.py || result=1
   "${runner[@]}" -B scripts/test_kafka_ingress.py || result=1

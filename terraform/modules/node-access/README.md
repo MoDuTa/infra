@@ -16,7 +16,7 @@
 
 1. 각 환경에서 `node_data_access`에 `map(set(string))`을 입력한다. EKS를 끈 상태의 역할 지정, 승인 대상 외 역할, 알 수 없거나 비활성인 서비스, null 서비스 목록·원소는 거부한다. 같은 서비스를 반복해도 규칙은 한 개다. 전체 입력을 생략하거나 null로 주면 기본값을 사용한다.
 2. [EKS 시작 템플릿](../eks/node-groups.tf)은 클러스터 공용 SG를 모든 워커에 유지한다. 선택된 역할마다 같은 VPC에 수신·송신 규칙이 없는 `aws_security_group.node_data[역할]`을 하나 만들고 해당 역할 워커에만 붙인다. 이 SG는 출발지를 식별한다. 워커 송신에는 기존 연결 SG의 허용 규칙이 필요하다.
-3. 이 모듈은 공급자·리소스 없이 `eks_enabled`, 요청 맵, `node_security_group_ids`와 `service_clients`를 검증한다. `service_clients`의 서비스 값은 비활성이면 `null`, 활성이면 기존 수동 SG 맵이다. 역할과 ID는 일대일이어야 한다. 수동 맵 안의 중복 ID, 신청한 역할의 자동 키 또는 전용 ID를 다른 서비스에 재사용하는 입력도 거부한다.
+3. 이 모듈은 공급자·리소스 없이 `eks_enabled`, 요청 맵, `node_security_group_ids`와 `service_clients`를 검증한다. `service_clients`의 서비스 값은 비활성이면 `null`, 활성이면 기존 수동 SG 맵이다. 역할과 ID는 일대일이어야 한다. **`eks-node-central`, `eks-node-seoul`, `eks-node-daejeon`은 역할을 제거한 뒤에도 세 서비스 모두 수동 입력에서 예약한다.** 수동 맵 안의 중복 ID와 현재 노드 SG ID의 수동 재사용도 거부한다.
 4. 출력 `client_security_group_ids`의 서비스별 맵을 [RDS](../rds/security.tf), [Redis](../redis/security.tf), [Kafka](../kafka/security.tf)의 기존 `aws_vpc_security_group_ingress_rule.client`가 받는다. `eks-node-<역할>`을 규칙 키로 사용하고 SG ID는 값으로만 넘긴다. ID가 미정이어도 주소를 정할 수 있다. 클러스터 공용 SG를 수동 입력하거나 수신 출발지로 쓰는 것은 기존 환경 검증과 각 규칙의 사전 조건에서 막는다. 데이터 포트에 CIDR이나 별도 송신 허용을 추가하지 않는다.
 
 아래는 EKS와 세 서비스를 모두 활성화한 [sandbox 모의 시험](../../environments/sandbox/tests/node-access.tftest.hcl)의 입력이다. 실제 환경별 허용 목록은 별도 승인한다.
@@ -38,6 +38,23 @@ node_data_access = {
 - 서비스별 접근표, 네임스페이스, 8080 사용 여부, 지자체 번호, Vault 주입 방식, Pod 자원 요청량과 운영 환경 변수는 미확정이다. 배치 후보만으로 접근을 승인하지 않는다.
 
 같은 워커의 Pod는 노드 SG 권한을 공유할 수 있다. [연결된 모든 SG의 허용 규칙이 합쳐지므로](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html) 공용·수동 SG 경로와 실제 Pod 송신 ENI를 함께 확인한다. 수동 SG 소유자, 다른 ENI 연결, 외부에서 추가한 허용 규칙은 이 모듈이 판별하지 못한다. 노드 배치와 Kubernetes NetworkPolicy의 실제 집행, 애플리케이션 인증과 지자체 소속 검증이 필요하다. TLS와 함께 [PostgreSQL 계정·스키마](../rds/README.md#계정-발급과-권한-시험-기준), [Redis 키·명령 ACL](../redis/README.md#용도별-접근-권한), [Kafka SASL·토픽과 소비 그룹 ACL](../kafka/README.md#단일-브로커-운영-제안)로 권한을 제한한다.
+
+## 적용 전 노드 SG 참조 검사
+
+`central = []`는 전용 SG를 연결한 채 접근만 회수한다. 역할 키를 제거하면 해당 SG가 삭제 대상이 되고 변경 후 입력에는 이전 ID가 없다. 직전 출력의 자동 키를 수동으로 복사하면 입력 검증이 거부한다. 수동 키를 `billing`으로 바꾸거나 다른 서비스에 이전 ID를 넣은 경우는 [저장 계획 검사기](../../../scripts/check_node_access_changes.py)로 확인한다.
+
+AWS 사용 승인 후 배포 담당자는 **적용 전에 환경별 전체 저장 계획**을 검사한다. 저장소 루트에서 `PLAN`에 저장 계획의 절대 경로를 지정한다. 다음은 sandbox 예시이며 demo에서는 환경 디렉터리를 바꾼다. 부분 계획이나 필터링한 JSON을 사용하지 않는다.
+
+```bash
+set -eo pipefail
+terraform -chdir=terraform/environments/sandbox show -json "$PLAN" |
+  python3 -B scripts/check_node_access_changes.py
+```
+
+- `module.eks[0].aws_security_group.node_data`가 삭제되거나 교체되면 `before.id`를 수집한다. RDS·Redis·Kafka의 `aws_vpc_security_group_ingress_rule.client`가 유지되거나 생성·변경될 때 변경 후 `referenced_security_group_id`를 대조한다. 삭제되는 규칙의 이전 참조는 제외한다.
+- 코드 0은 계획 내 대조 통과, 1은 삭제 대상 참조 잔존, 2는 입력 오류 또는 검증 불가다. 삭제 후보가 있을 때 변경 후 소스가 미정이면 중단한다. 삭제 후보가 없는 최초 생성에서는 새 SG ID가 미정이어도 된다.
+- **파이프라인 실패 또는 0 이외의 종료 코드면 적용을 중단한다.** 참조부터 회수하고 다시 계획한다. 새 계획은 다시 검사·승인받는다. 기존 서비스별 검사와 검토를 모두 거친 동일 저장 계획만 사용한다. Kafka 최종 폐기 예외는 이 검사에 적용하지 않는다.
+- [합성 회귀 검사](../../../scripts/test_node_access_changes.py)는 실계획 검사를 대체하지 않는다. 계획과 JSON에는 민감한 값이 포함될 수 있으므로 Git과 로그에 남기지 않는다. 이 검사는 계획 밖의 다른 SG·ENI·수동 규칙까지 확인할 수 없으므로 승인 후 실제 참조와 분리 여부도 별도로 확인한다.
 
 ## 승인 후 추가·회수와 복구
 

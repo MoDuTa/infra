@@ -2,6 +2,11 @@ terraform {
   required_version = ">= 1.10.0, < 2.0.0"
 }
 
+locals {
+  # 역할을 제거해도 이전 자동 규칙이 같은 키의 수동 규칙으로 남지 않도록 한다.
+  node_client_keys = { for role in ["central", "seoul", "daejeon"] : role => "eks-node-${role}" }
+}
+
 variable "eks_enabled" {
   description = "현재 환경에서 EKS를 구성하는지 여부"
   type        = bool
@@ -21,7 +26,7 @@ variable "node_data_access" {
 
   validation {
     condition = alltrue([
-      for role in keys(var.node_data_access) : contains(["central", "seoul", "daejeon"], role)
+      for role in keys(var.node_data_access) : contains(keys(local.node_client_keys), role)
     ])
     error_message = "데이터 접근용 SG는 central, seoul, daejeon에만 연결할 수 있습니다."
   }
@@ -73,15 +78,21 @@ variable "service_clients" {
 
   validation {
     condition = alltrue([
+      for clients in var.service_clients : clients == null ? true : alltrue([
+        for name in keys(clients) : !contains(values(local.node_client_keys), name)
+      ])
+    ])
+    error_message = "노드 전용 자동 키(${join(", ", values(local.node_client_keys))})는 역할 제거 후에도 수동 SG 이름으로 사용할 수 없습니다."
+  }
+
+  validation {
+    condition = alltrue([
       for clients in var.service_clients : clients == null ? true : (
         length(distinct(values(clients))) == length(clients) &&
-        alltrue([for name, id in clients : id == null ? false : (
-          !contains([for role in keys(var.node_data_access) : "eks-node-${role}"], name) &&
-          !contains(values(var.node_security_group_ids), id)
-        )])
+        alltrue([for id in values(clients) : id == null ? false : !contains(values(var.node_security_group_ids), id)])
       )
     ])
-    error_message = "수동 SG는 서비스 안에서 중복할 수 없으며 다른 서비스에 허용한 노드 SG의 키나 ID도 재사용할 수 없습니다."
+    error_message = "수동 SG ID는 서비스 안에서 중복할 수 없습니다. null과 모든 노드 전용 SG ID는 수동 입력에서 제외하세요."
   }
 }
 
@@ -92,7 +103,7 @@ output "client_security_group_ids" {
     for service, clients in var.service_clients : service => merge(
       coalesce(clients, {}),
       { for role, services in var.node_data_access :
-        "eks-node-${role}" => var.node_security_group_ids[role] if contains(services, service)
+        local.node_client_keys[role] => var.node_security_group_ids[role] if contains(services, service)
       }
     )
   }

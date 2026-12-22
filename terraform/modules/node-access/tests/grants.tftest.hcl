@@ -309,3 +309,64 @@ run "reject_manual_key_collision" {
   }
   expect_failures = [var.service_clients]
 }
+
+# 역할 자체를 없애면 기존 SG ID도 사라진다. 이전 출력의 자동 키는 계속 수동 입력에서 거부한다.
+run "reject_rds_output_copied_after_role_removal" {
+  command = plan
+  variables {
+    node_data_access        = {}
+    node_security_group_ids = {}
+    service_clients         = { rds = run.central_postgres_only.client_security_group_ids.rds }
+  }
+  expect_failures = [var.service_clients]
+}
+
+run "reject_reserved_redis_key_without_eks" {
+  command = plan
+  variables {
+    eks_enabled     = false
+    service_clients = { redis = { eks-node-seoul = "sg-00000009" } }
+  }
+  expect_failures = [var.service_clients]
+}
+
+run "reject_removed_kafka_key_while_another_role_remains" {
+  command = plan
+  variables {
+    node_data_access        = { central = ["kafka"] }
+    node_security_group_ids = { central = "sg-00000001" }
+    service_clients         = { kafka = { eks-node-daejeon = "sg-00000003" } }
+  }
+  expect_failures = [var.service_clients]
+}
+
+run "keep_unreserved_manual_key_after_role_removal" {
+  command = plan
+  variables {
+    service_clients = { rds = { eks-node-central-backup = "sg-00000009" } }
+  }
+  assert {
+    condition     = tomap(output.client_security_group_ids.rds) == tomap({ eks-node-central-backup = "sg-00000009" })
+    error_message = "예약 키와 접두사만 같은 정상 수동 SG는 허용해야 합니다."
+  }
+}
+
+run "reject_redis_removal_before_revocation" {
+  command = plan
+  variables {
+    node_data_access        = { central = ["redis", "kafka"] }
+    node_security_group_ids = { central = "sg-00000011" }
+    service_clients         = { redis = null, kafka = {} }
+  }
+  expect_failures = [var.service_clients]
+}
+
+run "reject_kafka_removal_before_revocation" {
+  command = plan
+  variables {
+    node_data_access        = { central = ["redis", "kafka"] }
+    node_security_group_ids = { central = "sg-00000011" }
+    service_clients         = { redis = {}, kafka = null }
+  }
+  expect_failures = [var.service_clients]
+}
