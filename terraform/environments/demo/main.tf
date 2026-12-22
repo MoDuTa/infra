@@ -65,6 +65,20 @@ module "eks" {
   addon_versions             = var.eks.addon_versions
   node_group_scaling         = var.eks.node_group_scaling
   data_access_node_groups    = keys(var.node_data_access)
+  enable_alb_targets         = var.alb_controller != null
+}
+
+module "alb_controller" {
+  source = "../../modules/alb-controller"
+  count  = var.alb_controller != null && var.eks != null ? 1 : 0
+
+  aws_account_id           = var.aws_account_id
+  vpc_id                   = module.network.vpc_id
+  workload_subnet_ids      = module.network.workload_subnet_ids
+  cluster_name             = module.eks[0].cluster_name
+  target_security_group_id = module.eks[0].alb_target_security_group_id
+  create_role              = var.alb_controller.create_role
+  existing_role_arn        = var.alb_controller.existing_role_arn
 }
 
 module "ecr" {

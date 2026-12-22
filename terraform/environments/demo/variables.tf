@@ -1,5 +1,5 @@
 variable "aws_account_id" {
-  description = "부트캠프 또는 별도 승인된 대상 계정의 12자리 ID"
+  description = "교육기관에서 승인한 demo 계정의 12자리 ID"
   type        = string
   nullable    = false
 
@@ -55,6 +55,36 @@ variable "eks" {
       var.eks.admin_role_arn != null && var.eks.operator_security_group_id != null
     )
     error_message = "관리자 역할과 접속 보안 그룹을 지정하고, 역할을 생성하거나 기존 ARN 세 개를 제공하세요."
+  }
+}
+
+variable "alb_controller" {
+  description = "내부 ALB용 Controller 전용 역할을 만들거나 기존 역할을 지정합니다. null이면 비활성입니다."
+  type = object({
+    create_role       = optional(bool, false)
+    existing_role_arn = optional(string)
+  })
+  default = null
+
+  validation {
+    condition = var.alb_controller == null ? true : (
+      var.eks != null &&
+      var.alb_controller.create_role == (var.alb_controller.existing_role_arn == null)
+    )
+    error_message = "EKS가 필요합니다. create_role = true 또는 기존 전용 역할 ARN 중 하나만 지정하세요."
+  }
+
+  # IAM 역할 이름은 경로와 대소문자가 달라도 같은 계정 안에서 중복될 수 없다.
+  validation {
+    condition = var.alb_controller == null || var.eks == null ? true : try(!contains(
+      concat(
+        [lower(basename(var.eks.admin_role_arn))],
+        var.eks.create_roles ? ["moduta-demo-eks-cluster", "moduta-demo-eks-node", "moduta-demo-eks-cni"] :
+        [for arn in values(var.eks.existing_role_arns) : lower(basename(arn))]
+      ),
+      var.alb_controller.create_role ? "moduta-demo-alb-controller" : lower(basename(var.alb_controller.existing_role_arn))
+    ), false)
+    error_message = "Controller는 관리자·클러스터·워커·CNI와 별도 역할을 사용해야 합니다."
   }
 }
 

@@ -28,6 +28,16 @@ resource "aws_security_group" "node_data" {
   tags        = { Name = "${local.cluster_name}-${each.key}-data", NodeRole = each.key }
 }
 
+# 수신 규칙은 alb-controller 모듈에서 전용 ALB SG를 참조해 관리한다.
+resource "aws_security_group" "alb_target" {
+  count = var.enable_alb_targets ? 1 : 0
+
+  name        = "${local.cluster_name}-central-alb-target"
+  description = "Internal ALB targets on central workers"
+  vpc_id      = var.vpc_id
+  tags        = { Name = "${local.cluster_name}-central-alb-target", NodeRole = "central" }
+}
+
 resource "aws_launch_template" "this" {
   for_each      = local.instance_types
   name          = local.node_tags[each.key].Name
@@ -39,7 +49,8 @@ resource "aws_launch_template" "this" {
     associate_public_ip_address = false
     security_groups = concat(
       [aws_eks_cluster.this.vpc_config[0].cluster_security_group_id],
-      [for role, sg in aws_security_group.node_data : sg.id if role == each.key]
+      [for role, sg in aws_security_group.node_data : sg.id if role == each.key],
+      each.key == "central" ? aws_security_group.alb_target[*].id : []
     )
   }
 

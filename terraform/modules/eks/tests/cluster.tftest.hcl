@@ -470,3 +470,59 @@ run "attach_selected_data_groups" {
     error_message = "전용 SG 연결 시 기존 AMI, 라벨, taint, 인스턴스 유형과 그룹별 용량을 유지하세요."
   }
 }
+
+run "alb_target_disabled" {
+  command = plan
+  assert {
+    condition     = output.alb_target_security_group_id == null && length(aws_security_group.alb_target) == 0
+    error_message = "기본 구성에서 ALB 대상 SG를 생성하지 않습니다."
+  }
+}
+
+run "reject_sandbox_alb_target" {
+  command = plan
+  variables {
+    environment        = "sandbox"
+    enable_alb_targets = true
+  }
+  expect_failures = [var.enable_alb_targets]
+}
+
+run "only_central_receives_alb_traffic" {
+  command = apply
+  variables {
+    enable_alb_targets      = true
+    data_access_node_groups = ["central"]
+  }
+
+  override_resource {
+    target = aws_eks_node_group.this
+    values = {
+      resources = [{ autoscaling_groups = [{ name = "mock-workers" }], remote_access_security_group_id = "" }]
+    }
+  }
+  override_resource {
+    target = aws_security_group.alb_target[0]
+    values = { id = "sg-00000021" }
+  }
+  override_resource {
+    target = aws_security_group.node_data["central"]
+    values = { id = "sg-00000011" }
+  }
+
+  assert {
+    condition = (
+      output.alb_target_security_group_id == "sg-00000021" &&
+      aws_security_group.alb_target[0].vpc_id == var.vpc_id &&
+      output.node_security_group_ids == { central = "sg-00000011" } &&
+      alltrue([for role, lt in aws_launch_template.this :
+        lt.network_interfaces[0].security_groups == toset(concat(
+          [output.cluster_security_group_id], role == "central" ? ["sg-00000011", "sg-00000021"] : []
+        )) && lt.metadata_options[0].http_put_response_hop_limit == 1
+      ]) &&
+      one(aws_eks_addon.cni.pod_identity_association).role_arn == var.role_arns.cni &&
+      one(aws_eks_addon.cni.pod_identity_association).service_account == "aws-node"
+    )
+    error_message = "ALB 대상 SG만 중앙 워커에 추가하고 데이터 SG, 클러스터 SG, IMDS와 CNI 연결을 유지해야 합니다."
+  }
+}

@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - upstream/v3_8_0_full.yaml
+  - upstream/v3_8_0_ingclass.yaml
+patches:
+  - path: deployment.yaml
+  - path: webhooks.yaml
+  - path: rbac.yaml
+  - target:
+      kind: CustomResourceDefinition
+      name: '(globalaccelerators\.aga|albtargetcontrolconfigs\.elbv2)\.k8s\.aws'
+    patch: |-
+      $patch: delete
+      apiVersion: apiextensions.k8s.io/v1
+      kind: CustomResourceDefinition
+      metadata:
+        name: unused
+  - target:
+      kind: IngressClassParams
+      name: alb
+    patch: |-
+      - op: add
+        path: /spec
+        value:
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: central
+          scheme: internal
+          targetType: ip

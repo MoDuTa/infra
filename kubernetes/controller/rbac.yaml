@@ -1,0 +1,51 @@
+# 공식 역할에서 Gateway API, Global Accelerator, QUIC, 선택형 사이드카 권한을 제외한다.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aws-load-balancer-controller-role
+rules:
+  - apiGroups: [""]
+    resources: [endpoints, namespaces, nodes, pods, services]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [create, patch]
+  - apiGroups: [""]
+    resources: [pods/status]
+    verbs: [patch, update]
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    verbs: [get, list, watch]
+  - apiGroups: [elbv2.k8s.aws]
+    resources: [ingressclassparams]
+    verbs: [get, list, watch]
+  - apiGroups: [elbv2.k8s.aws]
+    resources: [targetgroupbindings]
+    verbs: [create, delete, get, list, patch, update, watch]
+  - apiGroups: [elbv2.k8s.aws]
+    resources: [targetgroupbindings/finalizers, targetgroupbindings/status]
+    verbs: [patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: [get, list, patch, update, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses/status]
+    verbs: [patch, update]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingressclasses]
+    verbs: [get, list, watch]
+---
+# v3.8.0은 리더 선출에 Lease만 사용한다.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: aws-load-balancer-controller-leader-election-role
+  namespace: kube-system
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [aws-load-balancer-controller-leader]
+    verbs: [get, update, patch]

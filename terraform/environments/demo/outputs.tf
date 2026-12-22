@@ -18,6 +18,18 @@ output "eks" {
   value       = one(module.eks)
 }
 
+output "alb_controller" {
+  description = "승인 후 Controller와 Ingress 렌더링에 사용할 연결 정보. 비활성 시 null"
+  value = one([for controller in module.alb_controller : {
+    cluster_name        = module.eks[0].cluster_name
+    region              = local.aws_region
+    vpc_id              = module.network.vpc_id
+    workload_subnet_ids = module.network.workload_subnet_ids
+    security_group_id   = controller.security_group_id
+    role_arn            = controller.role_arn
+  }])
+}
+
 output "ecr" {
   description = "서비스별 Private ECR 정보. 비활성화하면 null"
   value       = one(module.ecr)

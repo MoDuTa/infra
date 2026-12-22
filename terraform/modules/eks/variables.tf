@@ -164,6 +164,18 @@ variable "addon_versions" {
   }
 }
 
+variable "enable_alb_targets" {
+  description = "demo의 중앙 워커에만 ALB 대상 식별용 SG를 연결합니다."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.enable_alb_targets || var.environment == "demo"
+    error_message = "내부 ALB 대상은 demo에서만 활성화할 수 있습니다."
+  }
+}
+
 variable "data_access_node_groups" {
   description = "데이터 서비스의 출발지 식별용 SG를 연결할 노드 그룹입니다."
   type        = set(string)
