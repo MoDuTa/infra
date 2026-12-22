@@ -1,14 +1,15 @@
 # 인프라 구현 체크리스트
 
-[PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125), [PR #10](https://github.com/MoDuTa/infra/pull/10)과 [PR #12](https://github.com/MoDuTa/infra/pull/12)의 리뷰 및 저장소 구축 전 확인 사항을 정리했다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
+[PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125), [PR #10](https://github.com/MoDuTa/infra/pull/10), [PR #12](https://github.com/MoDuTa/infra/pull/12)와 [PR #13](https://github.com/MoDuTa/infra/pull/13)의 리뷰 및 저장소 구축 전 확인 사항을 정리했다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
 
 ## Kafka 구축과 시험 종료 전
 
 [Kafka 전용 EC2](../terraform/modules/kafka/)와 로컬 모의 검사는 구현했다. 아래는 AWS 사용 승인과 백엔드 협의 후 확인할 항목이다.
 
 - [ ] **인프라** — 환경별 승인 AMI의 소유자·리전·패치·루트 크기와 추가 디스크 부재, T3 가용성, 비용과 할당량을 대조한다. demo의 gp3 합계 30GiB, 공인 주소 없음, IMDSv2, EBS 암호화와 종료 시 삭제 설정을 확인한다.
+- [ ] **배포 담당자** — [루트 볼륨 검사](../terraform/modules/kafka/README.md#배포-전-루트-볼륨-검사)를 통과한 동일 저장 계획만 검토한다. 축소·삭제·교체는 중단하고 로그와 KRaft 메타데이터 복원 가능성을 확인한다.
 - [ ] **접근과 설치** — 사전 구성 AMI 또는 검증된 패키지, 관리·관측 및 인증서 주입 경로를 승인한다. sandbox NAT 부재와 기본 송신 차단을 고려한다. 전용 SG에서 TLS·SASL·ACL을 시험하고 EKS 공용 SG, SSH, 컨트롤러 접근을 거부하는지 확인한다.
-- [ ] **백엔드** — [이벤트 계약](../terraform/modules/kafka/README.md#반납과-이벤트-처리)의 명칭과 버전, 멱등 키, 토픽·파티션·소비 그룹, 재시도와 재처리 책임을 합의한다. 서울·대전 재고 격리와 마일리지 중복 방지를 시험한다.
+- [ ] **백엔드** — [이벤트 계약](../terraform/modules/kafka/README.md#반납과-이벤트-처리)의 명칭과 버전, 멱등 키, 토픽·파티션·소비 그룹, 재시도와 재처리 책임을 합의한다. [재고 충돌](../terraform/modules/kafka/README.md#재고-충돌-복구-시험)은 후속 대여 없는 재계산과 지자체 격리를 검증한다. [종료·요금 정정 시험](../terraform/modules/kafka/README.md#대여-종료와-요금-정정-시험)에서 역순·중복 소비와 최초 미적립 건의 지급을 대조한다.
 - [ ] **성능·복구** — [장애 시험](../terraform/modules/kafka/README.md#장애와-재처리-시험)으로 단일 브로커 복구, Outbox 누적·재발행, 소비 지연과 오프셋, CPU 크레딧·힙·디스크 여유 및 보존 기간을 점검한다.
 - [ ] **종료 승인** — [공통 종료](../README.md#공통-종료) 전제와 이벤트별 결과를 대조한다. 불일치 시 삭제를 보류하고 149시간의 보존 비용을 검토한다. 다음 시험에서 같은 볼륨 복구와 새 브로커 재구축을 구분해 확인한다.
 

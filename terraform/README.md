@@ -22,7 +22,7 @@ git diff --cached --check
 ```
 
 - `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
-- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사)와 [RDS 변경 회귀 검사](../scripts/test_rds_changes.py)를 합성한 계획 데이터로 수행한다. 단독 실행은 `python3 -B scripts/test_eks_replacement.py`와 `python3 -B scripts/test_rds_changes.py`를 사용한다. 이후 network, iam, eks, ecr, s3, rds, redis, kafka와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
+- 전체 검사는 위 절차에 이어 [EKS 교체 회귀 검사](modules/eks/README.md#교체-회귀-검사), [RDS](../scripts/test_rds_changes.py)와 [Kafka 변경 회귀 검사](../scripts/test_kafka_changes.py)를 합성한 계획 데이터로 수행한다. 단독 실행은 `python3 -B scripts/test_eks_replacement.py`, `python3 -B scripts/test_rds_changes.py`와 `python3 -B scripts/test_kafka_changes.py`를 사용한다. 이후 network, iam, eks, ecr, s3, rds, redis, kafka와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
 - [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ECR](modules/ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[Kafka](modules/kafka/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결, 스냅샷 회차 변경 전후 DB ID와 Kafka EC2·볼륨·SG 출력 검사에 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
@@ -128,6 +128,7 @@ kafka = {
 - demo는 `t3.medium` 한 대와 암호화 gp3 루트 30GiB를 사용한다. sandbox에서는 `instance_type`과 `volume_size`도 필수다. [sandbox 모의 입력](environments/sandbox/tests/kafka.tftest.hcl)의 값은 승인 사양이나 무료 제공 조건이 아니다.
 - 승인 후 지정한 AMI만 해당 리전에서 조회한다. 실환경에는 `ec2:DescribeImages` 권한이 필요하다. 로컬 검사는 [공통 모의 AMI](modules/kafka/tests/ami.tfmock.hcl)를 사용한다. 실제 설치와 통신은 검증 대기다.
 - `client_security_group_ids`는 서비스별 전용 SG 맵이다. 사설 TCP 9092만 검토하며 공용 EKS SG는 거부한다. [T3 접근 제어 제약](#t3-워커를-유지하는-후속-검토안)은 Kafka에도 적용된다. 전용 SG와 클라이언트 인증 준비 전에는 빈 맵을 유지한다.
+- 적용 승인 전에 [Kafka 전체 저장 계획 검사](modules/kafka/README.md#배포-전-루트-볼륨-검사)로 기존 루트 축소와 EC2 삭제·교체, 외부 삭제를 확인한다. 실패 시 배포를 중단한다.
 - **입력 제거·`null` 전환과 EC2 교체는 기존 루트 볼륨까지 삭제한다.** 중지 후 보존하려면 입력을 유지한다. [시험 종료와 다음 날 복원](modules/kafka/README.md#재시작과-폐기) 전에 발행·소비 결과와 미처리 이벤트를 대조한다.
 
 ## 환경별 네트워크와 활성화
