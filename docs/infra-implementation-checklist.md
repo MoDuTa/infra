@@ -2,6 +2,11 @@
 
 [PR #8의 2차 리뷰](https://github.com/MoDuTa/infra/pull/8#pullrequestreview-6406096125), [PR #10](https://github.com/MoDuTa/infra/pull/10), [PR #12](https://github.com/MoDuTa/infra/pull/12), [PR #13](https://github.com/MoDuTa/infra/pull/13), [PR #14](https://github.com/MoDuTa/infra/pull/14)의 리뷰와 [PR #15](https://github.com/MoDuTa/infra/pull/15)의 네트워크 변경 이후 구축 전 확인 사항을 정리했다. 각 기능을 구현할 때 담당자와 최신 명세를 대조하고, 검증 결과와 PR 링크를 남긴 뒤 체크한다. 관리자와 운영진의 접속 IP 허용 목록은 도입하지 않는다.
 
+## 인프라 PR 검증
+
+- [ ] **WBS 4.3.1.2.3** — [인프라 CI](infra-v3.md#인프라-ci)의 두 작업과 PR 규칙이 최신 커밋에서 성공했는지 확인한다. 실패·취소·미실행을 구분하고 실행 링크를 남긴다.
+- [ ] **필수 검사 검토** — `develop`과 `main` 대상 PR에서 `Terraform / Validation`과 `Kubernetes / ALB Validation`의 실행 이력을 확인한 뒤 팀에서 필수 검사 등록을 결정한다.
+
 ## v0.45 네트워크와 시험 일정
 
 [네트워크 모듈](../terraform/modules/network/README.md)과 [모의 연결 검사](../terraform/modules/network/tests/routes.tftest.hcl)는 로컬에서 검증한다. 팀원 개인 AWS 프리티어 계정은 사용하지 않는다. 아래 실환경 확인은 교육기관의 사용 승인을 받은 demo에서만 수행한다.

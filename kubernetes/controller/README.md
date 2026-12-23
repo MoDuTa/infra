@@ -19,6 +19,8 @@
 
 ## 클러스터 없이 검사
 
+[인프라 CI](../../docs/infra-v3.md#인프라-ci)의 `Kubernetes / ALB Validation`도 아래 순서로 검사한다. Linux AMD64용 kubectl의 SHA-256과 내장 Kustomize 버전을 확인하고, 러너 임시 디렉터리에 Python 가상환경과 `ALB_SCHEMA_DIR`을 준비한다. `KUBECONFIG=/dev/null`로 실행하며 클러스터에 배포하지 않는다.
+
 저장소 루트에서 Python 3.11과 kubectl 1.36.1의 내장 Kustomize 5.8.1을 사용했다. 첫 준비 때만 공개 패키지와 스키마를 내려받는다. 이후 같은 디렉터리에서 네트워크 없이 반복 검사할 수 있다. 가상환경과 스키마는 저장소 밖에 둔다.
 
 ```sh

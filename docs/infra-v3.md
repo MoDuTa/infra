@@ -6,7 +6,7 @@
 
 ## 현재 저장소와 설계 범위
 
-현재 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)을 검사하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
+GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)과 [인프라 CI](#인프라-ci)를 실행하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
 아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 기본 비활성입니다. demo 전용 Controller 권한도 기본 비활성입니다. Controller와 공유 내부 ALB용 Ingress의 Kustomize 구성은 로컬에서 검증하며 실제 구축은 승인 대기입니다. 애플리케이션 배포 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
 
@@ -135,7 +135,7 @@ MoDuTa/infra/
 | 경로 | 역할과 구현 상태 |
 | --- | --- |
 | `argocd/apps/` | 구현 예정. Argo CD Application마다 승인된 `infra/main` 경로와 배포 대상을 연결합니다. `argocd/apps/seoul.yaml`은 `kubernetes/overlays/seoul`과 서울 네임스페이스를 지정합니다. |
-| `.github/workflows/` | PR 규칙과 조건부 Helm 검사가 구현돼 있습니다. 향후 `manifests-check.yml`에서 배포 경로별 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
+| `.github/workflows/` | PR 규칙, Terraform·Kubernetes 검증과 조건부 Helm 검사를 실행합니다. 향후 `manifests-check.yml`에서 배포 경로별 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
 | `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform, [check-alb.sh](../scripts/check-alb.sh)로 Controller와 두 Ingress의 연결을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
@@ -144,6 +144,27 @@ MoDuTa/infra/
 ## 구현 후 검증
 
 [Terraform 로컬 검사](../terraform/README.md#로컬-검사), [Controller와 Ingress 검사](../kubernetes/controller/README.md), [기존 차트 검증](../README.md#처음-시작하기)은 실제 배포 없이 실행할 수 있습니다.
+
+### 인프라 CI
+
+[Infrastructure CI](../.github/workflows/infra-ci.yml)는 `develop` 또는 `main` 대상 PR에서 변경 경로와 관계없이 `opened`, `synchronize`, `reopened`, `ready_for_review` 때 두 검사를 실행합니다. `edited` 때는 `changes.base`가 있어야 실행합니다. 다른 브랜치에서 두 대상 중 하나로 바꾸거나 `develop`과 `main` 사이에서 대상을 바꾸면 제목을 함께 수정해도 새 병합 기준으로 검증합니다.
+
+새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 두 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
+
+GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 있습니다](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). 제목·본문 편집으로 생략하는 작업에는 `(metadata only)`를 붙입니다. 필수 검사 등록 시 아래 두 이름만 선택하고, 등록 전에 같은 커밋에서 제목만 바꿔도 기존 검증의 실패나 대기 상태가 유지되는지 확인합니다.
+
+| 필수 검사 등록 후보 | 검증 범위 | 제한 시간 |
+| --- | --- | --- |
+| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 13개 대상의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
+| `Kubernetes / ALB Validation` | kubectl 1.36.1과 내장 Kustomize 5.8.1로 Controller 3.8.0과 두 Ingress를 렌더링합니다. Kubernetes OpenAPI와 cert-manager 1.22.0 CRD, 권한·웹훅·라우팅을 검사합니다. | 10분 |
+
+두 작업은 각각 Ubuntu 24.04 x64에서 Python 3.11을 사용하며 한쪽이 실패해도 다른 쪽은 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
+
+**실패 시 확인 순서**
+
+1. PR의 **Checks**에서 최신 커밋과 실패한 단계를 확인합니다. 도구 설치 오류라면 공식 릴리스의 Linux AMD64 해시, 공급자 잠금 파일, [스키마 URL과 SHA-256](../scripts/alb_schema.py)을 대조합니다. 해시가 다르면 사용을 중단하고 출처와 버전을 재확인합니다.
+2. 아래의 같은 스크립트로 재현합니다. 워크플로 변경 시 저장소 루트에서 `actionlint .github/workflows/infra-ci.yml`과 `shellcheck scripts/check-terraform.sh scripts/check-alb.sh`도 실행합니다.
+3. 수정 커밋을 Push하고 두 결과를 다시 확인합니다. 일시적인 다운로드 장애라면 복구 후 Actions에서 해당 실행의 **Re-run failed jobs**를 선택합니다.
 
 ### 코드 동결 전 로컬 검증
 

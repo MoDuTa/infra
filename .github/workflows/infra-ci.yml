@@ -1,0 +1,115 @@
+name: Infrastructure CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  # 제목·본문 편집이 같은 PR의 실행 중이거나 대기 중인 검증을 밀어내지 않도록 분리한다.
+  group: >-
+    infra-ci-${{ github.event.action == 'edited' && github.event.changes.base == null &&
+    format('metadata-{0}', github.run_id) || github.event.pull_request.number }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # 생략된 작업이 필수 검사 후보와 같은 이름으로 성공을 보고하지 않도록 한다.
+  terraform:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: Terraform / Validation${{ github.event.action == 'edited' && github.event.changes.base == null && ' (metadata only)' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      TF_IN_AUTOMATION: "1"
+      TF_INPUT: "0"
+      CHECKPOINT_DISABLE: "1"
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_CONFIG_FILE: /dev/null
+      AWS_SHARED_CREDENTIALS_FILE: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Install Terraform CLI
+        working-directory: ${{ runner.temp }}
+        env:
+          TF_VERSION: "1.17.3"
+          TF_SHA256: c020da3e2b9e6ab1484119034bfe4233aa2b1669fc10e2455edded020ccd0510
+        run: |
+          curl --proto '=https' -fsSL --retry 3 -o terraform.zip \
+            "https://releases.hashicorp.com/terraform/$TF_VERSION/terraform_${TF_VERSION}_linux_amd64.zip"
+          echo "$TF_SHA256  terraform.zip" | sha256sum --check
+          unzip -q terraform.zip terraform -d terraform-bin
+          echo "$RUNNER_TEMP/terraform-bin" >> "$GITHUB_PATH"
+
+      - name: Validate Terraform and run regression tests
+        run: |
+          terraform version
+          bash -n scripts/check-terraform.sh
+          ./scripts/check-terraform.sh
+
+      - name: Lint Infrastructure CI and validation scripts
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 -o "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v$ACTIONLINT_VERSION/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" .github/workflows/infra-ci.yml
+          shellcheck scripts/check-terraform.sh scripts/check-alb.sh
+
+  kubernetes:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: Kubernetes / ALB Validation${{ github.event.action == 'edited' && github.event.changes.base == null && ' (metadata only)' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      KUBECONFIG: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Set up kubectl and an isolated Python environment
+        working-directory: ${{ runner.temp }}
+        env:
+          KUBECTL_VERSION: v1.36.1
+          KUBECTL_SHA256: 629d3f410e09bf49b64ae7079f7f0bda1191efed311f7d37fdbab0ad5b0ec2b7
+        run: |
+          curl --proto '=https' -fsSL --retry 3 -o kubectl \
+            "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          echo "$KUBECTL_SHA256  kubectl" | sha256sum --check
+          chmod +x kubectl
+          ./kubectl version --client --output=json |
+            jq -e '.clientVersion.gitVersion == env.KUBECTL_VERSION and .kustomizeVersion == "v5.8.1"'
+          python3 -m venv alb-venv
+          mv kubectl alb-venv/bin/
+          echo "$RUNNER_TEMP/alb-venv/bin" >> "$GITHUB_PATH"
+          echo "ALB_SCHEMA_DIR=$RUNNER_TEMP/alb-schemas" >> "$GITHUB_ENV"
+
+      - name: Install dependencies and verify official schemas
+        run: |
+          python3 -m pip install -r scripts/requirements-alb.txt
+          python3 scripts/alb_schema.py --fetch
+
+      - name: Validate Controller and Ingress manifests
+        run: |
+          bash -n scripts/check-alb.sh
+          ./scripts/check-alb.sh

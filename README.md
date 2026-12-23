@@ -6,16 +6,20 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | [Terraform 모듈과 로컬 검사](terraform/README.md), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [Terraform 모듈과 로컬 검사](terraform/README.md), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [인프라 CI](.github/workflows/infra-ci.yml), [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
 | 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
-| 구현 예정 | CloudFront·WAF·VPC Origin, 애플리케이션 Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
+| 구현 예정 | CloudFront·WAF·VPC Origin, 애플리케이션 Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 배포 후 검증 |
 
 서울 리전의 [시험 계획](#비용-관리)은 **8일간 72시간**입니다. 월 730시간 유지하는 공통 자원을 포함한 공개 견적은 **세전 267.78 USD**입니다. 교육기관 AWS 사용 승인은 2027년 1월 12일 코드 동결과 별도로 관리합니다.
 
 [처음 시작하기](#처음-시작하기) · [외부 통신](#워크로드의-외부-통신) · [요청 경로](#요청이-서비스에-도달하는-과정) · [워크로드](#eks-워크로드-배치) · [폴더 구조](#폴더-구조) · [서울만 변경하기](#서울만-변경하기) · [배포 흐름](#서버와-ai-모델-배포) · [검증과 복구](#배포-확인과-복구) · [일정과 비용](#비용-관리)
 
 ## 처음 시작하기
+
+`develop` 또는 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 아래 두 스크립트를 독립적으로 실행합니다. PR 대상을 `develop`이나 `main`으로 바꾸면 새 커밋 없이도 새 병합 기준으로 검증합니다.
+
+같은 PR의 새 커밋이나 대상 변경은 이전 검증을 대체합니다. 제목·본문만 수정하면 두 검사를 생략하고 실행 중이거나 대기 중인 검증을 유지합니다. PR의 **Checks**에서 실제 검증 결과를 확인하세요.
 
 [Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
 
