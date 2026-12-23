@@ -112,6 +112,39 @@ class ControllerTest(unittest.TestCase):
                 self.assertEqual((target["namespace"], target["name"], target.get("port", 443)),
                                  ("kube-system", name, 443))
 
+    def test_ingress_webhook_namespace_scope(self):
+        name = "vingress.elbv2.k8s.aws"
+        validating = [doc for doc in self.manifests if doc["kind"] == "ValidatingWebhookConfiguration"]
+        self.assertEqual(len(validating), 1)
+        matches = [hook for hook in validating[0]["webhooks"] if hook["name"] == name]
+        self.assertEqual(len(matches), 1)
+        selector = matches[0].get("namespaceSelector")
+        label = "kubernetes.io/metadata.name"
+        self.assertEqual(selector, {"matchLabels": {label: "central"}})
+        self.assertEqual(selector, self.docs["IngressClassParams"]["spec"]["namespaceSelector"])
+        for namespace in ("central", "region-001", "region-002", "kube-system", "default", "region-999"):
+            with self.subTest(namespace=namespace):
+                labels = {label: namespace}
+                selected = selector["matchLabels"].items() <= labels.items()
+                self.assertEqual(selected, namespace == "central")
+
+        # 고정된 공식 원본과 대조해 선택자 외의 규칙, 실패 정책, 서비스 연결 변경을 탐지한다.
+        upstream = Path(__file__).resolve().parents[1] / "kubernetes/controller/upstream/v3_8_0_full.yaml"
+        retained = {
+            "ValidatingWebhookConfiguration": {
+                name, "vingressclassparams.elbv2.k8s.aws", "vtargetgroupbinding.elbv2.k8s.aws",
+            },
+            "MutatingWebhookConfiguration": {"mpod.elbv2.k8s.aws", "mtargetgroupbinding.elbv2.k8s.aws"},
+        }
+        for doc in yaml.safe_load_all(upstream.read_bytes()):
+            kind = doc["kind"]
+            if kind in retained:
+                expected = [hook for hook in doc["webhooks"] if hook["name"] in retained[kind]]
+                for hook in expected:
+                    if hook["name"] == name:
+                        hook["namespaceSelector"] = selector
+                self.assertCountEqual(self.docs[kind]["webhooks"], expected)
+
     def test_private_ingress_class(self):
         spec = self.docs["IngressClass"]["spec"]
         self.assertEqual((self.docs["IngressClass"]["metadata"]["name"], spec["controller"]),

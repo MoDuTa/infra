@@ -50,6 +50,16 @@ python3 scripts/alb_schema.py --fetch
 
 ## 장애와 제거
 
-웹훅 오류 시 신규 변경을 중단하고 DNS·SG·인증서·CA와 EndpointSlice, Controller 이벤트를 확인한다. 기존 ALB와 대상 그룹 상태를 기록하고 마지막 정상 설정을 복원한다. 웹훅을 임의로 우회하거나 두 번째 ALB를 만들지 않는다. Controller 재기동 동안 기존 ALB 전달과 신규 Pod 등록을 구분해 점검한다.
+`IngressClassParams.namespaceSelector`는 Controller가 처리할 범위를 정한다. API 서버는 별도로 `vingress.elbv2.k8s.aws`의 `namespaceSelector`를 보고 `kubernetes.io/metadata.name=central`인 네임스페이스의 모든 Ingress 생성·수정 요청에 이 웹훅을 호출한다. 다른 네임스페이스로 확장할 때는 두 선택자와 배포 권한을 함께 검토한다.
+
+플랫폼 워커 한 대가 멈춰 두 복제본이 모두 중단되거나 TLS 검증이 실패하면 `failurePolicy: Fail`에 따라 `central`의 Ingress 생성·수정이 거부된다. 기존 ALB는 정상 대상에 계속 전달할 수 있으므로 실제 트래픽과 신규 Pod 등록을 따로 점검한다.
+
+웹훅 오류 시 신규 변경을 중단하고 기존 ALB와 대상 그룹 상태를 기록한다. 워커와 Controller Pod의 준비 상태, 이벤트, EndpointSlice, DNS·SG를 확인한다. 원인에 따라 워커를 복구하거나 인증서 갱신·Secret 마운트·CA 재주입을 확인한 뒤 마지막 정상 설정을 복원한다. 웹훅을 우회하거나 두 번째 ALB를 만들지 않는다.
+
+**승인 후 격리 시험** — 격리된 demo 시험 환경에서 다음 순서로 확인한다.
+
+1. 정상 상태에서 `central`의 Ingress와 다른 네임스페이스의 시험용 Ingress(별도 클래스)를 각각 생성·수정한다.
+2. 웹훅 연결 장애를 재현하고 같은 요청을 반복한다. `central`은 해당 웹훅 호출 실패로 거부돼야 한다. 다른 네임스페이스는 요청이 성공하고, 해당 요청 전후 API 서버의 웹훅별 호출 지표나 추적 기록에서 `vingress` 호출이 없어야 한다.
+3. 웹훅 복구 후 TLS와 엔드포인트를 확인하고 양쪽의 생성·수정 및 기존 ALB 전달을 다시 검증한다.
 
 승인된 폐기 시 외부 연결과 유입을 먼저 정리한다. Controller와 권한을 유지한 채 Ingress·TargetGroupBinding의 Finalizer 처리, ALB·대상 그룹 삭제, 잔여 과금을 확인한다. 이후 클래스와 웹훅, Deployment, 전용 인증서·서비스·RBAC를 정리하고 마지막으로 Terraform 연결과 역할·SG를 회수한다. 다른 사용자가 있는 CRD나 cert-manager를 삭제하지 않는다.

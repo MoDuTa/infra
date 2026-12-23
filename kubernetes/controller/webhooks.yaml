@@ -22,3 +22,7 @@ metadata:
 webhooks:
   - name: vglobalaccelerator.aga.k8s.aws
     $patch: delete
+  - name: vingress.elbv2.k8s.aws
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: central

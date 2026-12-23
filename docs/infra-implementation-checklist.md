@@ -102,6 +102,7 @@ AWS 사용 승인 후 [토픽 준비](../terraform/modules/kafka/README.md#서�
 - [ ] **연동 계약** — Gateway와 웹 담당자가 이름·네임스페이스·포트·선택자·준비 경로를 확인한다. 특히 관리자 웹의 `central/admin-web:80` → 3000은 제안이다. 각 Service는 애플리케이션 배포에서 한 번만 관리하고 검증용 리소스를 배포하지 않는다.
 - [ ] **설치 전** — 교육기관 demo에서 유효한 전용 IAM 정책·역할과 Pod Identity 연결을 확인한다. `aws-node`의 기존 CNI 역할을 유지하고 Controller 권한이 워커에 없음을 점검한다. 승인된 VPC와 두 AZ의 워크로드 서브넷·전용 SG를 대조하고 중앙 워커 교체 여부와 일시적 용량을 검토한다.
 - [ ] **설치 후** — 플랫폼 워커에서 Controller와 Pod Identity Agent를 확인하고 cert-manager, 웹훅 인증서·신뢰 체인·만료와 제어 영역 연결을 검증한다. 기존 사설 API와 노드 통신, IMDSv2 제한, 데이터 접근 규칙의 유지 여부도 확인한다.
+- [ ] **Ingress 웹훅 장애 격리** — [격리 시험 절차](../kubernetes/controller/README.md#장애와-제거)에 따라 정상·장애·복구 시 생성과 수정을 대조한다. 장애 중 `central`의 요청 거부와 다른 네임스페이스의 `vingress` 미호출을 확인하고 기존 ALB 트래픽을 별도로 기록한다.
 - [ ] **접근 경계** — ALB가 내부용 한 개이고 승인된 전용 SG만 사용하며 수신은 닫혀 있는지 확인한다. 중앙 워커 대상 SG에 TCP 8080·3000으로만 연결하고 공개 CIDR 허용과 중복 규칙 관리를 금지한다. 다른 배포 주체의 IngressGroup 참여와 우선순위 변경을 방지하는 권한 설정을 검증한다.
 - [ ] **경로와 복구** — [대상 등록 절차](../kubernetes/ingress/README.md)에 따라 실제 Service·Ingress·대상 그룹 연결을 먼저 확인하고 Pod를 시작한다. 승인된 경로가 준비되면 `/api`와 하위 요청만 Gateway에 도달하고 `/apiary`·`/apix`는 웹으로 가는지 시험한다. 대상별 HTTP 200과 교체 중 등록·해제, 단일 Pod 장애, Controller 재기동 후 기존 ALB 유지 여부를 확인한다. 마지막 Ingress 삭제 전 연결된 원본을 분리하고 Controller가 finalizer와 AWS 자원을 정리한 뒤에만 전용 권한과 SG를 회수한다.
 
