@@ -2,7 +2,7 @@
 
 [폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [네트워크](modules/network/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [ALB Controller](modules/alb-controller/) · [노드 접근 정책](modules/node-access/) · [ECR](modules/ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
 
-**AWS 사용 승인을 받기 전에는 로컬 검사만 수행한다.** 2027년 1월 12일 코드 동결은 개발 일정이다. 동결 전인 2026년 12월 29일과 2027년 1월 6일 시험은 조기 사용 계획이며 별도 승인이 필요하다. 서울·대전은 같은 환경의 지자체다. 계정·리전·입력과 S3 상태 설정은 환경별로 분리한다. **개인 AWS 프리티어 계정은 사용하지 않는다.** sandbox는 [로컬 검증 전용](#sandbox-검증-경계)이다. 아래 실제 구축·운영 절차는 승인된 교육기관 계정의 demo에만 적용한다.
+**AWS 사용 승인 전에는 로컬과 CI에서 계정 연결 없이 정적 검사와 모의 시험만 수행한다.** 2027년 1월 12일 코드 동결은 개발 일정이다. 동결 전인 2026년 12월 29일과 2027년 1월 6일 시험은 조기 사용 계획이며 별도 승인이 필요하다. 서울·대전은 같은 환경의 지자체다. 계정·리전·입력과 S3 상태 설정은 환경별로 분리한다. **개인 AWS 프리티어 계정은 사용하지 않는다.** sandbox는 [로컬 검증 전용](#sandbox-검증-경계)이다. 아래 실제 구축·운영 절차는 승인된 교육기관 계정의 demo에만 적용한다.
 
 | 상태 | 범위 |
 | --- | --- |
@@ -13,6 +13,8 @@
 | 승인 및 AWS 검증 대기 | 계정 권한과 할당량, 실제 AZ·버전·이미지 및 통신 가능 여부, 관리 호스트와 복구 경로, 워커 등록·Pod Identity·DNS·확장 시험, TLS·Redis ACL·백업 복원, Kafka 설치·인증·이벤트 복구, 웹훅 TLS와 ALB 대상 등록·복구 |
 
 ## 로컬 검사
+
+[인프라 CI](../docs/infra-v3.md#인프라-ci)의 `Terraform / Validation`은 Terraform 1.17.3과 Python 3.11로 `./scripts/check-terraform.sh`를 옵션 없이 한 번 실행한다. 로컬에서 일부만 확인할 때 아래의 두 단축 옵션을 쓴다. CI는 공급자를 실행 중에만 임시로 캐시한다. 잠금 오류가 발생하면 두 환경의 AWS 6.25.0 해시와 대상 플랫폼(Linux AMD64, macOS ARM64, Windows AMD64)을 확인한다. CI에서 잠금 파일을 갱신하지 않는다.
 
 Terraform CLI `>= 1.10.0, < 2.0.0`과 Bash가 필요하다. Terraform 검사에는 Python 3.7 이상도 필요하다. 별도 [Controller 및 Ingress 로컬 검사](../kubernetes/controller/README.md)의 도구와 버전을 확인하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한다. 저장소 루트에서 실행한다.
 
