@@ -8,7 +8,7 @@
 
 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)과 [인프라 CI](#인프라-ci)를 실행하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
-아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 기본 비활성입니다. demo 전용 Controller와 GitHub OIDC 이미지 발행 권한도 기본 비활성입니다. Controller와 공유 내부 ALB용 Ingress의 Kustomize 구성은 로컬에서 검증하며 실제 구축은 승인 대기입니다. 애플리케이션 배포 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
+아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 기본 비활성입니다. demo 전용 Controller와 GitHub OIDC 이미지 발행 권한도 기본 비활성입니다. Controller와 공유 내부 ALB용 Ingress의 Kustomize 구성은 로컬에서 검증하며 실제 구축은 승인 대기입니다. [서비스별 GitOps 구성과 복구 도구](../argocd/README.md)는 기본 비활성 상태입니다. 서비스 저장소에서 이미지 빌드와 선택 발행을 담당합니다.
 
 ```text
 MoDuTa/infra/
@@ -36,7 +36,7 @@ MoDuTa/infra/
 │   │   ├── admin-web/
 │   │   └── gateway/
 │   ├── base/
-│   │   ├── rental/
+│   │   ├── rental-regional/
 │   │   └── station/
 │   ├── overlays/
 │   │   ├── seoul/
@@ -46,7 +46,10 @@ MoDuTa/infra/
 │   ├── ai/
 │   └── monitoring/
 ├── argocd/
-│   └── apps/
+│   ├── projects/
+│   ├── apps/
+│   ├── approval.json
+│   └── releases.json
 ├── .github/
 │   └── workflows/
 ├── scripts/
@@ -91,14 +94,14 @@ MoDuTa/infra/
 
 ## Kubernetes 설정
 
-`kubernetes/`는 서비스가 실행될 위치, 이미지, 모델 버전 및 요청 경로를 관리합니다. 아래 표의 경로는 이 폴더를 기준으로 합니다. 현재 `controller/`와 `ingress/`를 구현했고 나머지는 설계안입니다.
+`kubernetes/`는 서비스가 실행될 위치, 이미지, 모델 버전 및 요청 경로를 관리합니다. 아래 표의 경로는 이 폴더를 기준으로 합니다. Controller·Ingress와 중앙·지역의 서비스별 설정을 구현했습니다. AI는 독립 버전 검사 단계이며 모니터링은 설계안입니다.
 
 | 경로 | 역할 |
 | --- | --- |
-| `common/kustomization.yaml` | 중앙에 한 번 배포할 관리자 웹, Gateway, Account, Tenant, 중앙 Rental, Billing, Payment 등의 리소스를 묶습니다. |
+| `common/<모듈>/kustomization.yaml` | 관리자 웹과 중앙 백엔드 12종이 각자 독립된 경로를 사용합니다. |
 | `common/admin-web/` | SSR을 수행하는 Next.js 관리자 웹의 Deployment와 Service를 관리합니다. SSR 데이터도 Gateway를 통해 조회합니다. |
-| `common/gateway/routes.yaml` | 중앙 워커에서 동작하는 Spring Cloud Gateway의 경로 설정입니다. 앞의 `/api`를 제거하고 공통·지자체별 업무에 따라 전달할 서비스를 선택합니다. |
-| `base/rental/`, `base/station/` | 지역 대여·반납 서비스와 대여소 서비스의 공통 YAML입니다. Station은 Rental의 `EV-RNT-05`를 받아 지자체·대여소별 재고를 저장합니다(F-STN-06). 전국 중복 대여를 확인하는 중앙 Rental은 `common/`에 둡니다. |
+| `common/gateway/routes.yaml` | Gateway에 마운트할 지역 경로 계약안입니다. 기본값은 빈 표이며 백엔드의 설정 로더와 다음 동작은 실환경 확인이 필요합니다. 앞의 `/api`를 제거하고 공통·지자체별 업무에 따라 전달할 서비스를 선택합니다. |
+| `base/rental-regional/`, `base/station/` | 지역 대여·반납 서비스와 대여소 서비스의 공통 YAML입니다. Station은 Rental의 `EV-RNT-05`를 받아 지자체·대여소별 재고를 저장합니다(F-STN-06). 전국 중복 대여를 확인하는 중앙 Rental은 `common/`에 둡니다. |
 | `overlays/seoul/`, `overlays/daejeon/` | 각 지자체가 사용할 기본 리소스를 선택하고 네임스페이스, 이미지 태그와 노드 조건 차이만 적용합니다. |
 | [`controller/`](../kubernetes/controller/README.md) | `kube-system`의 AWS Load Balancer Controller 설치 구성입니다. 플랫폼 노드에서 전용 Pod Identity를 사용합니다. |
 | [`ingress/api.yaml`](../kubernetes/ingress/api.yaml) | 우선순위 `10`으로 `/api`를 `Prefix`로 지정해 접두사를 유지한 채 `central/gateway:8080`에 전달합니다. |
@@ -119,30 +122,29 @@ MoDuTa/infra/
 
 | 파일 | 변경할 내용 |
 | --- | --- |
-| `base/{rental,station}/deployment.yaml` | 기본 이미지, 컨테이너 포트, 준비 상태 검사와 배포 전략을 정의합니다. |
-| `base/{rental,station}/service.yaml` | Service의 포트와 대상 Pod를 선택하는 라벨 조건을 정의합니다. |
-| `base/{rental,station}/kustomization.yaml` | 해당 서비스의 Deployment와 Service를 하나의 재사용 단위로 묶습니다. |
-| `overlays/{seoul,daejeon}/kustomization.yaml` | `resources`로 기본 리소스를 선택합니다. `namespace`, `images[].newTag`와 적용할 패치 경로를 지정합니다. |
-| `overlays/{seoul,daejeon}/patch-node.yaml` | 지역별 Deployment를 대상으로 워커 라벨에 맞는 노드 선택 조건을 적용합니다. |
+| `base/{rental-regional,station}/runtime/pods.yaml` | 기본 이미지, 컨테이너 포트, 준비 상태 검사와 배포 전략을 정의합니다. |
+| `base/{rental-regional,station}/service.yaml` | Service의 포트와 대상 Pod를 선택하는 라벨 조건을 정의합니다. |
+| `base/{rental-regional,station}/kustomization.yaml` | Service만 기본 포함합니다. 승인된 배포에서만 별도 runtime 경로를 추가합니다. |
+| `overlays/{seoul,daejeon}/<모듈>/kustomization.yaml` | 네임스페이스와 공통 리소스를 선택합니다. 승인된 이미지의 URI·태그·digest와 노드 및 지자체 번호 패치를 적용합니다. |
 
-서울과 대전은 각각의 `kustomization.yaml`에서 `../../base/rental`을 참조합니다. 네임스페이스는 리소스를 구분하고 노드 선택 조건은 Pod가 실행될 워커를 정합니다. 복제본과 가용 워커가 충분하면 새 복제본의 두 AZ 분산도 확인합니다.
+서울과 대전은 각각의 `kustomization.yaml`에서 `../../../base/rental-regional`을 참조합니다. 네임스페이스는 리소스를 구분하고 노드 선택 조건은 Pod가 실행될 워커를 정합니다. 복제본과 가용 워커가 충분하면 새 복제본의 두 AZ 분산도 확인합니다.
 
 **변경 예시**
 
-1. [서울만 변경하기](../README.md#서울만-변경하기)에서는 서울 overlay의 Rental 태그만 수정합니다. `images[].name`이 기본 Deployment의 이미지 이름과 일치하는지 확인한 뒤 중앙·대전과 렌더링 결과를 비교합니다.
-2. 모든 지역에 공통인 상태 검사 주기를 바꿀 때는 `base/rental/deployment.yaml`을 변경합니다. 기본값을 쓰는 지역과 별도 설정을 둔 지역을 구분해 영향 범위를 검토합니다.
+1. [서울만 변경하기](../README.md#서울만-변경하기)에서는 서울 Rental의 발행 기록과 전용 overlay만 수정합니다. `images[].name`이 기본 Deployment의 이미지 이름과 일치하는지 확인한 뒤 중앙·대전과 렌더링 결과를 비교합니다.
+2. 모든 지역에 공통인 종료 유예 시간을 바꿀 때는 `base/rental-regional/runtime/pods.yaml`을 변경합니다. 기본값을 쓰는 지역과 별도 설정을 둔 지역을 구분해 영향 범위를 검토합니다.
 3. 새 지자체를 추가할 때는 데이터·정책·권한과 배포 단위를 먼저 확인합니다. 지역별 배포가 필요하면 overlay, Argo CD Application, Gateway 경로, 노드 용량을 함께 검토하고 기존 지역 경로와 버전이 유지되는지 확인합니다.
 
 ## 배포 자동화와 운영 파일
 
 | 경로 | 역할과 구현 상태 |
 | --- | --- |
-| `argocd/apps/` | 구현 예정. Argo CD Application마다 승인된 `infra/main` 경로와 배포 대상을 연결합니다. `argocd/apps/seoul.yaml`은 `kubernetes/overlays/seoul`과 서울 네임스페이스를 지정합니다. |
-| `.github/workflows/` | PR 규칙, Terraform·Kubernetes 검증과 조건부 Helm 검사를 실행합니다. 향후 `manifests-check.yml`에서 배포 경로별 YAML을 렌더링해 PR 전후를 비교할 계획입니다. |
-| `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform, [check-alb.sh](../scripts/check-alb.sh)로 Controller와 두 Ingress의 연결을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
+| [argocd/](../argocd/README.md) | AppProject 3개와 Application 27개를 별도 검토용 입력으로 둡니다. [서울 Rental](../argocd/apps/seoul-rental.yaml.in)은 해당 서비스의 `main` 경로 한 곳만 참조합니다. |
+| `.github/workflows/` | PR 규칙, Terraform·ALB·GitOps 검증과 조건부 Helm 검사를 실행합니다. |
+| `scripts/` | [Terraform](../scripts/check-terraform.sh), [Controller와 Ingress](../scripts/check-alb.sh), [렌더링 비교와 복구 회귀](../scripts/check-gitops.sh)를 각각 검증합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
-향후 서버 이미지는 서비스 저장소의 보호된 main에 Push할 때 GitHub Actions에서 빌드해 ECR에 발행하고, 모델은 로컬 검증 후 GitHub Actions를 통해 S3에 올립니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
+서비스 저장소는 보호된 main에서 전체 SHA로 이미지를 빌드하고 승인된 대상만 발행합니다. 실제 발행과 모델 S3 업로드는 대기 중입니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
 
 ## 구현 후 검증
 
@@ -150,24 +152,25 @@ MoDuTa/infra/
 
 ### 인프라 CI
 
-[Infrastructure CI](../.github/workflows/infra-ci.yml)는 `develop` 또는 `main` 대상 PR에서 변경 경로와 관계없이 `opened`, `synchronize`, `reopened`, `ready_for_review` 때 두 검사를 실행합니다. `edited` 때는 `changes.base`가 있어야 실행합니다. 다른 브랜치에서 두 대상 중 하나로 바꾸거나 `develop`과 `main` 사이에서 대상을 바꾸면 제목을 함께 수정해도 새 병합 기준으로 검증합니다.
+[Infrastructure CI](../.github/workflows/infra-ci.yml)는 `develop` 또는 `main` 대상 PR에서 변경 경로와 관계없이 `opened`, `synchronize`, `reopened`, `ready_for_review` 때 세 검사를 실행합니다. `edited` 때는 `changes.base`가 있어야 실행합니다. 다른 브랜치에서 두 대상 중 하나로 바꾸거나 `develop`과 `main` 사이에서 대상을 바꾸면 제목을 함께 수정해도 새 병합 기준으로 검증합니다.
 
-새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 두 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
+새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 세 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
 
-GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 있습니다](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). 제목·본문 편집으로 생략하는 작업에는 `(metadata only)`를 붙입니다. 필수 검사 등록 시 아래 두 이름만 선택하고, 등록 전에 같은 커밋에서 제목만 바꿔도 기존 검증의 실패나 대기 상태가 유지되는지 확인합니다.
+GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 있습니다](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). 제목·본문 편집으로 생략하는 작업에는 `(metadata only)`를 붙입니다. 필수 검사 등록 시 아래의 실제 검증 이름만 검토하고, 등록 전에 같은 커밋에서 제목만 바꿔도 기존 검증의 실패나 대기 상태가 유지되는지 확인합니다.
 
 | 필수 검사 등록 후보 | 검증 범위 | 제한 시간 |
 | --- | --- | --- |
-| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 13개 대상의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
+| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 14개 대상의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
 | `Kubernetes / ALB Validation` | kubectl 1.36.1과 내장 Kustomize 5.8.1로 Controller 3.8.0과 두 Ingress를 렌더링합니다. Kubernetes OpenAPI와 cert-manager 1.22.0 CRD, 권한·웹훅·라우팅을 검사합니다. | 10분 |
+| `GitOps / Validation` | 전체 Git 트리와 Application별 Kustomize 출력, Argo CD 3.6.7 CRD, 승인·승격·복구 회귀를 검사합니다. 필수 등록 여부는 별도 결정입니다. | 10분 |
 
-두 작업은 각각 Ubuntu 24.04 x64에서 Python 3.11을 사용하며 한쪽이 실패해도 다른 쪽은 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
+세 작업은 각각 Ubuntu 24.04 x64에서 Python 3.11을 사용하며 한 작업이 실패해도 나머지는 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
 
 **실패 시 확인 순서**
 
 1. PR의 **Checks**에서 최신 커밋과 실패한 단계를 확인합니다. 도구 설치 오류라면 공식 릴리스의 Linux AMD64 해시, 공급자 잠금 파일, [스키마 URL과 SHA-256](../scripts/alb_schema.py)을 대조합니다. 해시가 다르면 사용을 중단하고 출처와 버전을 재확인합니다.
-2. 아래의 같은 스크립트로 재현합니다. 워크플로 변경 시 저장소 루트에서 `actionlint .github/workflows/infra-ci.yml`과 `shellcheck scripts/check-terraform.sh scripts/check-alb.sh`도 실행합니다.
-3. 수정 커밋을 Push하고 두 결과를 다시 확인합니다. 일시적인 다운로드 장애라면 복구 후 Actions에서 해당 실행의 **Re-run failed jobs**를 선택합니다.
+2. 아래의 같은 스크립트로 재현합니다. 워크플로 변경 시 저장소 루트에서 `actionlint .github/workflows/infra-ci.yml`과 `shellcheck scripts/check-terraform.sh scripts/check-alb.sh scripts/check-gitops.sh scripts/fetch-argocd.sh`도 실행합니다.
+3. 수정 커밋을 Push하고 세 결과를 다시 확인합니다. 일시적인 다운로드 장애라면 복구 후 Actions에서 해당 실행의 **Re-run failed jobs**를 선택합니다.
 
 ### 코드 동결 전 로컬 검증
 
@@ -180,22 +183,21 @@ GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 �
 
 `controller/`와 `ingress/`는 독립적으로 렌더링합니다. 로컬 시험용 값이나 원본의 자리표시자를 배포하지 않습니다. 승인된 demo 출력으로 두 구성을 각각 검증하고, 애플리케이션 Service와 검증용 계약이 중복 배포되지 않게 합니다.
 
-향후 `common/`, 두 지자체의 overlay, `ai/`, `monitoring/`을 추가합니다. 아래는 **추가 구현 후**의 렌더링 예시입니다. `base/`는 overlay가 참조하고 별도 배포하는 경로는 중복 포함하지 않습니다.
+[GitOps 검사 준비](../argocd/README.md#로컬-검사) 후 전체와 개별 경로를 확인합니다. 서비스별 Application 경로만 렌더링하며 상위 디렉터리, 공통 base, AI 버전 파일과 모니터링 계획은 등록하지 않습니다.
 
 ```sh
-kubectl kustomize kubernetes/common
-kubectl kustomize kubernetes/overlays/seoul
-kubectl kustomize kubernetes/overlays/daejeon
-kubectl kustomize kubernetes/ai
-kubectl kustomize kubernetes/monitoring
+./scripts/check-gitops.sh
+kubectl kustomize kubernetes/common/gateway
+kubectl kustomize kubernetes/overlays/seoul/rental-regional
+kubectl kustomize kubernetes/overlays/daejeon/rental-regional
 ```
 
-Argo CD 연동 시 Application별 `spec.source.path`와 최종 렌더링 입력을 대조합니다. PR 전후에 배포 경로별로 렌더링합니다. 명령이 실패하거나 출력이 비어 있거나 변경하려던 리소스에 차이가 없으면 검증 실패로 처리합니다.
+기존 경로는 PR 전후 출력과 소유권을 대조합니다. 신규 도입은 전체 경로와 Application 연결을 검사합니다. 누락·빈 출력·오류·무효 변경은 실패하고 단순 문서 변경에는 배포 차이를 요구하지 않습니다.
 
 | 변경 대상 | 렌더링 결과 비교 |
 | --- | --- |
 | 공통 기본값과 지역별 설정 | 네임스페이스, 이미지, 노드 조건, Service 선택자와 포트를 대조합니다. 기본값 변경은 모든 참조 지역을 확인하고 지역별 변경은 대상 밖의 YAML이 같은지 확인합니다. |
-| 서울 예측 모델만 교체 | `ai/` 출력에서 서울 예측 Deployment의 Pod 템플릿이 참조하는 S3 모델 경로가 지정한 새 버전으로 바뀌어야 합니다. 대전 예측·공용 추천 모델 경로와 모든 이미지, 다른 경로의 출력은 그대로여야 합니다. |
+| 서울 예측 모델만 교체 | 모의 시험에서는 `ai/versions.json`의 해당 경로만 검사합니다. 실제 AI 배포 연동 후에는 서울 예측 Deployment의 Pod 템플릿이 참조하는 S3 모델 경로가 지정한 새 버전으로 바뀌어야 합니다. 대전 예측·공용 추천 모델 경로와 모든 이미지, 다른 경로의 출력은 그대로여야 합니다. |
 | Controller와 Ingress | 클러스터·리전·VPC와 전용 SG·서브넷을 대조하고 웹·API 경로와 우선순위, 대상 Service와 준비 상태 확인 경로를 검증합니다. |
 | 모니터링 | `monitoring/`에서 수집 대상과 대시보드 설정을 대조합니다. |
 

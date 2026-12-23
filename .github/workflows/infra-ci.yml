@@ -113,3 +113,44 @@ jobs:
         run: |
           bash -n scripts/check-alb.sh
           ./scripts/check-alb.sh
+
+  gitops:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: GitOps / Validation${{ github.event.action == 'edited' && github.event.changes.base == null && ' (metadata only)' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      KUBECONFIG: /dev/null
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
+
+      - name: Compare Application paths, validate schemas and rehearse recovery
+        env:
+          KUBECTL_VERSION: v1.36.1
+          KUBECTL_SHA256: 629d3f410e09bf49b64ae7079f7f0bda1191efed311f7d37fdbab0ad5b0ec2b7
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d "$RUNNER_TEMP/gitops.XXXXXXXX")"
+          trap 'rm -rf -- "$work"' EXIT
+          python3 -m venv "$work"
+          curl --proto '=https' -fsSL --retry 3 -o "$work/bin/kubectl" \
+            "https://dl.k8s.io/release/$KUBECTL_VERSION/bin/linux/amd64/kubectl"
+          echo "$KUBECTL_SHA256  $work/bin/kubectl" | sha256sum --check
+          chmod +x "$work/bin/kubectl"
+          "$work/bin/kubectl" version --client --output=json |
+            jq -e '.clientVersion.gitVersion == env.KUBECTL_VERSION and .kustomizeVersion == "v5.8.1"'
+          export PATH="$work/bin:$PATH"
+          export ALB_SCHEMA_DIR="$work/openapi" GITOPS_SCHEMA_DIR="$work/argocd"
+          python3 -m pip install -r scripts/requirements-alb.txt
+          python3 scripts/alb_schema.py --fetch
+          ./scripts/fetch-argocd.sh
+          shellcheck scripts/check-gitops.sh scripts/fetch-argocd.sh
+          ./scripts/check-gitops.sh

@@ -1,0 +1,111 @@
+# 서비스별 GitOps 배포와 복구
+
+승인한 `MoDuTa/infra`의 `main`만 실행 기준으로 삼는다. 개발 PR은 렌더링과 복구 연습까지 진행한다. **현재 자동 등록·동기화·발행은 꺼져 있다.** `main`에 아직 운영 구성이 없다면 최초 도입 PR에서 비활성 상태만 검토한다. `develop`이나 PR 브랜치를 임시 동기화 대상으로 쓰지 않는다.
+
+[기준 아키텍처](../README.md) · [서비스 목록](../docs/service-inventory.md) · [지자체 수명 주기](../docs/deployment-decision.md) · [실환경 체크리스트](../docs/infra-implementation-checklist.md)
+
+## 로컬 검사
+
+저장소 최상위에서 Python 3.11, Git, kubectl 1.36.1(내장 Kustomize 5.8.1), 공식 gh를 사용한다. 개인 인증을 확인한 뒤 공개 스키마만 준비한다. 검사 자체는 클러스터, AWS, GitHub 쓰기 권한, 토큰 발급과 무관하다. 기존 `origin/main`과 `origin/develop` 참조가 필요하다.
+
+```sh
+work="$(mktemp -d)"
+python3 -m venv "$work/venv"
+export PATH="$work/venv/bin:$PATH"
+python3 -m pip install -r scripts/requirements-alb.txt
+export ALB_SCHEMA_DIR="$work/openapi" GITOPS_SCHEMA_DIR="$work/argocd"
+python3 scripts/alb_schema.py --fetch
+./scripts/fetch-argocd.sh
+./scripts/check-gitops.sh
+```
+
+[스키마 준비](../scripts/fetch-argocd.sh)는 버전과 SHA-256을 고정한다. 기존 파일이 있으면 새 디렉터리를 쓴다. [검증기](../scripts/gitops/manifests.py)는 로컬 스키마와 제한된 파일 목록, 참조, 모드, 서비스별 소유권과 실제 Kustomize 출력을 대조한다. GitOps 경로에 심볼릭 링크·원격 참조·생성 플러그인·중복 키·빈 출력·미등록 경로를 허용하지 않는다. 서비스 구성을 확장할 때는 [선언한 계약](../scripts/gitops/catalog.py)과 YAML, 거부 사례를 같이 검토한다.
+
+[CI](../.github/workflows/infra-ci.yml)의 `GitOps / Validation`은 실제 병합 시험 커밋의 두 부모와 PR HEAD를 확인한다. 기존 경로는 전후 출력을, 신규 도입은 모든 Application과 이름·경로·목적지 연결을 검사한다. 문서만 바뀌면 배포 차이를 요구하지 않는다. 승인·승격은 PR 전체 파일과 `main` 기준으로 검사한다. 로컬 `validate`는 작업 디렉터리의 관리 대상 파일을 검사하며 전체 PR 승인과 병합 가능 여부를 보증하지 않는다.
+
+## 등록과 실행 단위
+
+| 배치 | 실제 소스 경로 | 네임스페이스 | 버전 선택 |
+| --- | --- | --- | --- |
+| 중앙 백엔드 12종과 관리자 웹 | [common](../kubernetes/common/) 아래 각 모듈 | `central` | 13개 Application |
+| 서울 7종 | [seoul](../kubernetes/overlays/seoul/) 아래 각 모듈 | `region-001` | 서울 overlay |
+| 대전 7종 | [daejeon](../kubernetes/overlays/daejeon/) 아래 각 모듈 | `region-002` | 대전 overlay |
+
+백엔드 19개 이미지로 26개 배포 단위와 복제본 52개를 구성한다. 웹은 별도 2개다. `rental-central`과 `rental-regional`은 다른 이미지이며 서비스 DNS 이름은 각 네임스페이스의 `rental`이다. 지역 [base](../kubernetes/base/)와 `runtime`은 단독 배포하지 않는다. `build.invalid`는 변환 전 논리 이름이다. 승인된 경로에서만 배포와 필요한 Job에 동일한 `URI:전체SHA@sha256:…`를 넣는다. [출시 기록](releases.json), [사전 승인](approval.json), [Gateway 경로](../kubernetes/common/gateway/routes.yaml), [AI 버전](../kubernetes/ai/versions.json)은 처음에 모두 빈 객체다.
+
+- [AppProject](projects/) 3개가 지정 저장소와 클러스터·네임스페이스 한 곳씩만 허용한다. 클러스터 리소스를 허용하지 않는다. 업무 리소스는 Deployment, Service, Job, 중앙의 ConfigMap으로 제한한다. [Application](apps/) 27개는 `.yaml.in` 검토본이다. 상위 폴더를 일괄 등록하지 않는다. 공유 리소스 충돌을 거부하며 자동 prune, self-heal, 빈 출력 허용, 삭제 finalizer를 사용하지 않는다.
+- 중앙·서울·대전 워커는 각각 `moduta.io/role`에 `central`, `seoul`, `daejeon`을 사용한다. 현재 taint가 없어 별도 toleration을 넣지 않는다. 지역 번호 001·002는 예시다. 실제 등록 번호가 다르면 번호, 네임스페이스, 경로, 구독과 승인표를 함께 고쳐 재검증한다. 지역 Pod와 Job만 `MODUTA_TENANT_ID`를 받고 중앙 구독자 billing, mileage, notification, simulator, statistics, tenant, rental-central은 `MODUTA_TENANTS`를 받는다.
+- [내부 ALB](../kubernetes/ingress/README.md)는 `/api`를 유지해 Gateway 8080으로 보내고 웹은 Service 80에서 컨테이너 3000으로 연결한다. 두 Gateway 모두 선두 `/api`를 한 번만 제거해야 한다. 권한과 `X-Tenant-ID` 불일치 403, 외부 단말 경로 차단과 내부 단말 통신을 확인한다. `/etc/moduta/routes/routes.yaml` 마운트와 지역별 주소, 이력 조회 전환은 **설정 계약안**이다. 실제 백엔드가 이를 읽고 적용하는지 합의·검증할 때까지 `routesConfirmed`를 부여하지 않는다. 경로 변경은 ConfigMap 이름과 Pod 참조를 함께 변경해 순차 기동을 유도한다. 병행 중인 이전 ConfigMap은 자동 삭제하지 않는다.
+- Gateway의 AZ 분산은 선호 조건이다. 중앙 워커 1대일 때 장애 시험을 생략한다. 부하 시험은 중앙 워커와 Ready Gateway가 서로 다른 두 AZ에 실제로 배치된 뒤 진행한다. 리소스 요청량·한도와 HPA는 실측 후 승인한다. 지금은 복제본 2개, `maxUnavailable=0`, `maxSurge=1`, startup·readiness·liveness, 종료 전 5초 대기와 90초 종료 유예가 기본이다. 실제 종료 시간, ALB 등록 해제와 소비자 처리 완료를 확인한다.
+
+## 승인 후 최초 기동
+
+1. 교육기관 서울 demo만 대상으로 한다. sandbox는 로컬 전용이며 개인 프리티어를 사용하지 않는다. 실제 계정·리전·비용·EKS 1.36·노드 그룹과 사설 통신을 승인받는다. `node_data_access = {}`와 `github_ecr_publisher = null`에서 시작한다. 이미지 pull, 데이터 접근, GitHub 발행 역할을 별도 관리한다.
+2. [Argo CD의 지원 버전](https://argo-cd.readthedocs.io/en/stable/operator-manual/installation/#tested-versions)과 [v3.6.7 배포 파일](https://github.com/argoproj/argo-cd/tree/v3.6.7/manifests)을 확인한다. 플랫폼 관리자가 격리된 `argocd` 네임스페이스와 해당 릴리스의 CRD 전체를 별도 검토·준비한다. `platform` 명령은 해시를 확인한 `namespace-install.yaml`의 7개 워크로드에 플랫폼 워커 조건을 넣은 검토본을 만든다. 검사용 CRD 두 개만으로 플랫폼 설치를 완료할 수 없다. 설치·업그레이드·삭제 권한은 업무 프로젝트에 주지 않는다.
+3. 저장소는 읽기 전용 자격으로 연결하고 키·토큰·TLS 재료는 외부에서 공급한다. 공개 노출, 기본 관리자 상시 사용, 임의 저장소·클러스터·프로젝트 등록을 막는다. 네임스페이스별 최소 권한, 운영자 접근과 로그, 서버 측 정책, 컨트롤러 권한과 실제 Kustomize 버전을 확인한다. [RBAC](https://argo-cd.readthedocs.io/en/stable/operator-manual/rbac/)로 일반 사용자에게 수정·강제 동기화·override·선택 동기화 권한을 주지 않는다. `enabled: false`만으로 수동 동기화를 막을 수 없다.
+4. `register --unit seoul/rental-regional`처럼 한 단위의 프로젝트와 자동 동기화가 꺼진 Application부터 검토한다. 서비스 네임스페이스와 ServiceAccount·Secret을 선행 준비한다. 관리자 웹과 Gateway는 **네임스페이스 준비 및 readiness gate 라벨 → Service만 전체 동기화 → Ingress → TargetGroupBinding → Pod** 순서다. `elbv2.k8s.aws/pod-readiness-gate-inject=enabled`와 webhook을 확인한다. 기존 테스트 fixture와 Helm 차트, Controller와 Ingress를 업무 Application에 넣지 않는다.
+5. 등록 기록, 접근 권한, 실제 이미지, 가용 용량과 아래 승인 절차를 확인한 뒤 `register --unit … --enable`로 같은 Application의 자동 동기화 검토본을 만든다. [자동 동기화](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/)는 승인된 `main`의 변경에만 허용한다. 등록과 권한 설정은 플랫폼 담당자가 별도로 수행한다. 로컬 도구는 파일만 출력한다.
+
+## 발행 확인과 승격
+
+[백엔드](https://github.com/MoDuTa/backend/pull/57), [관리자 웹](https://github.com/MoDuTa/admin-web/pull/11), [AI](https://github.com/MoDuTa/ai-backend/pull/80)의 11차 구현은 각자 빌드·발행을 담당한다. 현재 세 저장소의 승인 계정과 대상 매핑이 비어 있으므로 실제 이미지를 선택할 수 없다. [인프라 승인 절차](../terraform/modules/github-oidc-ecr/README.md)를 먼저 따른다.
+
+1. 원본 저장소의 보호된 `refs/heads/main` Push, 워크플로 실행 ID·시도·생산 아티팩트와 만료, 발행 단계의 성공, 요청 대상 전부의 완료, linux/amd64 이미지 매니페스트 digest와 불변 ECR 태그를 대조한다. 빌드만 성공하거나 발행 생략·일부 성공·기한 만료·출처 불명인 결과는 거부한다. 재시도 때도 원본 실행 증빙과 실제 가용성을 확인한다. 서비스 키는 모듈명에서 추정하지 않는다.
+2. 독립 검증자가 신뢰한 결과를 [입력 규격](../scripts/gitops/policy.py)의 `repository, ref, protected, result, target, run, platform, sha, digest, uri, requested, published`로 정규화한다. `requested`는 정렬한 고유 대상 목록이다. URI는 승인한 계정의 `ap-northeast-2`, `moduta/demo/<키>` 범위다. 서울과 대전의 같은 모듈은 ECR 키를 공유하고 다른 모듈·저장소는 그 키를 사용할 수 없다. AI의 `average`와 `models`는 현재 서울 로컬 검증용이다. 실제 서비스 바인딩·헬스 엔드포인트·S3 접근·모델 버전 보고가 합의되기 전에는 모의 시험만 허용한다.
+3. [CLI](../scripts/gitops/cli.py)의 운영 입력은 로컬에서 갱신한 `origin/main`, `origin/develop`과 검증 주체가 독립 공급하는 `/etc/moduta/gitops/authority.json`이다. macOS에서는 실제 경로 `/private/etc/moduta/gitops/authority.json`을 쓴다. 파일과 상위 경로는 root 소유이고 그룹·기타 쓰기와 심볼릭 링크가 없어야 한다. 요청자가 경로나 인증 데이터를 지정하지 않는다. 신뢰하는 최신 도구 사본에서 실행한다. **외부 증빙 발급자와 쓰기 직렬화가 준비되지 않으면 운영을 시작하지 않는다.** 해시만으로 발급자를 인증할 수 없다.
+4. `prepare --input 요청.json --out 저장소밖새경로`가 전체 트리 일치, 발행·이력·준비 상태·연결 예산을 확인하고 파일 단위 패치를 생성한다. 요청은 `key, head, current, next, lease` 다섯 키만 받는다. `head`는 인프라 main 전체 SHA, `current`는 현재 값(최초는 null), `next`는 발행 기록 또는 변경 값, `lease`는 현재 수명 주기 표의 해시다. 출력은 `summary.json`, `change.patch`, `PR.md`다. 임시 사본에 `git apply --check`와 재적용, 전체 렌더링까지 수행한다.
+5. 독립 검토자가 먼저 [승인표](approval.json)만 별도 PR로 반영한다. 공개 필드는 `environment, region, account, tenants, issued, expires, approved, publications, availableModels, key, next, delta, rollback`으로 제한한다. `delta`는 파일별 이전·이후 텍스트 쌍의 해시다. `rollback`은 null 또는 직전 정상값 `next`와 검토한 역방향 해시 `delta`다. `summary.json`의 `rollbackDelta`와 대조한다. 최초 배포에 정상 이력이 없으면 자동 복구를 승인할 수 없다. 승인 입력과 요청을 한 PR에서 바꾸지 않는다.
+6. 별도 승인 반영 뒤 두 브랜치를 갱신하고 새 SHA와 증빙으로 요청을 다시 준비한다. `recheck --input 패치디렉터리`가 승인된 차이와 저장소·실행·수명 주기를 다시 대조한다. 이 단계가 성공한 패치만 작업 PR로 검토한다. 작업 브랜치에서 `develop`으로 Squash Merge 후 별도 `develop → main` 전체 diff를 검토하고 Merge Commit으로 반영한다. 매 병합 직전 보호된 실행자가 최신 참조·독립 승인·만료·작업 잠금을 재확인한다. PR 코드가 자체 검증을 통과한 것만으로 운영 권한을 주지 않는다. 미배포 변경이 있으면 먼저 담당자가 분리한다.
+
+### 증빙 형식
+
+[재현용 입력 생성기](../scripts/gitops/rehearsal.py)의 `state`, `record`, `sample`은 필드 구조를 보여 준다. 모의 환경의 계정·버전·응답·가용성은 운영에 사용할 수 없다. 운영 데이터는 요청과 분리하고 비밀값을 넣지 않는다.
+
+| 외부 기록 | 필수 내용 |
+| --- | --- |
+| 대상과 시점 | `environment=demo`, `account`, `region`, `tenants`, `head`, `tree`, 유효 기간 `issued ≤ 현재 UTC Unix 초 < expires` |
+| 승인·발행 | `approved`의 키별 허용값 해시·저장소·모듈·목적지·ECR 키, `publications`의 값 해시별 실행·SHA·URI·digest·불변성·가용성·유효 기간 |
+| 운영 준비 | `prepared`의 단위별 네트워크·용량·계정·Secret·이전 등록, `db`의 실측 연결 예산, 보호·접근·전체 동기화·직렬화 보장, `inProgress`와 `consumed` |
+| 상태와 판정 | `lifecycle`의 지자체별 현재 작업·중단·철거 기록, `history`의 대상별 순서·버전·성공/실패·증빙, `observations`의 인프라 SHA별 관측 해시 |
+
+모든 해시는 UTF-8 JSON을 키 정렬, 공백 없는 구분자, 비ASCII 문자 그대로 직렬화한 뒤 SHA-256으로 구한다. `tree`는 관리 경로의 파일명→본문 표를 사용한다. 전체 Git 트리 동등성도 별도로 확인한다. 값 복제·임의 편집으로 운영 증빙을 만들지 않는다.
+
+## Flyway와 용량
+
+- DB를 쓰는 25개 배포 단위는 업무 Pod에서 Flyway를 끈다. `<서비스>-app`과 `<서비스>-flyway`의 ServiceAccount·Secret, 스키마별 `_app`과 `_flyway` 계정을 구분한다. URL과 비밀번호는 외부 공급이다. `<서비스>-runtime`에는 일반 런타임 설정만 허용하고 Flyway 키, 다른 서비스 자격, 기동 명령 재정의는 거부한다. 내부 토큰 해시는 `<서비스>-hashes`로 읽기 전용 마운트한다. Gateway와 웹에는 DB Job이 없다.
+- [전체 동기화 순서](https://argo-cd.readthedocs.io/en/stable/user-guide/sync-waves/)에서 `PreSync` Job이 같은 digest로 `/app`에서 `java -cp 'BOOT-INF/classes:BOOT-INF/lib/*' com.moduta.common.persistence.MigrationApplication`을 실행한다. `SPRING_FLYWAY_URL`은 직접 RDS 주소다. 선택 동기화는 hook을 건너뛸 수 있어 금지한다. 마이그레이션 성공 전 새 버전 기동을 허용하지 않는다.
+- 최대 300초, 자동 재시도 0회다. 성공 Job은 `HookSucceeded` 정책으로 정리되므로 외부 수집기가 UID·revision·digest·로그·적용 이력과 체크섬을 먼저 보존해야 한다. 실패와 시간 초과 시 기존 버전을 유지하고 원인과 실제 DB 상태를 확인한다. 증빙 보존, 이전 Job의 종료·승인된 정리와 중복 부재 확인 후 같은 이름으로 전체 동기화를 다시 검토한다. 무조건 삭제·강제 재기동·자동 DB 역변환은 하지 않는다.
+- DB Pod 50개 × 풀 상한 5개로 기본 250개다. 동시에 바뀌는 단위마다 종료 중 Pod와 surge, Job 연결을 더하고 관리 연결도 남긴다. 모의값은 `250 + (2 + 1) × 5 × N + 2 × N + 10`으로 한 단위 277개, 두 단위 294개다. 실측값이 없거나 300개 또는 승인 동시 수를 초과하면 중단한다. 최초 등록도 전체 일괄 동기화를 피한다.
+
+## 판정과 복구
+
+`judge`는 승인된 인프라 SHA, 전체 동기화 종료, `Synced`와 `Healthy`, 해당 Job과 새 ReplicaSet의 소유 관계, 두 새 Pod의 실제 digest·배치·Ready·응답을 요구한다. 두 Gateway의 서로 다른 Pod UID와 웹·서울·대전 응답도 확인한다. 운영 수집자는 기존 Pod 응답을 배제하고 실제 컨테이너 이미지 ID를 승인 매니페스트 digest로 대조한 뒤 기록한다. 관측 누락·진행 중·불명확한 실패는 수동 확인으로 넘긴다.
+
+- 종료 코드 0은 요청한 단계의 성공이다. 2는 입력, 승인 또는 안전 조건 미충족이다. 3은 검증된 실패에 대한 복구 후보를 준비했다는 뜻이다. `--out`을 지정할 때만 새 디렉터리에 결과를 쓴다.
+- `judge` 또는 `recover`는 같은 키의 최근 실패와 앞선 마지막 검증 성공을 연결한다. 정상 버전의 현재 가용성·승인, 현재 DB 스키마와의 호환성이 확인돼야 한다. DB 복구에는 구버전 Job을 렌더링에서 제외한다. 이미 실행한 SQL을 되감지 않는다. 최초 배포 실패, 호환 불가, 승인 철회, 이력 불명, 복구 실패는 담당자가 개입한다.
+- [복구 절차](../README.md#장애가-발생하면)에 따라 같은 검토·병합 과정을 거쳐 이전 정상값을 새 커밋으로 반영한다. `verify`로 새 revision과 실패·정상 이력의 연결, 전체 건강 상태를 다시 본다. 재귀 복구, 단독 `kubectl rollout undo`, 과거 커밋 강제 이동은 금지한다.
+- [중단과 철거](../docs/deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)는 영속 기록으로 관리한다. 현재 `tenantId/jobId`와 revision, 중단 대상, 철거 이력, 실행 중 작업을 시작 시점과 출력 직전에 대조한다. 중단은 해당 작업만 막고 철거는 새 작업까지 막는다. 파일 잠금은 로컬 출력만 보호한다. 실제 Git 쓰기와 병합까지 같은 지자체의 배포·중단·철거를 직렬화하고 늦은 PR과 재시도, 기존 자동 동기화의 재생성을 막는 별도 통제가 필요하다. 차단·진행 작업 정리·보존 검증 전에는 철거 완료를 회신하지 않는다. 이벤트 발행과 자원 삭제는 수행하지 않는다.
+- [시험일 종료와 복원](../README.md#시험일별-종료와-복원) 시 배포 요청과 동기화를 먼저 멈춘다. 기존 복제본·확장·버전과 미처리 이벤트를 기록하고 다음 날 실제 상태와 증빙을 재확인한 뒤 단계별로 재개한다.
+
+## 복구 모의 시험
+
+로컬 검사 환경에서 아래를 실행한다. `--lab`은 임시 디렉터리의 명시적 모의 입력만 받는다. 현재 작업 트리와 Git 인덱스는 바꾸지 않는다.
+
+```sh
+set -eu
+tmp="$(mktemp -d)"
+ops() { python3 -B scripts/gitops/cli.py "$@"; }
+ops example --key image:seoul/rental-regional --out "$tmp/a"
+ops register --lab "$tmp/a" --unit seoul/rental-regional --enable --out "$tmp/preview"
+ops prepare --lab "$tmp/a" --input "$tmp/a/request.json" --out "$tmp/deploy"
+ops recheck --lab "$tmp/a" --input "$tmp/deploy"
+ops simulate --lab "$tmp/a" --input "$tmp/deploy" --failure --out "$tmp/b"
+code=0
+ops judge --lab "$tmp/b" --input "$tmp/b/observation.json" --out "$tmp/back" || code=$?
+test "$code" = 3
+ops recheck --lab "$tmp/b" --input "$tmp/back"
+ops simulate --lab "$tmp/b" --input "$tmp/back" --out "$tmp/c"
+ops verify --lab "$tmp/c" --input "$tmp/c/observation.json"
+```
+
+`base:rental-regional`은 양쪽 지역의 종료 유예 시간, `route:001`은 서울 이력 조회 경로, `image:ai/average`와 `image:ai/models`는 각각 AI 이미지, `model:seoul`은 서울 모델만 바꾸는 연습이다. 모의 출력과 패치는 검토용이며 실제 배포 PR에 사용하지 않는다.

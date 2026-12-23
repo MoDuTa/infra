@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: central-statistics
+  namespace: argocd
+spec:
+  project: moduta-central
+  source:
+    repoURL: https://github.com/MoDuTa/infra.git
+    targetRevision: main
+    path: kubernetes/common/statistics
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: central
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+      allowEmpty: false
+    syncOptions:
+    - FailOnSharedResource=true
