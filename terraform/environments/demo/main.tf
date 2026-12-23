@@ -90,15 +90,20 @@ module "ecr" {
   untagged_expiry_days = var.ecr.untagged_expiry_days
 }
 
+module "github_ecr_approvals" {
+  source = "./github-ecr-approvals"
+}
+
 module "github_ecr_publisher" {
   source = "../../modules/github-oidc-ecr"
   count  = var.github_ecr_publisher != null && var.ecr != null ? 1 : 0
 
-  aws_account_id         = var.aws_account_id
-  create_provider        = try(var.github_ecr_publisher.create_provider, false)
-  existing_provider_arn  = try(var.github_ecr_publisher.existing_provider_arn, null)
-  services_by_repository = var.github_ecr_publisher.services_by_repository
-  repository_arns        = { for key, repo in module.ecr[0].repositories : key => repo.arn }
+  aws_account_id                  = var.aws_account_id
+  create_provider                 = try(var.github_ecr_publisher.create_provider, false)
+  existing_provider_arn           = try(var.github_ecr_publisher.existing_provider_arn, null)
+  approved_services_by_repository = module.github_ecr_approvals.approved_services_by_repository
+  services_by_repository          = var.github_ecr_publisher.services_by_repository
+  repository_arns                 = { for key, repo in module.ecr[0].repositories : key => repo.arn }
 
   reserved_role_arns = concat(
     var.eks == null ? [] : [var.eks.admin_role_arn],

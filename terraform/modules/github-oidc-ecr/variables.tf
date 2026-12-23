@@ -43,8 +43,34 @@ variable "repository_arns" {
   }
 }
 
+variable "approved_services_by_repository" {
+  description = "발행 요청과 별도로 검토한 저장소별 서비스 키의 허용 범위"
+  type        = map(list(string))
+  nullable    = false
+
+  validation {
+    condition = alltrue([for repo, services in var.approved_services_by_repository :
+      contains(keys(local.repository_ids), repo) && try(
+        length(services) > 0 && alltrue([for service in services :
+          can(regex("^[a-z0-9]+(-[a-z0-9]+)*$", service)) && length("moduta/demo/${service}") <= 256
+        ]), false
+      )
+    ])
+    error_message = "승인표에는 지원하는 GitHub 저장소와 유효한 ECR 서비스 키를 저장소별로 하나 이상 지정하세요."
+  }
+
+  validation {
+    condition = try(
+      length(flatten(values(var.approved_services_by_repository))) ==
+      length(distinct(flatten(values(var.approved_services_by_repository)))),
+      false
+    )
+    error_message = "승인표에서 한 서비스 키를 중복 등록하거나 여러 저장소에 승인할 수 없습니다."
+  }
+}
+
 variable "services_by_repository" {
-  description = "승인한 GitHub 저장소 전체 이름과 해당 저장소에서 발행할 ECR 서비스 키 목록"
+  description = "GitHub 저장소별로 실제 발행 권한을 요청한 ECR 서비스 키 목록"
   type        = map(list(string))
   nullable    = false
 
@@ -65,9 +91,17 @@ variable "services_by_repository" {
   }
 
   validation {
-    condition = (
+    condition = alltrue([for repo, requested in var.services_by_repository :
+      try(length(setsubtract(requested, lookup(var.approved_services_by_repository, repo, []))) == 0, false)
+    ])
+    error_message = "발행 요청의 모든 서비스 키가 해당 GitHub 저장소에 승인되어야 합니다. 다른 저장소의 키를 사용할 수 없습니다."
+  }
+
+  validation {
+    condition = try(
       length(flatten(values(var.services_by_repository))) ==
-      length(distinct(flatten(values(var.services_by_repository))))
+      length(distinct(flatten(values(var.services_by_repository)))),
+      false
     )
     error_message = "한 서비스 키는 하나의 GitHub 저장소에 한 번만 배정할 수 있습니다."
   }

@@ -6,6 +6,10 @@
 
 ## 승인과 입력
 
+1. **승인 범위** — 서비스 담당자와 인프라 담당자가 GitHub 저장소, 이미지 소유권, ECR 서비스 키를 대조한다. [demo 승인표](../../environments/demo/github-ecr-approvals/outputs.tf)의 `approved_services_by_repository`만 별도 코드 리뷰로 변경한다. 이 모듈은 입력 변수가 없고 승인 데이터만 반환한다. 현재 승인표는 `{}`이다. 승인표에 키를 추가해도 역할이나 정책이 생기지 않는다.
+2. **발행 요청** — 승인 후 운영자는 `github_ecr_publisher.services_by_repository`에 필요한 키만 요청한다. 승인표는 요청 객체나 tfvars로 변경할 수 없다. 요청을 받는 demo와 발행 모듈에서 저장소별 승인 범위를 검사한다. ECR에 있는 키라도 다른 저장소 소유이거나 미승인이면 요청 전체를 거부한다. 승인표와 요청 각각에서 같은 키를 여러 번 등록할 수 없다.
+3. **권한 확인** — 실제 요청이 승인 범위의 일부라면 그 부분만 정책과 출력에 반영한다. 예를 들어 중앙·지역 이미지가 모두 승인된 backend가 지역 이미지만 요청하면 `rental-regional`의 ARN 하나만 발행 대상이다. `ecr.services`는 저장소 목록이며 승인 근거로 쓰지 않는다.
+
 계정 담당자가 [IAM OIDC 공급자](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html) 목록에서 같은 계정의 `https://token.actions.githubusercontent.com` 등록 여부와 소유자를 먼저 확인한다. 역할별로 서비스 담당자와 GitHub 저장소, ECR 키, 발행 워크플로, 복구 담당자를 확정한다.
 
 | 선택 | 필요한 확인 |
@@ -13,7 +17,7 @@
 | 기존 공급자 재사용 | `existing_provider_arn`에 승인된 같은 계정의 정확한 ARN을 넣는다. 실제 발급자, STS audience와 공유 범위를 대조한다. 이 모듈은 ARN만 참조하며 가져오기, 변경, 삭제를 하지 않는다. |
 | 새 공급자 한 개 생성 | 해당 URL이 계정에 없고 생성을 승인한 경우에만 `create_provider = true`를 지정하고 기존 ARN을 생략한다. audience는 `sts.amazonaws.com`만 등록한다. 지문을 고정하거나 Terraform에서 외부 인증서를 조회하지 않는다. |
 
-아래는 기존 공급자를 재사용하는 **가상 입력**이다. 숫자 0으로 채운 계정과 서비스 조합은 예시다. 발행이 승인된 실제 매핑은 없다.
+아래는 [모의 승인표](../../environments/demo/tests/github-oidc-ecr.tftest.hcl)와 기존 공급자를 가정한 **가상 입력**이다. 현재 비어 있는 demo 승인표로는 이 요청이 거부된다.
 
 ```hcl
 ecr = {
@@ -23,7 +27,7 @@ ecr = {
 github_ecr_publisher = {
   existing_provider_arn = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com"
   services_by_repository = {
-    "MoDuTa/backend"    = ["rental-central", "rental-regional"]
+    "MoDuTa/backend"    = ["rental-regional"]
     "MoDuTa/admin-web"  = ["web"]
     "MoDuTa/ai-backend" = ["inference"]
   }
@@ -32,7 +36,7 @@ github_ecr_publisher = {
 
 - 서비스 키는 [ECR 모듈](../ecr/)에 존재해야 한다. 목록은 비워 둘 수 없으며 같은 키를 두 번 지정하거나 다른 발행 역할과 공유할 수 없다. backend는 한 역할에 승인한 여러 이미지를 묶는다. 중앙 Rental과 지역 Rental은 별도 이미지이고 서울·대전은 같은 지역 이미지를 사용한다. Kubernetes Service 이름 `rental`로 키를 추론하거나 기존 ECR을 개명하지 않는다.
 - `demo`는 `module.ecr[0].repositories`에서 ARN을 전달한다. 계정, 서울 리전과 `moduta/demo/<서비스 키>` 경로를 대조한다. 역할과 정책의 Terraform 주소는 GitHub 저장소 전체 이름을 사용한다. ARN이 결정되기 전에도 서비스 키를 검증할 수 있다.
-- `github_ecr_publisher["MoDuTa/backend"]` 출력에는 `role_arn`과 승인된 `repository_arns`만 담긴다. 계정 내 기존 역할과의 충돌을 먼저 확인한다. EKS 관리자·워커·CNI·클러스터 및 Controller 역할은 재사용하지 않는다.
+- `github_ecr_publisher["MoDuTa/backend"]` 출력에는 `role_arn`과 검증을 통과한 요청의 `repository_arns`만 담긴다. 계정 내 기존 역할과의 충돌을 먼저 확인한다. EKS 관리자·워커·CNI·클러스터 및 Controller 역할은 재사용하지 않는다.
 
 ## 신뢰와 권한 경계
 
@@ -60,9 +64,9 @@ done
 ## 권한 회수
 
 1. 해당 발행 Job과 대기 중인 재시도를 중지한다. 이미 발급한 세션의 만료와 [긴급 회수 필요성](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_revoke-sessions.html)을 확인한다. 다른 역할이 사용하는 계정 공유 공급자를 삭제해 회수하지 않는다.
-2. 승인 목록에서 해당 키만 빼고 그 역할의 마지막 키라면 GitHub 저장소 항목을 제거한다. `ecr.services`는 유지한다. 승인된 변경 검토에서 대상 정책 축소 또는 해당 역할·정책 삭제만 예상하며 나머지 역할, 공급자와 ECR이 유지되는지 확인한다. 다른 역할에 키를 넘길 때는 기존 권한 회수와 거부 확인을 먼저 마친다.
+2. 발행 요청에서 해당 키를 먼저 빼고 그 역할의 마지막 키라면 요청에서 GitHub 저장소 항목을 제거한다. `ecr.services`는 유지한다. 대상 정책 축소 또는 해당 역할·정책 삭제만 계획되고 나머지 역할, 공급자와 ECR이 유지되는지 확인한다. 승인표만 먼저 줄이면 기존 요청 전체가 검증에서 차단되어 실제 권한이 남을 수 있다.
 3. 전체 마지막 역할까지 회수할 때 외부 공급자 재사용 모드에서는 `github_ecr_publisher = null`로 되돌린다. 직접 생성한 경우에는 이 변경이 공급자 삭제를 포함해 [prevent_destroy](https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle)로 차단된다. 계정 담당자가 공유 사용처와 상태 백업을 확인하고, 공급자를 보존하는 별도 관리 이관을 승인·완료한 뒤 역할만 제거한다. 관리 모드를 단순 전환하거나 보호 설정과 모듈 코드를 삭제하지 않는다.
-4. 회수한 경로의 접근 거부와 나머지 승인 역할의 정상 동작을 재확인한다. 저장소 자체 폐기는 별도 [ECR 정리 절차](../ecr/README.md#보존과-정리)를 따른다.
+4. 승인된 회수 작업 후 해당 경로의 접근 거부와 나머지 역할의 정상 동작을 확인한다. 재요청을 막으려면 별도 리뷰로 승인표에서도 키를 제거한다. 담당 저장소가 바뀌면 회수와 거부 확인 후 승인표의 소유자를 변경하고 새 소유자가 요청한다. 저장소 자체 폐기는 별도 [ECR 정리 절차](../ecr/README.md#보존과-정리)를 따른다.
 
 ## 승인 후 시험
 
@@ -70,5 +74,5 @@ done
 
 - **발행 Job** — [GitHub와 AWS의 OIDC 구성](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws)을 검토한다. 보호된 `main`의 `push`에만 연결하고 발행 Job에만 토큰 발급 권한을 준다. main subject만으로 특정 워크플로, 이벤트, 리뷰 완료나 이미지 내용을 증명할 수 없다. 워크플로 변경을 검토하고 `pull_request_target`, 신뢰할 수 없는 PR 코드·산출물, 임의 ref 체크아웃을 차단한다. 인프라 PR 검증에는 발행 권한이 없다.
 - **STS** — 승인한 저장소와 main의 조합만 역할을 얻는지 확인한다. 다른 저장소·포크, 잘못된 audience·ID, develop·기능 브랜치·태그, 일반 PR 및 environment subject는 거부돼야 한다. 실제 토큰과 임시 자격 증명을 로그에 남기지 않는다.
-- **ECR** — 승인한 ARN의 발행과 확인을 시험한다. 다른 역할의 저장소, 미승인 ARN, 삭제·정책 변경·역할 전환과 S3 접근 거부를 점검한다. 저장소 정책과 추가 연결 정책 등 별도 권한도 대조한다.
+- **ECR** — 요청한 ARN의 발행과 확인을 시험한다. 승인했으나 요청에서 제외한 키, admin-web과 ai-backend의 상대 저장소, 미승인 ARN, 삭제·정책 변경·역할 전환과 S3 접근 거부를 점검한다. 저장소 정책과 추가 연결 정책 등 별도 권한도 대조한다.
 - **태그와 복구** — 불변성은 기존 태그 덮어쓰기를 막는다. 최초 `latest`나 임의 태그는 IAM과 불변성만으로 차단되지 않는다. 후속 발행 단계에서 전체 커밋 SHA만 허용하고 재시도 시 동일 digest를 확인한다. 다르면 중단한다. SHA·digest·검사 결과와 직전 승인 digest를 보존한다. 복구는 이전 승인 이미지 참조로 되돌리는 별도 변경으로 검증한다. S3 모델 발행과 GitOps PR 자동화, Argo CD 동기화는 후속 작업이다.

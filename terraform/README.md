@@ -62,7 +62,7 @@ model_s3 = {
 
 ### 이미지 발행 권한과 후속 GitOps 연동
 
-demo의 `github_ecr_publisher`는 기본 `null`이며 ECR 단독 구성에서는 역할을 만들지 않는다. EKS 없이도 [저장소별 승인 목록과 공급자 선택](modules/github-oidc-ecr/README.md#승인과-입력)으로 활성화할 수 있다. 같은 계정의 기존 공급자 ARN을 재사용하거나, 공급자가 없을 때만 명시적으로 한 개를 생성한다. 역할별 출력은 역할 ARN과 승인된 ECR ARN으로 제한한다. [권한 회수](modules/github-oidc-ecr/README.md#권한-회수)와 ECR 삭제를 별도로 검토한다.
+demo의 `github_ecr_publisher`는 기본 `null`이며 ECR 단독 구성에서는 역할을 만들지 않는다. EKS와 독립적으로 [demo 승인표](environments/demo/github-ecr-approvals/outputs.tf)를 코드 리뷰로 관리한다. 현재 승인표는 비어 있다. [발행 요청](modules/github-oidc-ecr/README.md#승인과-입력)은 해당 GitHub 저장소에 승인된 ECR 키의 일부 또는 전부만 지정할 수 있다. 같은 계정의 기존 공급자 ARN을 재사용하거나, 공급자가 없을 때만 명시적으로 한 개를 생성한다. 역할별 출력은 역할 ARN과 실제 요청한 ECR ARN으로 제한한다. [권한 회수](modules/github-oidc-ecr/README.md#권한-회수)와 ECR 삭제를 별도로 검토한다.
 
 | 주체 | 허용 범위와 배포 방식 |
 | --- | --- |

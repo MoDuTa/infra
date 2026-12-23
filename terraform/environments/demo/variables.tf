@@ -126,6 +126,14 @@ variable "github_ecr_publisher" {
     )
     error_message = "공급자 선택과 services_by_repository의 저장소별 문자열 목록만 지정하세요. 임의 신뢰 조건과 정책은 허용하지 않습니다."
   }
+
+  validation {
+    condition = var.github_ecr_publisher == null ? true : try(alltrue([
+      for repo, requested in var.github_ecr_publisher.services_by_repository :
+      length(setsubtract(requested, lookup(module.github_ecr_approvals.approved_services_by_repository, repo, []))) == 0
+    ]), false)
+    error_message = "demo의 발행 요청에 미승인 저장소 또는 서비스 키가 있습니다. 저장소별 승인표를 확인하세요."
+  }
 }
 
 variable "model_s3" {

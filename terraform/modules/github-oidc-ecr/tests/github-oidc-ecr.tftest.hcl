@@ -15,6 +15,12 @@ variables {
     inference       = "arn:aws:ecr:ap-northeast-2:000000000000:repository/moduta/demo/inference"
     unused          = "arn:aws:ecr:ap-northeast-2:000000000000:repository/moduta/demo/unused"
   }
+  # 승인 데이터는 요청과 독립된 모의 입력이다.
+  approved_services_by_repository = {
+    "MoDuTa/backend"    = ["rental-central", "rental-regional"]
+    "MoDuTa/admin-web"  = ["web"]
+    "MoDuTa/ai-backend" = ["inference"]
+  }
   services_by_repository = {
     "MoDuTa/backend"    = ["rental-regional", "rental-central"]
     "MoDuTa/admin-web"  = ["web"]
@@ -109,6 +115,207 @@ run "reject_mismatched_claims" {
   }
 }
 
+run "publish_only_requested_subset" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/backend" = ["rental-regional"] }
+  }
+  assert {
+    condition = (
+      length(aws_iam_role.publisher) == 1 && length(aws_iam_role_policy.publish) == 1 &&
+      length(output.publishers) == 1 &&
+      output.publishers["MoDuTa/backend"].repository_arns == {
+        rental-regional = "arn:aws:ecr:ap-northeast-2:000000000000:repository/moduta/demo/rental-regional"
+      } &&
+      jsondecode(aws_iam_role_policy.publish["MoDuTa/backend"].policy).Statement[1].Resource == [
+        "arn:aws:ecr:ap-northeast-2:000000000000:repository/moduta/demo/rental-regional"
+      ]
+    )
+    error_message = "승인된 중앙 이미지와 다른 역할의 ARN까지 발행 정책이나 출력에 포함하면 안 됩니다."
+  }
+}
+
+# 키가 모두 존재하는 상태에서 승인표를 고정하고 발행 요청만 변경한다.
+run "reject_swapped_targets" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["inference"], "MoDuTa/ai-backend" = ["web"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_web_publishing_inference" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["inference"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_inference_publishing_web" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/ai-backend" = ["web"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_backend_publishing_web" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/backend" = ["web"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_backend_publishing_inference" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/backend" = ["inference"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_mixed_request" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/backend" = ["rental-central", "web"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_unapproved_key_in_existing_ecr" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/backend" = ["unused"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_no_approvals" {
+  command = plan
+  variables {
+    approved_services_by_repository = {}
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_missing_repository_approval" {
+  command = plan
+  variables {
+    approved_services_by_repository = { "MoDuTa/backend" = ["rental-central", "rental-regional"], "MoDuTa/admin-web" = ["web"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
+run "reject_duplicate_approval" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = ["rental-central", "rental-regional", "rental-central"]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_shared_approval" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = ["rental-central", "rental-regional", "web"]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_null_approval_list" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = null
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_null_approval_key" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = [null]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_empty_approval_list" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = []
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_empty_approval_key" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = [""]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_wildcard_approval" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = ["*"]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_unknown_approval_repository" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/infra"     = ["unused"]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
+run "reject_noncanonical_approval" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/admin-web" = ["web"] }
+    approved_services_by_repository = {
+      "MoDuTa/admin-web" = ["web"]
+      "MoDuTa/backend"   = ["Rental-Regional"]
+    }
+  }
+  expect_failures = [var.approved_services_by_repository]
+}
+
 run "reject_bad_account" {
   command = plan
   variables {
@@ -197,6 +404,14 @@ run "reject_null_list" {
   expect_failures = [var.services_by_repository]
 }
 
+run "reject_mixed_null_request" {
+  command = plan
+  variables {
+    services_by_repository = { "MoDuTa/backend" = null, "MoDuTa/admin-web" = ["web"] }
+  }
+  expect_failures = [var.services_by_repository]
+}
+
 run "reject_null_key" {
   command = plan
   variables {
@@ -208,7 +423,8 @@ run "reject_null_key" {
 run "reject_unknown_key" {
   command = plan
   variables {
-    services_by_repository = { "MoDuTa/backend" = ["missing"] }
+    repository_arns        = { web = "arn:aws:ecr:ap-northeast-2:000000000000:repository/moduta/demo/web" }
+    services_by_repository = { "MoDuTa/backend" = ["rental-regional"] }
   }
   expect_failures = [var.services_by_repository]
 }
@@ -224,7 +440,7 @@ run "reject_wildcard" {
 run "reject_duplicate_service" {
   command = plan
   variables {
-    services_by_repository = { "MoDuTa/backend" = ["web", "web"] }
+    services_by_repository = { "MoDuTa/backend" = ["rental-central", "rental-central"] }
   }
   expect_failures = [var.services_by_repository]
 }
@@ -240,7 +456,7 @@ run "reject_shared_service" {
 run "reject_case_collision" {
   command = plan
   variables {
-    services_by_repository = { "MoDuTa/backend" = ["inference"], "moduta/BACKEND" = ["web"] }
+    services_by_repository = { "MoDuTa/backend" = ["rental-central"], "moduta/BACKEND" = ["rental-regional"] }
   }
   expect_failures = [var.services_by_repository]
 }
@@ -364,6 +580,6 @@ run "revoke_inference_and_narrow_backend" {
         "arn:aws:ecr:ap-northeast-2:000000000000:repository/moduta/demo/rental-regional"
       ]
     )
-    error_message = "일부 권한 회수 시 공유 공급자와 나머지 역할을 유지하고 승인 목록에서 뺀 ARN을 정책에서 제거해야 합니다."
+    error_message = "일부 권한 회수 시 공유 공급자와 나머지 역할을 유지하고 요청 목록에서 뺀 ARN을 정책에서 제거해야 합니다."
   }
 }

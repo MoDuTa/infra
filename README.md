@@ -187,7 +187,7 @@ patches:
 
 [서비스별 Private ECR과 AI 모델 전용 S3](terraform/README.md#이미지와-모델-저장소-활성화)의 Terraform 코드와 모의 검사를 구현했습니다. 두 저장소는 EKS와 독립적으로 선택할 수 있습니다. S3 모델 버킷은 Terraform 상태 버킷과 분리합니다. 승인 전에는 실제 저장소를 생성하지 않습니다.
 
-서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 기본값이 `null`입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 명시한 ECR 서비스 키로 제한합니다. AI 역할은 추론 서버 이미지용입니다. 중앙 Rental과 지역 Rental은 별도 이미지이며 서울·대전은 지역 이미지를 공유합니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
+서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 기본값이 `null`입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)에서 허용한 키 중 실제로 요청한 키로 제한합니다. 현재 승인표는 비어 있습니다. AI 역할은 추론 서버 이미지용입니다. 중앙 Rental과 지역 Rental은 별도 이미지이며 서울·대전은 지역 이미지를 공유합니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
 
 아래 발행·배포 자동화는 후속 작업입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
 

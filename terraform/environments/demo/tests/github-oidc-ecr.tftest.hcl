@@ -11,6 +11,19 @@ variables {
   ecr                = { services = ["rental-central", "rental-regional", "web", "inference"] }
 }
 
+# 테스트에서만 승인 데이터를 교체한다. ECR과 발행 모듈은 실제 구성을 평가한다.
+override_module {
+  target          = module.github_ecr_approvals
+  override_during = plan
+  outputs = {
+    approved_services_by_repository = {
+      "MoDuTa/backend"    = ["rental-central", "rental-regional"]
+      "MoDuTa/admin-web"  = ["web"]
+      "MoDuTa/ai-backend" = ["inference"]
+    }
+  }
+}
+
 # ARN은 모의 적용 때만 주어진다. 계획 시점에는 저장소 키로 역할과 정책을 구분한다.
 override_resource {
   target = module.ecr[0].aws_ecr_repository.this["rental-central"]
@@ -46,8 +59,11 @@ run "disabled_by_default" {
 run "ecr_does_not_grant_access" {
   command = plan
   assert {
-    condition     = length(output.ecr.repositories) == 4 && length(module.github_ecr_publisher) == 0 && output.github_ecr_publisher == null
-    error_message = "ECR을 만들더라도 발행 권한은 별도 승인이 필요합니다."
+    condition = (
+      length(module.github_ecr_approvals.approved_services_by_repository) == 3 &&
+      length(output.ecr.repositories) == 4 && length(module.github_ecr_publisher) == 0 && output.github_ecr_publisher == null
+    )
+    error_message = "ECR과 승인표가 있어도 요청이 없을 때는 발행 권한을 만들면 안 됩니다."
   }
 }
 
@@ -98,6 +114,101 @@ run "reject_service_key_coercion" {
     }
   }
   expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_approval_injection" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider                 = true
+      services_by_repository          = { "MoDuTa/admin-web" = ["web"] }
+      approved_services_by_repository = { "MoDuTa/admin-web" = ["web", "inference"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_swapped_targets" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/admin-web" = ["inference"], "MoDuTa/ai-backend" = ["web"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_web_publishing_inference" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/admin-web" = ["inference"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_inference_publishing_web" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/ai-backend" = ["web"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_backend_publishing_web" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/backend" = ["web"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_backend_publishing_inference" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/backend" = ["inference"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_reject_mixed_request" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/backend" = ["rental-central", "web"] }
+    }
+  }
+  expect_failures = [var.github_ecr_publisher]
+}
+
+run "demo_request_subset_before_arns_exist" {
+  command = plan
+  variables {
+    github_ecr_publisher = {
+      create_provider        = true
+      services_by_repository = { "MoDuTa/backend" = ["rental-regional"] }
+    }
+  }
+  assert {
+    condition = (
+      length(output.github_ecr_publisher) == 1 &&
+      toset(keys(output.github_ecr_publisher["MoDuTa/backend"].repository_arns)) == toset(["rental-regional"])
+    )
+    error_message = "ARN이 확정되기 전에도 요청한 지역 이미지만 포함해야 합니다."
+  }
 }
 
 run "plan_without_known_arns_or_eks" {
