@@ -40,7 +40,7 @@ helm template admin-web charts/admin-web
 서울·대전은 서비스 대상 지자체입니다. **팀원 개인 AWS 프리티어 계정은 사용하지 않습니다.** 계정·리전·Terraform 상태 설정은 [환경별로 분리](terraform/README.md#환경별-네트워크와-활성화)합니다.
 
 - **sandbox**는 시드니(`ap-southeast-2`) 설정으로 로컬 정적 검사와 `mock_provider` 테스트만 실행합니다. 계정 발급·연결, S3 백엔드 구축, AWS 자원 생성과 배포는 하지 않습니다. [운영 방침과 코드상 제약](terraform/README.md#sandbox-검증-경계)을 구분합니다.
-- **demo**만 교육기관의 AWS 사용 승인 후 서울(`ap-northeast-2`)에서 구축·통합·부하·복구 시험을 진행합니다. 두 환경의 IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka와 demo의 `alb_controller`는 기본 비활성입니다.
+- **demo**만 교육기관의 AWS 사용 승인 후 서울(`ap-northeast-2`)에서 구축·통합·부하·복구 시험을 진행합니다. 두 환경의 IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka와 demo의 `alb_controller`와 `github_ecr_publisher`는 기본 비활성입니다.
 
 [정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
 
@@ -186,6 +186,8 @@ patches:
 ## 서버와 AI 모델 배포
 
 [서비스별 Private ECR과 AI 모델 전용 S3](terraform/README.md#이미지와-모델-저장소-활성화)의 Terraform 코드와 모의 검사를 구현했습니다. 두 저장소는 EKS와 독립적으로 선택할 수 있습니다. S3 모델 버킷은 Terraform 상태 버킷과 분리합니다. 승인 전에는 실제 저장소를 생성하지 않습니다.
+
+서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 기본값이 `null`입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)에서 허용한 키 중 실제로 요청한 키로 제한합니다. 현재 승인표는 비어 있습니다. AI 역할은 추론 서버 이미지용입니다. 중앙 Rental과 지역 Rental은 별도 이미지이며 서울·대전은 지역 이미지를 공유합니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
 
 아래 발행·배포 자동화는 후속 작업입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
 

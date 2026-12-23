@@ -8,7 +8,7 @@
 
 GitHub Actions는 [PR 규칙](../.github/workflows/pr-rules.yml)과 [인프라 CI](#인프라-ci)를 실행하고, 관리자 웹 차트나 해당 워크플로 변경 시 [Helm 검증](../.github/workflows/admin-web-helm.yml)을 수행합니다. [기존 차트](../charts/admin-web/)는 검증용으로 보존합니다.
 
-아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 기본 비활성입니다. demo 전용 Controller 권한도 기본 비활성입니다. Controller와 공유 내부 ALB용 Ingress의 Kustomize 구성은 로컬에서 검증하며 실제 구축은 승인 대기입니다. 애플리케이션 배포 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
+아래 트리는 **구현 예정인 경로를 포함한 설계도**입니다. [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](../terraform/README.md)를 구현했습니다. 두 환경 모두 IAM·EKS, ECR, 모델 S3, RDS, Redis와 Kafka는 기본 비활성입니다. demo 전용 Controller와 GitHub OIDC 이미지 발행 권한도 기본 비활성입니다. Controller와 공유 내부 ALB용 Ingress의 Kustomize 구성은 로컬에서 검증하며 실제 구축은 승인 대기입니다. 애플리케이션 배포 구성, ECR 등록 자동화, Argo CD Application과 배포 스크립트는 후속 작업입니다.
 
 ```text
 MoDuTa/infra/
@@ -17,6 +17,7 @@ MoDuTa/infra/
 │   ├── environments/
 │   │   ├── sandbox/
 │   │   └── demo/
+│   │       └── github-ecr-approvals/
 │   └── modules/
 │       ├── network/
 │       ├── iam/
@@ -28,6 +29,7 @@ MoDuTa/infra/
 │       ├── redis/
 │       ├── kafka/
 │       ├── ecr/
+│       ├── github-oidc-ecr/
 │       └── s3/
 ├── kubernetes/
 │   ├── common/
@@ -73,7 +75,7 @@ MoDuTa/infra/
 | `terraform/modules/` 하위 | 맡는 자원과 검증 기준 |
 | --- | --- |
 | [`network/`](../terraform/modules/network/README.md) | VPC 1개, 두 AZ의 서브넷 6개와 기본 SG를 관리합니다. sandbox는 라우팅 테이블 3개와 NAT·EIP·S3 Endpoint 각 0개, demo는 테이블 4개와 AZ별 NAT·EIP 각 1개를 구성합니다. demo의 두 워크로드 테이블만 S3 Gateway Endpoint 1개를 공유합니다. |
-| `iam/` | EKS 제어 영역·워커·CNI 역할을 분리합니다. 이미지 발행, 모델 발행, AI 실행 역할은 후속 작업입니다. |
+| `iam/` | EKS 제어 영역·워커·CNI 역할을 분리합니다. 이미지 발행 역할과 분리하며 모델 발행·AI 실행 역할은 후속 작업입니다. |
 | `eks/` | 서울·대전이 공유하는 EKS 1개와 중앙·서울·대전·AI·플랫폼 노드 그룹을 관리합니다. 통합 시 그룹당 워커 1대, 부하 시 최대 2대입니다. |
 | [`alb-controller/`](../terraform/modules/alb-controller/README.md) | demo에 Controller 전용 IAM 역할·정책, Pod Identity 연결과 ALB 전용 SG·통신 규칙을 구성합니다. 중앙 워커의 대상 SG는 `eks/`에서 관리합니다. |
 | `node-access/` | [노드 접근 정책](../terraform/modules/node-access/)은 EKS 전용 SG와 수동 SG를 목적지별로 검증해 RDS·Redis·Kafka의 기존 수신 규칙에 전달합니다. 두 환경의 기본값은 `node_data_access = {}`입니다. |
@@ -82,6 +84,7 @@ MoDuTa/infra/
 | `redis/` | [Redis OSS 한 대](../terraform/modules/redis/)에 TLS와 기존 RBAC 그룹을 연결합니다. 전용 `redis7` 그룹으로 세션·한도 키의 조기 축출을 막습니다. F-TNT-13·D-TNT-14에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 일반 지도·검색 응답을 캐시하지 않으며 대여·구매는 각각 Rental·Billing의 사본으로 판단합니다. |
 | `kafka/` | [공유 Kafka 전용 EC2](../terraform/modules/kafka/) 1대를 EKS 밖의 첫 워크로드 사설 서브넷에 배치합니다. demo는 암호화 gp3 루트 30GiB에 OS·로그·메타데이터를 함께 보관합니다. 설치와 실제 연동은 승인 후 진행합니다. |
 | `ecr/` | [서비스별 Private ECR](../terraform/modules/ecr/)에 태그 불변성, AES256, 기본 푸시 검사와 선택형 미태그 정리를 설정합니다. SHA 검증은 발행 단계에서 담당합니다. |
+| [`github-oidc-ecr/`](../terraform/modules/github-oidc-ecr/) | 서울 demo에만 연결합니다. 기본 `null`이며 EKS와 독립적입니다. GitHub 공급자 하나를 생성하거나 재사용하고, 저장소별 main 역할에 [별도 승인표](../terraform/environments/demo/github-ecr-approvals/outputs.tf) 범위 안에서 요청한 ECR ARN만 연결합니다. |
 | `s3/` | [모델 전용 S3](../terraform/modules/s3/)의 접근 차단·HTTPS·암호화·버전 관리와 모델별 URI를 구성합니다. 백엔드 버킷과 분리하며 Terraform으로 파일을 올리지 않습니다. |
 
 **승인 후 연결 순서** — demo 네트워크·권한과 EKS를 준비하고 cert-manager, Controller와 웹훅 TLS를 확인합니다. 대상 Service를 준비하고 두 Ingress에 같은 ALB 전용 SG와 두 워크로드 서브넷을 지정합니다. [등록 준비 조건](../kubernetes/ingress/README.md)에 따라 대상 그룹 연결을 확인한 뒤 애플리케이션 Pod를 시작합니다. Controller가 ALB·리스너·대상 그룹을 관리합니다. ALB의 수신은 기본 차단합니다. 후속 VPC Origin 연결 시 승인된 출발지에 한해 전용 SG를 변경합니다.
@@ -139,7 +142,7 @@ MoDuTa/infra/
 | `scripts/` | [check-terraform.sh](../scripts/check-terraform.sh)로 Terraform, [check-alb.sh](../scripts/check-alb.sh)로 Controller와 두 Ingress의 연결을 로컬 검증합니다. 향후 `smoke-test.sh`로 롤아웃 완료 후 관리자 웹과 중앙·지역 API 응답을 확인합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
-향후 서버 이미지는 서비스 저장소의 GitHub Actions에서 빌드해 ECR에 발행하고, 모델은 로컬 검증 후 GitHub Actions를 통해 S3에 올립니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
+향후 서버 이미지는 서비스 저장소의 보호된 main에 Push할 때 GitHub Actions에서 빌드해 ECR에 발행하고, 모델은 로컬 검증 후 GitHub Actions를 통해 S3에 올립니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
 
 ## 구현 후 검증
 

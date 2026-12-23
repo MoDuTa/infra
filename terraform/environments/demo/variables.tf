@@ -102,6 +102,40 @@ variable "ecr" {
   }
 }
 
+variable "github_ecr_publisher" {
+  description = "승인된 서비스 저장소별 ECR 발행 권한. null이면 OIDC 공급자와 발행 역할을 구성하지 않습니다."
+  # object 변환 시 알 수 없는 필드가 사라지므로 모듈의 타입 변환 전에 원본 키를 검사한다.
+  type    = any
+  default = null
+
+  validation {
+    condition     = var.github_ecr_publisher == null || var.ecr != null
+    error_message = "이미지 발행 권한을 요청하려면 demo ECR을 활성화하세요."
+  }
+
+  validation {
+    condition = var.github_ecr_publisher == null ? true : try(
+      length(setsubtract(keys(var.github_ecr_publisher), [
+        "create_provider", "existing_provider_arn", "services_by_repository"
+      ])) == 0 &&
+      contains([true, false], try(var.github_ecr_publisher.create_provider, false)) &&
+      can(keys(var.github_ecr_publisher.services_by_repository)) &&
+      alltrue([for services in var.github_ecr_publisher.services_by_repository :
+        can(tolist(services)) && alltrue([for service in services : service != null && service == tostring(service)])
+      ]), false
+    )
+    error_message = "공급자 선택과 services_by_repository의 저장소별 문자열 목록만 지정하세요. 임의 신뢰 조건과 정책은 허용하지 않습니다."
+  }
+
+  validation {
+    condition = var.github_ecr_publisher == null ? true : try(alltrue([
+      for repo, requested in var.github_ecr_publisher.services_by_repository :
+      length(setsubtract(requested, lookup(module.github_ecr_approvals.approved_services_by_repository, repo, []))) == 0
+    ]), false)
+    error_message = "demo의 발행 요청에 미승인 저장소 또는 서비스 키가 있습니다. 저장소별 승인표를 확인하세요."
+  }
+}
+
 variable "model_s3" {
   description = "검증된 AI 모델 전용 S3 구성. null이면 모델 버킷을 생성하지 않습니다."
   type = object({
