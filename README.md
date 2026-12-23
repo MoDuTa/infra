@@ -17,7 +17,9 @@
 
 ## 처음 시작하기
 
-`develop`과 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 실행됩니다. 변경 경로와 관계없이 아래 두 스크립트를 독립적으로 실행합니다. PR의 **Checks**에서 실패한 작업의 로그를 확인하세요.
+`develop` 또는 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 아래 두 스크립트를 독립적으로 실행합니다. PR 대상을 `develop`이나 `main`으로 바꾸면 새 커밋 없이도 새 병합 기준으로 검증합니다.
+
+같은 PR의 새 커밋이나 대상 변경은 이전 검증을 대체합니다. 제목·본문만 수정하면 두 검사를 생략하고 실행 중이거나 대기 중인 검증을 유지합니다. PR의 **Checks**에서 실제 검증 결과를 확인하세요.
 
 [Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
 
