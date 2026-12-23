@@ -136,6 +136,6 @@ run "sandbox_repository_outputs" {
       repository_url = "111111111111.dkr.ecr.ap-southeast-2.amazonaws.com/moduta/sandbox/rental"
       registry_id    = "111111111111"
     }
-    error_message = "sandbox의 실제 발행 대상에 필요한 필드를 서비스 키로 전달하세요."
+    error_message = "sandbox 모의 저장소의 출력 필드를 서비스 키로 전달하세요."
   }
 }

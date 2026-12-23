@@ -13,6 +13,11 @@ output "cluster_security_group_id" {
   value       = aws_eks_cluster.this.vpc_config[0].cluster_security_group_id
 }
 
+output "alb_target_security_group_id" {
+  description = "중앙 워커에 연결한 내부 ALB 대상 SG ID. 비활성 시 null"
+  value       = one(aws_security_group.alb_target[*].id)
+}
+
 output "node_security_group_ids" {
   description = "데이터 접근용 출발지 SG를 연결한 노드 그룹별 전용 SG ID"
   value       = { for role, sg in aws_security_group.node_data : role => sg.id }

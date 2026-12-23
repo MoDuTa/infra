@@ -4,7 +4,7 @@
 
 ## 구현 범위
 
-각 환경 루트의 `ecr` 기본값은 `null`이다. 승인된 환경에서만 입력한다. 모듈은 상위 AWS 공급자의 리전, 계정 제한 및 공통 태그를 상속한다. sandbox는 시드니, demo는 서울이다. 각 서비스에 전용 비공개 저장소 하나와 `Service` 태그를 만든다. 교차 계정 허용 정책, Public ECR, IAM 역할 및 이미지 발행은 구성하지 않는다.
+각 환경 루트의 `ecr` 기본값은 `null`이다. 실제 저장소는 승인을 받은 교육기관 demo에만 만든다. 모듈은 상위 AWS 공급자의 리전, 계정 제한 및 공통 태그를 상속한다. 시드니 설정의 sandbox는 로컬 모의 시험 전용이고 demo는 서울이다. 각 서비스에 전용 비공개 저장소 하나와 `Service` 태그를 만든다. 교차 계정 허용 정책, Public ECR, IAM 역할 및 이미지 발행은 구성하지 않는다.
 
 | 모듈 입력 | 설명 |
 | --- | --- |
@@ -20,7 +20,7 @@
 
 - 저장 데이터는 AES256으로 암호화한다. [태그 불변성](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-tag-mutability.html)은 기존 태그를 덮어쓰는 푸시를 막는다. 처음부터 `latest`를 붙이거나 기존 태그를 삭제한 뒤 재발행하는 행위와 SHA 형식은 통제하지 않는다.
 - [AWS Provider 6.25.0](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ecr/repository.go)의 저장소별 `scan_on_push = true`로 [기본 OS 취약점 검사](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-scanning-basic.html)를 요청한다. [AWS는 이 API 인수를 폐지할 예정](https://docs.aws.amazon.com/AmazonECR/latest/APIReference/API_CreateRepository.html)이다. 레지스트리 전체의 검사 방식·필터나 유료 Inspector 설정을 이 모듈에서 바꾸지 않는다.
-- 승인 후 각 리전의 기존 레지스트리 정책과 필터, 지원 OS, 실제 검사 개시와 `DescribeImageScanFindings` 결과를 확인한다. 이미 고급 검사가 설정된 계정의 비용과 실제 검사 범위도 확인한다. 검사 요청만으로 취약 이미지 배포가 차단되지는 않는다.
+- 승인 후 서울 리전의 기존 레지스트리 정책과 필터, 지원 OS, 실제 검사 개시와 `DescribeImageScanFindings` 결과를 확인한다. 이미 고급 검사가 설정된 계정의 비용과 실제 검사 범위도 확인한다. 검사 요청만으로 취약 이미지 배포가 차단되지는 않는다.
 
 ## 발행과 롤백 설계
 

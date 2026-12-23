@@ -12,7 +12,7 @@ demo의 [v0.45 공개 견적](../../../README.md#비용-관리)은 `cache.t4g.mi
 | `client_security_group_ids` | 서비스 이름과 승인된 SG ID의 맵. 기본 `{}`이며 지정된 SG에서만 TCP 6379를 허용한다. |
 | `eks_cluster_security_group_id` | 환경 EKS의 공용 SG ID. 미사용 시 `null`. 서비스 이름과 무관하게 같은 ID를 수신 규칙 생성 전에 거부한다. |
 | `engine_version` | `"7.0"` 또는 `"7.1"` 필수. 7.1은 제안값이다. 승인 후 [버전](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/engine-versions.html)과 클라이언트 호환성을 확인한다. |
-| `node_type` | demo는 신청 사양으로 제한한다. sandbox는 별도 승인 후 `cache.t3.micro` 또는 `cache.t4g.micro`를 명시한다. [지원 유형](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html)과 비용을 환경별로 재확인한다. |
+| `node_type` | demo는 신청 사양으로 제한한다. sandbox는 로컬 모의 시험에서만 `cache.t3.micro` 또는 `cache.t4g.micro`를 명시한다. [지원 유형](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/CacheNodes.SupportedTypes.html)과 비용은 demo 구축 승인 후 서울 리전에서 재확인한다. |
 | `user_group_id` | 같은 계정·리전에 준비한 Redis OSS 사용자 그룹 한 개. 영문 소문자로 시작하고 소문자·숫자 및 단어 사이의 하이픈으로 최대 40자다. |
 
 환경 출력 `redis`는 `replication_group_id`(예시 `moduta-demo-redis`), `arn`, `primary_endpoint_address`, `port`, `subnet_group_name`, `security_group_id`, `client_security_group_ids`, `transit_encryption_enabled`를 제공한다.

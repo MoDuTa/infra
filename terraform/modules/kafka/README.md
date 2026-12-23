@@ -14,19 +14,19 @@
 
 두 환경에서 `kafka`의 기본값은 `null`이다. 이때 모듈 인스턴스는 0개이며 AMI 조회와 관련 자원 생성이 없고 환경 출력도 `null`이다. 활성화는 EKS·IAM·RDS·Redis·ECR·모델 S3와 독립적이다.
 
-| 구분 | sandbox | demo |
+| 구분 | sandbox · 로컬 모의 검증 전용 | demo · 사용 승인 후 구축 |
 | --- | --- | --- |
 | 리전 | 시드니 `ap-southeast-2` | 서울 `ap-northeast-2` |
-| EC2 | 승인 후 1대, 유형 필수 | `t3.medium` 1대 |
-| gp3 합계 | 승인 용량 필수, AMI 루트 이상 30GiB 이하 | 30GiB 고정 |
+| EC2 | 1대 모의 구성, 유형 필수 | `t3.medium` 1대 |
+| gp3 합계 | 모의 입력 필수, AMI 루트 이상 30GiB 이하 | 30GiB 고정 |
 | 환경의 NAT / EIP / S3 게이트웨이 엔드포인트 | 0 / 0 / 0 | 2 / 2 / 1 |
 
 | 입력 | 제약 |
 | --- | --- |
 | `environment`, `vpc_id`, `subnet_id` | 환경 루트가 환경명, 기존 VPC와 `module.network.workload_subnet_ids[0]`을 전달한다. 계정 제한과 리전, 공통 태그는 환경 공급자를 따른다. |
 | `ami_id` | 리전별 승인 ID 필수. 이름 검색이나 최신 버전 자동 선택을 사용하지 않는다. |
-| `instance_type` | demo는 신청 사양 고정. sandbox는 x86_64와 예산을 고려해 `t3.small`·`t3.medium`으로 후보를 한정했다. 자동 선택이나 무료 제공 가정은 없다. |
-| `volume_size` | 전체 EBS 용량을 GiB 정수로 입력한다. sandbox의 30GiB는 모듈 상한이며 실제 승인은 별도다. |
+| `instance_type` | demo는 신청 사양 고정. sandbox 모의 입력은 `t3.small`·`t3.medium`만 허용한다. |
+| `volume_size` | 전체 EBS 용량을 GiB 정수로 입력한다. sandbox 모의 입력의 상한은 30GiB다. |
 | `client_port` | 현재 TCP 9092만 허용한다. 포트 지정으로 TLS나 인증이 활성화되지는 않는다. |
 | `client_security_group_ids` | 수동 서비스 키 및 승인된 `eks-node-<역할>` 키와 중복 없는 SG ID의 맵. 기본 `{}`로 수신 규칙이 없다. |
 | `eks_cluster_security_group_id` | 환경에서 활성 EKS의 공용 SG를 전달한다. 비활성 시 `null`이다. |
@@ -45,14 +45,14 @@
 
 ### 전체 수신 규칙 대조
 
-**브로커 활성화 전과 SG 변경 직후마다** 배포 담당자가 새로 조회한다. 두 환경의 `kafka` 출력이 `null`이면 비활성으로 기록하고 검사를 통과한 것으로 표시하지 않는다. 활성 구성에서는 `kafka.security_group_id`와 승인된 조회 대상이 일치해야 한다. [모듈 출력](outputs.tf)의 `client_security_group_ids`는 개별 `aws_vpc_security_group_ingress_rule`로 관리하는 규칙만 보여 준다. 계획에 변경이 없어도 미승인 규칙이 남을 수 있다. 같은 SG에 인라인 `ingress = []`를 섞지 않는다.
+**브로커 활성화 전과 SG 변경 직후마다** 배포 담당자가 새로 조회한다. demo의 `kafka` 출력이 `null`이면 비활성으로 기록하고 검사를 통과한 것으로 표시하지 않는다. 활성 구성에서는 `kafka.security_group_id`와 승인된 조회 대상이 일치해야 한다. [모듈 출력](outputs.tf)의 `client_security_group_ids`는 개별 `aws_vpc_security_group_ingress_rule`로 관리하는 규칙만 보여 준다. 계획에 변경이 없어도 미승인 규칙이 남을 수 있다. 같은 SG에 인라인 `ingress = []`를 섞지 않는다.
 
-1. **승인표를 먼저 확정한다.** 계정·리전·전용 SG ID 및 서비스별 소스 SG를 독립적으로 승인받는다. `APPROVAL`은 저장소 밖에 보관한 승인 JSON 파일의 경로다. 실제 조회 결과나 관리 중인 규칙 출력에서 허용 목록을 만들지 않는다. 아래는 가상의 sandbox 예시다.
+1. **승인표를 먼저 확정한다.** 계정·리전·전용 SG ID 및 서비스별 소스 SG를 독립적으로 승인받는다. `APPROVAL`은 저장소 밖에 보관한 승인 JSON 파일의 경로다. 실제 조회 결과나 관리 중인 규칙 출력에서 허용 목록을 만들지 않는다. 아래는 가상의 demo 예시다.
 
 ```json
 {
   "account_id": "123456789012",
-  "region": "ap-southeast-2",
+  "region": "ap-northeast-2",
   "security_group_id": "sg-0123456789abcdef0",
   "client_security_group_ids": {"rental": "sg-0123456789abcdef1"}
 }
@@ -107,7 +107,7 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 1. 최초 생성이 승인된 새 볼륨임을 확인하고 데이터·메타데이터 디렉터리가 모두 비어 있을 때만 새 Cluster ID를 한 번 생성해 기록하고 `kafka-storage.sh format --standalone`으로 초기화한다. 기존 볼륨에서 `meta.properties`가 없거나 저장소 이력이 불분명하면 빈 디렉터리여도 중단한다. **재기동·복구 과정에서 자동 포맷이나 로그 초기화를 하지 않는다.**
 2. [SASL](https://kafka.apache.org/43/security/authentication-using-sasl/)과 [StandardAuthorizer](https://kafka.apache.org/43/security/authorization-and-acls/)를 구성한다. 노드·초기 관리 주체와 애플리케이션 사용자를 분리한다. 기본 거부 후 [담당 토픽과 그룹별 ACL](#토픽과-컨슈머-그룹별-acl)을 적용한다. 인증서·개인키·비밀번호는 승인한 외부 주입·회전 경로로 전달한다. Terraform 입력·상태·출력, AMI, 로그에 넣지 않는다.
 3. 전용 비특권 사용자와 systemd 서비스를 준비한다. 저장 경로·권한·볼륨 ID와 `meta.properties`의 Cluster ID, Node ID, 디렉터리별 ID를 대조한다. 오류 시 기동을 중단하고 자동 초기화를 금지한다. 정상 종료 시간을 확보하고 장애 재시작 횟수를 제한한다. 시작 후 정족수 리더, 내부 토픽, TLS·인증 오류와 허용·차단 ACL을 시험한다.
-4. [T3](https://aws.amazon.com/ec2/instance-types/t3/)의 2 vCPU와 메모리(small 2GiB, medium 4GiB)를 기준으로 OS·페이지 캐시·JVM 네이티브 메모리 여유를 둔다. demo 힙 1GiB는 초기 시험 제안이다. sandbox의 작은 사양으로 실행이 보장되지 않는다. GC·RSS·OOM, CPU 크레딧, 디스크 지연과 소비 지연을 측정해 systemd 자원 한도와 힙을 조정한다. [Standard 모드](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 크레딧 과금을 피하되 소진 시 처리량 저하를 시험한다.
+4. [T3](https://aws.amazon.com/ec2/instance-types/t3/)의 2 vCPU와 메모리(small 2GiB, medium 4GiB)를 기준으로 OS·페이지 캐시·JVM 네이티브 메모리 여유를 둔다. demo 힙 1GiB는 초기 시험 제안이다. 모의 시험으로 실제 메모리 사용량을 확인할 수 없다. GC·RSS·OOM, CPU 크레딧, 디스크 지연과 소비 지연을 측정해 systemd 자원 한도와 힙을 조정한다. [Standard 모드](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-performance-instances-standard-mode.html)로 잉여 크레딧 과금을 피하되 소진 시 처리량 저하를 시험한다.
 5. 토픽 수, 파티션 수와 [보존 정책](https://kafka.apache.org/43/configuration/topic-configs/)은 발생량과 재처리 목표에 맞춰 협의한다. `retention.bytes`는 파티션별이며 삭제는 세그먼트 단위다. 설치 후 루트 파일시스템의 실제 가용량을 측정한다. OS와 서비스 로그의 추가 사용량, 메타데이터·내부 토픽, 활성 세그먼트와 삭제 지연에 필요한 여유를 뺀 범위에서 파티션별 보존량 합계를 정한다. 실측 전에는 30GiB 전체를 로그 예산으로 잡지 않는다. 디스크 사용률·inode 여유·증가 속도와 가장 오래된 미처리 이벤트의 나이를 감시하고, 복구 예상 시간보다 먼저 용량이 소진될 전망이면 유입을 중단한다. 최장 183시간의 공백 뒤에는 브로커를 다시 켜도 시간 기준 보존 기간이 지난 로그가 삭제될 수 있다. 중지 전 미처리 범위를 확인하고 재기동 후 파티션별 첫 오프셋과 소비 위치를 대조한다.
 
 ### 서비스 기동과 토픽 생성
@@ -174,15 +174,15 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 
 ## 배포 전 루트 볼륨 검사
 
-AWS 사용 승인 후 배포 담당자는 환경 루트에서 **전체 계획을 저장한 뒤 적용 승인 전에** [검사기](../../../scripts/check_kafka_changes.py)를 실행한다. 예시는 저장소 루트에서 sandbox의 저장 계획 절대 경로를 `PLAN`으로 받은 경우다. demo는 경로와 환경 인자를 함께 바꾼다.
+AWS 사용 승인 후 배포 담당자는 환경 루트에서 **전체 계획을 저장한 뒤 적용 승인 전에** [검사기](../../../scripts/check_kafka_changes.py)를 실행한다. 예시는 저장소 루트에서 demo의 저장 계획 절대 경로를 `PLAN`으로 받은 경우다.
 
 ```bash
 set -eo pipefail
-terraform -chdir=terraform/environments/sandbox show -json "$PLAN" |
-  python3 -B scripts/check_kafka_changes.py --environment sandbox
+terraform -chdir=terraform/environments/demo show -json "$PLAN" |
+  python3 -B scripts/check_kafka_changes.py --environment demo
 ```
 
-- `module.kafka[0].aws_instance.this`의 `root_block_device[0].volume_size`를 비교한다. sandbox 신규 생성·동일 크기·20→30GiB는 용량 조건 안에서 허용하고 30→20GiB는 거부한다. demo는 30GiB 고정이다. AMI 최솟값 검사는 기존 볼륨 축소를 감지하지 못한다.
+- `module.kafka[0].aws_instance.this`의 `root_block_device[0].volume_size`를 비교한다. sandbox 모의 시험에서는 신규 생성·동일 크기·20→30GiB는 용량 조건 안에서 허용하고 30→20GiB는 거부한다. demo는 30GiB 고정이다. AMI 최솟값 검사는 기존 볼륨 축소를 감지하지 못한다.
 - **일반 배포**에서는 검사기 종료 코드 0(일반 검사 통과)일 때만 다른 변경 검사와 승인을 거쳐 **검사한 동일 저장 계획**을 적용 대상으로 검토한다. 코드 1(위험 변경 감지), 코드 2(입력 불완전·용량 미확정 등 검증 불가) 또는 파이프라인 실패 시 중단한다. 외부 삭제(`resource_drift`) 후 재생성도 차단한다. 코드 1을 일괄 허용하지 않는다. 계획을 다시 만들면 다시 검사하고 승인받는다.
 - 부분 계획을 사용하지 않는다. 저장 계획과 민감한 계획 JSON·상태 파일은 접근을 제한하고 Git에 등록하거나 로그에 출력하지 않는다. 로컬 회귀 검사는 합성 입력만 시험하며 배포 경로에 자동 연결되어 있지 않다. [승인된 최종 폐기](#승인된-최종-폐기)는 일반 배포와 별도로 심사한다.
 - [EBS는 기존 볼륨 축소를 지원하지 않는다](https://docs.aws.amazon.com/ebs/latest/userguide/ebs-modify-volume.html). 용량 오입력은 원래 값으로 되돌린다. 축소가 꼭 필요하면 자동 교체를 금지하고 별도 이전·비용 승인을 받는다. 유입과 발행을 중지하고 미처리 내역과 오프셋을 기록한 뒤 브로커를 정상 종료한다. 원본 루트를 보존하고 로그·내부 토픽·KRaft 메타데이터·`meta.properties`를 일관된 시점에 백업한다.
@@ -206,6 +206,8 @@ terraform -chdir=terraform/environments/sandbox show -json "$PLAN" |
 다음 시험일에는 기존 볼륨인지 새 저장소인지 먼저 판별한다. 재기동 후 볼륨 ID·사설 주소·인증서와 만료 여부, 브로커 상태·KRaft 정족수와 소비 오프셋을 대조한다. 재구축한 경우 새 클러스터와 토픽·인증·ACL·소비 위치를 복원한다. TLS와 이벤트 처리 결과를 확인한 뒤 요청을 재개한다.
 
 ### sandbox 인스턴스 유형 변경
+
+**회귀 시험용 모의 사례다.** 아래 절차는 단일 브로커의 중단 위험을 설명하기 위한 운영 참고 자료다. sandbox의 실제 인스턴스를 생성·변경하지 않으며 demo는 `t3.medium`으로 고정한다.
 
 루트 20GiB를 유지하고 `t3.small`에서 `t3.medium`으로 유형만 바꾸는 `update`는 [루트 볼륨 검사](#배포-전-루트-볼륨-검사)에서 코드 0이어도 **전체 발행·소비가 중단된다.** [AWS Provider 6.25.0의 유형 변경](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ec2/ec2_instance.go#L1556-L1574)은 [EC2 중지 → 유형 변경 → 재기동](https://github.com/hashicorp/terraform-provider-aws/blob/v6.25.0/internal/service/ec2/ec2_instance.go#L2002-L2022) 순서로 진행된다.
 
@@ -281,6 +283,6 @@ AWS 사용 승인 후 **전체 통합 시험과 부하 시험이 모두 끝난 �
 
 ## 비용과 검증 범위
 
-[v0.45 공개 견적](../../../README.md#비용-관리)은 Kafka 한 대를 포함한 전체 EC2·EBS에 구축·통합 54시간 29.28 USD, 부하·복구 18시간 18.53 USD를 반영했다. 시험 사이 공백 489시간 내내 암호화된 gp3 루트 30GiB를 보존하면 EC2를 중지한 동안에도 EBS 비용이 발생한다. EC2 추가 가동, 스냅샷·복원, AZ 간 전송, 관리·관측 경로와 sandbox 사용 비용을 별도로 확인한다.
+[v0.45 공개 견적](../../../README.md#비용-관리)은 Kafka 한 대를 포함한 전체 EC2·EBS에 구축·통합 54시간 29.28 USD, 부하·복구 18시간 18.53 USD를 반영했다. 시험 사이 공백 489시간 내내 암호화된 gp3 루트 30GiB를 보존하면 EC2를 중지한 동안에도 EBS 비용이 발생한다. EC2 추가 가동, 스냅샷·복원, AZ 간 전송, 관리·관측 경로 비용을 별도로 확인한다.
 
 저장소 루트에서 `./scripts/check-terraform.sh`를 실행한다. [모듈 테스트](tests/)와 [sandbox](../../environments/sandbox/tests/kafka.tftest.hcl)·[demo](../../environments/demo/tests/kafka.tftest.hcl)는 공통 모의 AMI와 모의 AWS 공급자를 사용한다. 실제 리전의 AMI 내용, IAM 권한, 네트워크 통신이나 Kafka 실행은 이 검사로 확인할 수 없다.

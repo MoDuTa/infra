@@ -69,7 +69,7 @@ variable "engine_version" {
 }
 
 variable "node_type" {
-  description = "demo 신청 사양 또는 별도로 승인한 sandbox 노드 유형"
+  description = "demo 신청 사양 또는 sandbox 모의 시험용 노드 유형"
   type        = string
   nullable    = false
 
@@ -77,7 +77,7 @@ variable "node_type" {
     condition = var.environment == "demo" ? var.node_type == "cache.t4g.micro" : contains(
       ["cache.t3.micro", "cache.t4g.micro"], var.node_type
     )
-    error_message = "demo는 cache.t4g.micro, sandbox는 승인된 cache.t3.micro 또는 cache.t4g.micro를 지정하세요."
+    error_message = "demo는 cache.t4g.micro, sandbox 모의 시험은 cache.t3.micro 또는 cache.t4g.micro를 지정하세요."
   }
 }
 

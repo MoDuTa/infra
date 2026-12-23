@@ -12,7 +12,7 @@
 | `client_security_group_ids` | 애플리케이션 이름과 승인된 SG ID의 맵. 기본 `{}`이며 지정한 SG에서만 TCP 5432를 허용한다. |
 | `eks_cluster_security_group_id` | 환경 EKS의 공용 SG ID. 미사용 시 `null`. 서비스 이름과 무관하게 같은 ID를 수신 규칙 생성 전에 거부한다. |
 | `engine_version` | 필수 메이저 문자열 `"16"` 또는 `"17"`. 16은 호환성 확인을 위한 제안이다. |
-| `instance_class`, `allocated_storage` | demo는 신청값으로 제한한다. sandbox는 별도 승인 후 `db.t3.micro` 또는 `db.t4g.micro/small/medium` 중 한 유형과 20~50GiB 정수 용량을 입력한다. |
+| `instance_class`, `allocated_storage` | demo는 신청값으로 제한한다. sandbox는 로컬 모의 시험에서만 `db.t3.micro` 또는 `db.t4g.micro/small/medium` 중 한 유형과 20~50GiB 정수 용량을 입력한다. |
 | `backup_retention_period` | 자동 백업 1~35일. 기본 7일은 시험용 제안이다. |
 | `maintenance_window` | 선택 입력. UTC 기준 `sun:22:00-sun:23:00`처럼 30분~23시간 30분을 지정한다. 생략하면 RDS가 선택한다. |
 | `snapshot_generation` | 기본 1인 양의 정수. DB만 교체하거나 복원한 뒤 다음 삭제 전에 회차를 올려 최종 스냅샷 이름을 갱신한다. |
@@ -28,9 +28,9 @@
 
 ### 배포 전 필수 변경 검사
 
-신규 생성은 sandbox 20~50GiB 정수, demo 50GiB만 허용한다. 자동 확장은 꺼 둔다. 기존 DB는 같은 용량을 유지하거나 상한 내에서 **기존 용량의 10% 이상** 증설한다. [AWS의 소폭 증설 올림](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html) 때문에 20→21, 49→50GiB는 거부한다. 20→22, 40→44GiB는 허용한다. 축소도 거부한다.
+신규 생성은 demo 50GiB, sandbox 모의 입력은 20~50GiB 정수만 허용한다. 자동 확장은 꺼 둔다. 기존 DB는 같은 용량을 유지하거나 상한 내에서 **기존 용량의 10% 이상** 증설한다. [AWS의 소폭 증설 올림](https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/API_ModifyDBInstance.html) 때문에 20→21, 49→50GiB는 거부한다. 20→22, 40→44GiB는 허용한다. 축소도 거부한다.
 
-AWS 승인 후 배포 담당자는 매번 해당 환경에서 최신 상태를 반영한 전체 저장 계획을 준비한다. 대상 한정 계획이나 상태 파일을 쓰지 않는다. 저장소 루트에서 `PLAN_PATH`를 검토할 계획의 절대 경로로 지정하고 아래 검사를 실행한다. sandbox에서는 경로와 `--environment`를 모두 sandbox에 맞춘다. 민감 정보가 포함될 수 있으므로 계획을 보호하고 JSON을 파일·로그·PR에 남기지 않는다.
+AWS 승인 후 배포 담당자는 매번 demo에서 최신 상태를 반영한 전체 저장 계획을 준비한다. 대상 한정 계획이나 상태 파일을 쓰지 않는다. 저장소 루트에서 `PLAN_PATH`를 검토할 계획의 절대 경로로 지정하고 아래 검사를 실행한다. 민감 정보가 포함될 수 있으므로 계획을 보호하고 JSON을 파일·로그·PR에 남기지 않는다.
 
 ```sh
 set -o pipefail

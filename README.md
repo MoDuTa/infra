@@ -6,25 +6,25 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | [Terraform 네트워크·IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka 전용 EC2 코드와 로컬 검사](terraform/README.md), GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [Terraform 모듈과 로컬 검사](terraform/README.md), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
 | 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
-| 구현 예정 | 나머지 Terraform 모듈, Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
+| 구현 예정 | CloudFront·WAF·VPC Origin, 애플리케이션 Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 자동 검증 |
 
-서울 리전의 [시험 계획](#비용-관리)은 **8일간 72시간**입니다. 월 730시간 유지하는 공통 자원을 포함한 공개 견적은 **세전 267.78 USD**입니다. AWS 사용은 계정별 승인이 필요하며 2027년 1월 12일 코드 동결과 별도로 관리합니다.
+서울 리전의 [시험 계획](#비용-관리)은 **8일간 72시간**입니다. 월 730시간 유지하는 공통 자원을 포함한 공개 견적은 **세전 267.78 USD**입니다. 교육기관 AWS 사용 승인은 2027년 1월 12일 코드 동결과 별도로 관리합니다.
 
 [처음 시작하기](#처음-시작하기) · [외부 통신](#워크로드의-외부-통신) · [요청 경로](#요청이-서비스에-도달하는-과정) · [워크로드](#eks-워크로드-배치) · [폴더 구조](#폴더-구조) · [서울만 변경하기](#서울만-변경하기) · [배포 흐름](#서버와-ai-모델-배포) · [검증과 복구](#배포-확인과-복구) · [일정과 비용](#비용-관리)
 
 ## 처음 시작하기
 
-[Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 Helm으로 검사합니다. 두 검사 모두 AWS 자원을 생성하거나 클러스터에 배포하지 않습니다.
+[Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
 
 ```sh
 helm lint --strict charts/admin-web
 helm template admin-web charts/admin-web
 ```
 
-`charts/admin-web/**` 또는 해당 검사 워크플로가 바뀐 PR에서만 Helm 검사가 실행됩니다. 이미지 태그 변경과 Service의 3000번 포트 연결을 확인합니다. Helm은 기존 차트 검증용이며 서비스 배포에는 Kustomize를 사용합니다.
+`charts/admin-web/**` 또는 해당 검사 워크플로가 바뀐 PR에서만 Helm 검사가 실행됩니다. 이미지 태그 변경과 ClusterIP Service의 80번 포트에서 컨테이너 3000번 포트로의 연결을 확인합니다. Helm은 기존 차트 검증용이며 서비스 배포에는 Kustomize를 사용합니다.
 
 | 단계 | 작업 범위와 확인 기준 |
 | --- | --- |
@@ -33,12 +33,12 @@ helm template admin-web charts/admin-web
 | 2027년 1월 12일 코드 동결 | 서비스·인프라 커밋과 검증된 모델 버전을 고정하고 부트캠프 AWS의 승인 범위, 권한, 할당량을 확인합니다. |
 | 동결과 승인 후 | 승인된 환경에서 해당 계정의 실행 계획을 새로 검토하고 네트워크·EKS·데이터 계층 구축, 배포, 통합·부하·복구 시험 순으로 진행합니다. |
 
-서울·대전은 서비스 대상 지자체입니다. AWS 계정·리전·Terraform 상태·실행 계획은 [환경별로 분리](terraform/README.md#환경별-네트워크와-활성화)합니다.
+서울·대전은 서비스 대상 지자체입니다. **팀원 개인 AWS 프리티어 계정은 사용하지 않습니다.** 계정·리전·Terraform 상태 설정은 [환경별로 분리](terraform/README.md#환경별-네트워크와-활성화)합니다.
 
-- **sandbox**는 팀원 프리티어 프로젝트에 할당된 시드니(`ap-southeast-2`)에서 별도 승인 후 지원되는 최소 자원만 확인합니다. NAT가 없으므로 워커의 외부 통신 경로를 확인한 후에만 EKS를 활성화합니다.
-- **demo**는 교육기관 계정의 서울(`ap-northeast-2`)에서 통합·부하 시험을 진행합니다. 두 환경 모두 IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka는 기본 비활성입니다.
+- **sandbox**는 시드니(`ap-southeast-2`) 설정으로 로컬 정적 검사와 `mock_provider` 테스트만 실행합니다. 계정 발급·연결, S3 백엔드 구축, AWS 자원 생성과 배포는 하지 않습니다. [운영 방침과 코드상 제약](terraform/README.md#sandbox-검증-경계)을 구분합니다.
+- **demo**만 교육기관의 AWS 사용 승인 후 서울(`ap-northeast-2`)에서 구축·통합·부하·복구 시험을 진행합니다. 두 환경의 IAM·EKS·ECR·모델 S3·RDS·Redis·Kafka와 demo의 `alb_controller`는 기본 비활성입니다.
 
-구현 후 사용할 [정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
+[정적 검사와 배포 전 검증 방법](docs/infra-v3.md#구현-후-검증)은 별도로 정리했습니다.
 
 ### 워크로드의 외부 통신
 
@@ -54,7 +54,7 @@ helm template admin-web charts/admin-web
 
 ## 요청이 서비스에 도달하는 과정
 
-아래는 v0.45의 `demo` 요청 경로 설계입니다. **실선은 요청이 이동하는 경로**, 점선은 설정을 적용하는 관계입니다. CloudFront·WAF·VPC Origin·내부 ALB와 Ingress 구성은 후속 작업입니다.
+아래는 v0.45의 `demo` 요청 경로 설계입니다. **실선은 요청이 이동하는 경로**, 점선은 설정을 적용하는 관계입니다. Controller 설치 구성과 Ingress는 로컬에서 검증합니다. 실제 ALB 생성·통신 시험은 승인 대기이며 CloudFront·WAF·VPC Origin 구현은 후속 작업입니다.
 
 ```mermaid
 flowchart TD
@@ -73,12 +73,14 @@ flowchart TD
     GW -->|"지역 API 예시"| DAEJEON["대전 서비스"]
 ```
 
-실물 단말 도입 전까지 시뮬레이터는 내부 Gateway에 직접 요청합니다. 외부에서 같은 `/api/device/*` 경로로 보낸 요청은 CloudFront의 WAF에서 차단되어 VPC Origin에 도달하지 않습니다. 관리자 웹과 `/api/ops/*`의 접근 권한은 [계정과 역할, 소속 및 데이터 범위](#관리자와-단말-접근-정책)로 판단합니다.
+실물 단말 도입 전까지 시뮬레이터는 내부 Gateway에 직접 요청합니다. 외부 `/api/device/*` 차단은 후속 CloudFront WAF가 맡습니다. 현재 Ingress에서는 이 경로도 API 요청으로 분류합니다. 관리자 웹과 `/api/ops/*`의 접근 권한은 [계정과 역할, 소속 및 데이터 범위](#관리자와-단말-접근-정책)로 판단합니다.
 
 ### 내부 ALB 하나를 공유하는 기준
 
-- **외부 진입** — CloudFront가 [VPC 오리진](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)을 통해 내부 ALB에 요청을 전달합니다. AWS API Gateway와 VPC Link는 이 경로에서 제외합니다.
-- **웹과 API 구분** — 두 Ingress는 각각 대상 Service와 같은 네임스페이스에 두고 같은 [IngressGroup](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#ingressgroup)과 `internal` 스킴을 사용합니다. 같은 리스너에서 `/api`의 `Prefix` 규칙을 먼저 평가하고 나머지 `/` 요청을 Next.js로 보냅니다. 예를 들어 `group.order`를 API `10`, 웹 `900`으로 지정합니다. 그룹의 규칙을 변경할 권한은 신뢰하는 배포 주체로 제한합니다.
+- **소유권** — [Terraform](terraform/modules/alb-controller/README.md)은 demo에서 전용 IAM 역할을 생성하거나 재사용하고 Pod Identity 연결, SG를 관리합니다. Controller가 두 사설 워크로드 서브넷에 내부 ALB 1개와 리스너·대상 그룹을 관리합니다. 전용 ALB SG의 수신은 기본 차단입니다.
+- **외부 진입 계획** — CloudFront가 [VPC 오리진](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)을 통해 내부 ALB에 요청을 전달합니다. AWS API Gateway와 VPC Link는 이 경로에서 제외합니다.
+- **웹과 API 구분** — 두 Ingress는 각각 대상 Service와 같은 네임스페이스에 두고 같은 [IngressGroup](https://kubernetes-sigs.github.io/aws-load-balancer-controller/latest/guide/ingress/annotations/#ingressgroup)과 `internal` 스킴을 사용합니다. HTTP 80 리스너에서 `group.order`가 `10`인 `/api`의 `Prefix` 규칙을 먼저 평가하고 나머지 요청은 `900`인 `/` 규칙으로 Next.js에 보냅니다. `/apiary`와 `/apix`는 웹 요청입니다. 그룹의 규칙을 변경할 권한은 신뢰하는 배포 주체로 제한합니다.
+- **[대상 Service](kubernetes/ingress/README.md)** — `central/gateway:8080`과 제안값 `central/admin-web:80`을 ClusterIP로 연결합니다. ALB는 Service가 선택한 Pod IP의 8080·3000번 포트로 직접 요청합니다. 운영 Service와 Deployment는 애플리케이션 배포 단계에서 준비합니다.
 - **화면 렌더링** — Next.js가 서버에서 화면을 렌더링(SSR)하고 필요한 데이터도 Gateway를 통해 조회합니다. 별도 SSR 서버나 두 번째 ALB를 두지 않습니다.
 
 ### Gateway와 대여 요청
@@ -98,20 +100,20 @@ flowchart TD
 | --- | --- |
 | 지자체·행정안전부 관리자 | 지자체 관리자는 소속과 관할을 대조합니다. 중앙 관리자는 해당 역할에 허용된 업무와 데이터만 다룹니다. |
 | 플랫폼 운영진 | `/api/ops/*`는 운영진 역할과 해당 작업의 권한을 모두 요구합니다. 일반 관리자 권한만으로 호출할 수 없습니다. 목업의 `/platform`과 이전 화면 경로 `/ops`는 API 경로와 구분합니다. |
-| 단말·시뮬레이터 | 실물 단말 도입 전까지 외부 `/api/device/*` 요청은 차단합니다. 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Spring Cloud Gateway로 직접 통신합니다. |
+| 단말·시뮬레이터 | 실물 단말 도입 전까지 외부 `/api/device/*` 요청을 차단하도록 WAF를 구성할 계획입니다. 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Spring Cloud Gateway로 직접 통신합니다. |
 
-**CloudFront에 연결하는 AWS WAF**는 Gateway가 `/api`를 제거하기 전의 외부 요청에 두 규칙을 적용합니다.
+**후속 AWS WAF 구현**에서는 Gateway가 `/api`를 제거하기 전의 외부 요청에 두 규칙을 적용할 계획입니다.
 
 - **Rate-based Rule**로 과도한 API 요청을 차단합니다. 차단 임계치, 집계 기준·시간과 세부 탐지 조건은 추후 확정합니다.
 - **URI Path**를 검사해 외부 `/api/device/*` 접근을 차단합니다. 요청량이 적어도 적용합니다.
 
-[공개 견적](#공통-인프라)은 Web ACL 1개, 규칙 2개, 월 요청 120만 건 기준으로 WAF **7.72 USD**를 유지합니다. 백엔드 D-GWY-15·16의 운영진 IP 제한 문구는 위 합의에 맞게 갱신해야 합니다. 외부 단말 차단과 내부 시뮬레이터 경로는 유지합니다.
+[공개 견적](#공통-인프라)은 Web ACL 1개, 규칙 2개, 월 요청 120만 건 기준으로 WAF **7.72 USD**를 유지합니다. [백엔드 D-GWY-15·16](https://github.com/MoDuTa/backend/blob/ec47a83aa193681d51d4e9c44f9b207f2d3bdb19/docs/gateway/Gateway_기능명세서.md#L422-L425)도 내부 단말 통신과 운영진 IP 제한 미적용을 명시합니다. 외부 단말 차단은 구현 후 검증하며 내부 시뮬레이터 경로는 유지합니다.
 
 ## EKS 워크로드 배치
 
 | 노드 그룹 | 담당 업무 | 통합 시험 | 부하 시험 상한 |
 | --- | --- | ---: | ---: |
-| 중앙 | Spring Cloud Gateway, Account, Tenant, 중앙 Rental, Billing, Payment, 정책·정산·마일리지·알림·통계·시뮬레이터 | 1대 | 2대 |
+| 중앙 | Spring Cloud Gateway, 관리자 웹, Account, Tenant, 중앙 Rental, Billing, Payment, 정책·정산·마일리지·알림·통계·시뮬레이터 | 1대 | 2대 |
 | 서울 | 서울 Rental(대여·반납), Station, Bike, Field-ops, Report, Integration, Prediction | 1대 | 2대 |
 | 대전 | 대전 Rental(대여·반납), Station, Bike, Field-ops, Report, Integration, Prediction | 1대 | 2대 |
 | AI | 서울·대전 수요 예측과 공용 마일리지 추천용 추론 서버 | 1대 | 2대 |
@@ -126,7 +128,7 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 
 ### 데이터와 이벤트
 
-- **[데이터 계층](terraform/README.md#데이터-계층-활성화)** — 두 환경에서 RDS와 Redis는 기본 비활성입니다. 승인 후 서로 다른 두 AZ의 데이터 전용 서브넷에 연결합니다. 기존 서비스별 전용 SG는 개별 승인합니다.
+- **[데이터 계층](terraform/README.md#데이터-계층-활성화)** — 두 환경에서 RDS와 Redis는 기본 비활성입니다. demo 사용 승인 후 서로 다른 두 AZ의 데이터 전용 서브넷에 연결합니다. 기존 서비스별 전용 SG는 개별 승인합니다.
 - **[노드 그룹별 접근](terraform/modules/node-access/)** — 두 환경 모두 `node_data_access = {}`로 시작합니다. 중앙·서울·대전은 명시한 그룹과 목적지에만 전용 SG로 접근할 수 있습니다. AI·플랫폼과 클러스터 공용 SG는 허용 대상에서 제외합니다. 실제 서비스별 권한은 협의 중이며, 같은 워커의 Pod는 별도의 NetworkPolicy와 서비스 인증으로 구분해야 합니다.
 - **[공유 Kafka](terraform/README.md#kafka-활성화)** — 중앙·서울·대전이 워크로드 사설 서브넷의 EC2 한 대를 공유합니다. TCP 9092 수신은 승인한 서비스 또는 노드 그룹의 전용 SG로 제한합니다. EC2·암호화 gp3 기반과 모의 검사를 구현했습니다. 단일 KRaft 브로커의 설치·인증·[복구 시험](terraform/modules/kafka/README.md#장애와-재처리-시험)은 AWS 승인 후 진행합니다.
 - **반납과 적립** — 반납 이력과 발행 대기 이벤트(Outbox)를 PostgreSQL의 한 트랜잭션에 저장합니다. Kafka 장애 중에는 반납 후 적립이 대기할 수 있습니다. 복구 후 발행을 재시도하고 소비자가 같은 이벤트를 중복 적립하지 않도록 확인합니다.
@@ -135,13 +137,14 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 
 ## 폴더 구조
 
-[폴더 구조 v3와 파일별 역할](docs/infra-v3.md)에서 변경 예시와 검증 기준을 확인할 수 있습니다. 아래는 **구현할 경로**입니다.
+[폴더 구조 v3와 파일별 역할](docs/infra-v3.md)에서 변경 예시와 검증 기준을 확인할 수 있습니다. 아래 구조에는 구현 예정 경로도 포함됩니다.
 
 | 경로 | 역할 |
 | --- | --- |
 | `terraform/bootstrap/`, `terraform/environments/{sandbox,demo}/` | 상태 저장소 준비, 환경별 모듈 연결 및 계정 분리 |
-| `terraform/modules/` | 네트워크, 권한, EKS, CloudFront·WAF·VPC Origin, 데이터 저장소, Kafka 전용 EC2와 이미지·모델 저장소 |
-| `kubernetes/common/`, `kubernetes/ingress/` | 중앙 서비스·Next.js·Spring Cloud Gateway와 내부 ALB 경로 규칙 |
+| `terraform/modules/` | 네트워크, 권한, EKS, Controller 연동, 데이터 저장소, Kafka 전용 EC2와 이미지·모델 저장소 |
+| `kubernetes/controller/`, `kubernetes/ingress/` | Controller 설치 설정과 내부 ALB의 API·웹 경로 규칙 |
+| `kubernetes/common/` | 중앙 서비스·Next.js·Spring Cloud Gateway 배포와 Service 구성 예정 |
 | `kubernetes/base/{rental,station}/` | 지역별로 재사용할 Deployment와 Service 기본값 |
 | `kubernetes/overlays/{seoul,daejeon}/` | 지역별 서비스 선택, 네임스페이스, 워커 조건과 이미지 태그 |
 | `kubernetes/ai/`, `kubernetes/monitoring/` | 모델 버전 경로와 수집 지표·대시보드 |
@@ -197,7 +200,7 @@ flowchart TD
 ```
 
 1. **서버 코드 변경** — 서비스 저장소의 `main` 병합 후 GitHub Actions가 검사와 Docker 이미지 빌드를 수행합니다. 성공한 커밋의 SHA를 태그로 ECR에 발행하고 대상 서비스의 태그만 바꾸는 인프라 PR을 엽니다. 시민·기사 앱 자체의 배포는 각 앱 저장소에서 담당합니다.
-2. **모델만 변경** — AI팀이 로컬에서 학습·검증하고 MLflow로 실험을 기록합니다. 검증된 모델만 S3에 올립니다. 예를 들어 `kubernetes/ai/`에서 서울 모델 경로를 `models/seoul/v3/`로 바꾸면 이미지 재빌드 없이 서울 예측 서비스만 갱신합니다. 대전 모델과 공용 추천 모델, 학습 데이터와 실험 기록은 변경 대상에서 제외합니다. [여섯 배포 경로의 렌더링 비교](docs/infra-v3.md#코드-동결-전-로컬-검증)로 서울 모델 경로가 실제로 바뀌는지 확인합니다.
+2. **모델만 변경** — AI팀이 로컬에서 학습·검증하고 MLflow로 실험을 기록합니다. 검증된 모델만 S3에 올립니다. 예를 들어 `kubernetes/ai/`에서 서울 모델 경로를 `models/seoul/v3/`로 바꾸면 이미지 재빌드 없이 서울 예측 서비스만 갱신합니다. 대전 모델과 공용 추천 모델, 학습 데이터와 실험 기록은 변경 대상에서 제외합니다. [배포 경로별 렌더링 비교](docs/infra-v3.md#코드-동결-전-로컬-검증)로 서울 모델 경로가 실제로 바뀌는지 확인합니다.
 3. **배포 승인** — `infra/develop`에서 만든 작업 브랜치를 작성자 외 1명 이상 승인, 필수 검사 통과, 리뷰 대화 해결 후 Squash Merge합니다. 별도 `develop → main` PR에서 **전체 diff**를 확인하고 Merge Commit으로 반영합니다.
 4. **실행** — Argo CD가 `infra/main`의 설정을 EKS에 동기화합니다. 워커가 ECR에서 지정한 이미지를 받고, AI 서비스는 지정된 S3 모델을 읽습니다. Terraform 자원 변경은 해당 계정에서 실행 계획과 적용 결과를 별도로 검토합니다.
 
@@ -220,7 +223,7 @@ flowchart TD
 | 시민 대여 요청 | `/api/me/rental/...`의 인증 정보와 `X-Tenant-ID: 001`이 CloudFront → VPC Origin → ALB → Gateway까지 전달됩니다. ALB에서 유지한 `/api`가 한 번만 제거되어 서울 Rental이 `/me/rental/...`를 받습니다. 인증 원문은 기록하지 않습니다. |
 | 관리자 웹과 운영진 API | 같은 권한이면 접속 IP가 달라도 정상 요청의 인가 결과가 같습니다. 지자체 헤더만 바꿔도 권한 범위는 넓어지지 않습니다. 미인증 요청, 일반 관리자의 `/api/ops/*` 호출, 서울 전용 관리자의 대전 데이터 접근 및 허용 범위 밖의 작업은 거절합니다. 운영진도 허용된 작업만 성공합니다. |
 | WAF 요청 제한 | 확정할 임계치와 집계 조건에 맞춰 정상 API 요청은 통과하고 과도한 API 요청은 WAF에서 차단되는지 확인합니다. Gateway 자체 호출 제한과 구분합니다. |
-| 단말 경로 | 외부 `/api/device/*` 단건도 WAF에서 차단되고 ALB에 도달하지 않습니다. 내부 시뮬레이터는 CloudFront를 거치지 않고 Gateway를 통해 정상 처리됩니다. |
+| 단말 경로 (WAF 구현 후) | 외부 `/api/device/*` 단건도 WAF에서 차단되고 ALB에 도달하지 않습니다. 내부 시뮬레이터는 CloudFront를 거치지 않고 Gateway를 통해 정상 처리됩니다. |
 | 지역 격리 | 서울 대여·반납 이벤트가 반영될 때마다 양쪽 Station을 조회합니다. 서울 42번 대여소는 5 → 4 → 5대로 변하고 대전 42번 대여소는 최초 수량을 유지합니다. |
 | 전국 중복 대여 | 서울에서 대여 중인 이용자의 대전 추가 대여는 거절되며 이용권이 중복 차감되지 않습니다. |
 | Kafka 복구 | 브로커 로그를 보존한 시험에서 재시작 후 미처리 이벤트를 소비합니다. Outbox 재발행이나 중복 수신에도 같은 반납 건의 마일리지는 한 번만 적립됩니다. |
@@ -235,6 +238,7 @@ flowchart TD
 | --- | --- | --- |
 | 특정 지역 이미지 | 해당 overlay의 이미지 태그만 직전 정상 SHA로 복원 | 해당 지역 롤아웃·API와 다른 지역 버전 |
 | 공통 YAML | 원인이 된 `base/` 변경 복원 | 이를 참조하는 모든 지역의 최종 YAML과 서비스 |
+| 공유 ALB | [Controller·Ingress 구성](kubernetes/ingress/README.md#승인-후-기동과-복구)의 잘못된 설정만 복원하고 그룹과 Ingress를 유지 | 기존 ALB 식별자와 리스너, 두 대상 그룹의 상태와 실제 응답 |
 | Gateway 경로 | `common/gateway/routes.yaml`에서 문제 경로만 복원 | 중앙·서울·대전 API의 수신 서비스와 웹 응답 |
 | AI 모델 | 해당 모델의 S3 경로만 직전 검증 버전으로 복원 | 실제 로드한 버전과 예측 결과 |
 
@@ -285,16 +289,16 @@ flowchart TD
 1. **쓰기를 멈추고 이벤트를 대조합니다.** 새 요청과 예약 작업을 막고 소비자는 유지합니다. 매일 초기화하는 시험은 Account 원본에서 시험 세션을 먼저 종료해 이때 생기는 이벤트까지 포함합니다. Outbox 미발행 건과 연쇄 발행·재시도를 모두 처리한 뒤 발행을 멈춥니다. [Kafka 소비 그룹](https://kafka.apache.org/42/operations/basic-kafka-operations/)별로 대상 토픽의 모든 파티션에서 커밋 오프셋이 로그 끝에 도달했는지(`LAG=0`) 확인합니다. 이벤트 ID별 Station 재고·적립 결과와 미처리 오류도 대조합니다.
 2. **삭제 가능 여부를 판정합니다.** 오프셋이 없거나 처리 누락·실패가 남으면 로그 볼륨 삭제를 보류합니다. 이미 발행된 이벤트는 Outbox만으로 복구가 보장되지 않습니다. 보존과 재처리 승인을 요청하고 추가 시간·비용을 기록합니다. 이상이 있으면 후속 종료 단계로 진행하지 않습니다.
 3. **업무 서비스와 데이터 계층을 종료합니다.** Argo CD의 자동 동기화와 HPA·Cluster Autoscaler의 자동 조정을 중단합니다. 원래 설정을 기록하고 업무 서비스와 소비자의 희망 복제본을 0으로 내립니다. 예약 작업도 중단 상태를 유지합니다. 연결 종료와 Kafka 정상 정지를 확인하고 [보존·종료 절차](terraform/modules/kafka/README.md#재시작과-폐기)를 따릅니다. `kafka = null`은 EC2와 로그가 있는 루트 디스크를 삭제합니다. [RDS를 정지](terraform/modules/rds/README.md#일일-정지와-복원)할 때는 Terraform 입력을 유지합니다. 매일 초기화하는 시험은 승인 후 [Redis를 Terraform으로 삭제](terraform/modules/redis/README.md#시험-종료와-재개)합니다. 세션·호출 제한을 이어서 시험할 때는 사전에 보존 범위와 비용을 승인받습니다.
-4. **워커를 0대로 내립니다.** Pod 중단 예산과 진행 중인 작업을 확인하고 승인된 운영자가 클러스터 밖에서 안전하게 비운 그룹부터 EKS 관리형 노드 그룹의 `minSize`와 `desiredSize`를 0으로 설정합니다. 플랫폼 그룹은 마지막에 내립니다. 5개 그룹의 실제 워커와 대체 인스턴스가 모두 0대인지 확인합니다. [일일 정지](terraform/modules/eks/README.md#일일-정지와-복원) 동안 Terraform 변경을 보류하고 기존 그룹별 용량 입력을 유지합니다.
+4. **워커를 0대로 내립니다.** Pod 중단 예산과 진행 중인 작업을 확인하고 승인된 운영자가 클러스터 밖에서 안전하게 비운 그룹부터 EKS 관리형 노드 그룹의 `minSize`와 `desiredSize`를 0으로 설정합니다. 플랫폼 그룹은 마지막에 내립니다. 다음 시험에 유지할 내부 ALB의 마지막 Ingress를 삭제하거나 Controller 권한을 회수하지 않습니다. 5개 그룹의 실제 워커와 대체 인스턴스가 모두 0대인지 확인합니다. [일일 정지](terraform/modules/eks/README.md#일일-정지와-복원) 동안 Terraform 변경을 보류하고 기존 그룹별 용량 입력을 유지합니다.
 
 [Auto Scaling 그룹의 인스턴스만 중지하면 교체될 수 있습니다.](https://docs.aws.amazon.com/autoscaling/ec2/userguide/health-checks-overview.html) [노드 그룹 용량 축소](https://docs.aws.amazon.com/eks/latest/userguide/update-managed-node-group.html)는 Pod 중단 예산을 자동으로 지키지 않으므로 안전하게 비울 수 없으면 축소를 보류합니다.
 
 #### 공통 복원
 
-1. 승인된 운영자가 AZ별 NAT와 S3 경로를 확인한 뒤 **클러스터 밖에서** EKS [노드 그룹 용량](https://docs.aws.amazon.com/eks/latest/APIReference/API_NodegroupScalingConfig.html)을 조정합니다. 플랫폼 그룹부터 최소·희망 1대, 최대 2대로 복원합니다. 첫 워커가 `Ready`가 되면 나머지 네 그룹도 같은 기준으로 복원합니다.
+1. 승인된 운영자가 AZ별 NAT와 S3 경로를 확인한 뒤 **클러스터 밖에서** EKS [노드 그룹 용량](https://docs.aws.amazon.com/eks/latest/APIReference/API_NodegroupScalingConfig.html)을 조정합니다. 플랫폼 그룹부터 최소·희망 1대, 최대 2대로 복원합니다. 첫 워커가 `Ready`가 되면 나머지 네 그룹도 같은 기준으로 복원합니다. Controller 사용 시 웹훅 TLS와 기존 ALB·Ingress 연결을 확인한 뒤 [대상 Pod 등록](kubernetes/ingress/README.md)을 준비합니다.
 2. RDS를 기동하고 Kafka 전용 EC2와 브로커를 복원하거나 재생성합니다. 보존한 로그는 오프셋과 미처리 건부터 대조합니다. 새 볼륨이면 토픽·권한·소비 시작점을 다시 설정하고 사설 DNS와 인증서를 대조합니다. Redis를 재생성하면 연결 주소를 갱신합니다.
 3. 데이터 계층이 준비되면 소비자와 업무 API의 복제본을 복원합니다. 소비 그룹 연결과 처리 상태를 확인하고, 초기화한 환경에서 기존 세션 거부와 재로그인, 요청 횟수의 초기값·증가·한도 초과 시 차단을 검증합니다. 세션 누락 시 Account 원본을 확인하고 검증에 실패하면 접근을 거절합니다. 로그인·인증번호 한도 증가 실패 시 요청 차단과 Tenant 상태 복구를 [장애별 연동 시험](terraform/modules/redis/README.md#장애별-연동-시험)으로 확인합니다.
-4. 승인된 설정과 대조한 뒤 Argo CD 동기화와 자동 확장을 재개합니다. 기본 워커 5대와 배포 버전, 인증·지역별 응답을 확인한 뒤 예약 작업과 시험 트래픽을 재개합니다. 미해결 이벤트나 복원 실패가 있으면 시험을 보류합니다.
+4. 승인된 설정과 대조한 뒤 Argo CD 동기화와 자동 확장을 재개합니다. 기본 워커 5대와 배포 버전, 인증·지역별 응답을 확인합니다. ALB를 사용한다면 두 대상 그룹의 등록·정상 상태도 확인한 뒤 예약 작업과 시험 트래픽을 재개합니다. 미해결 이벤트나 복원 실패가 있으면 시험을 보류합니다.
 
 ### EC2와 EBS
 

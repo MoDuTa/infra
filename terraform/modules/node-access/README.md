@@ -2,7 +2,7 @@
 
 [환경 입력](../../README.md#노드-그룹별-데이터-접근) · [EKS 워커](../eks/README.md#워커와-워크로드-배치) · [정책 테스트](tests/grants.tftest.hcl) · [승인 후 점검](../../../docs/infra-implementation-checklist.md#노드-그룹별-데이터-접근)
 
-**sandbox와 demo 모두 `node_data_access = {}`가 기본값이다.** 노드용 SG와 추가 수신 규칙은 0개다. 서비스별 운영 접근 목록은 협의 중이다. 기존에 별도 승인한 수동 SG는 유지한다.
+**sandbox와 demo 모두 `node_data_access = {}`가 기본값이다.** 데이터 접근 전용 노드 SG와 추가 데이터 서비스 수신 규칙은 0개다. 서비스별 운영 접근 목록은 협의 중이다. 기존에 별도 승인한 수동 SG는 유지한다. [내부 ALB](../alb-controller/) 전용 SG와 중앙 워커의 ALB 대상 SG는 데이터 서비스 승인 목록에 포함하지 않는다.
 
 | 역할 | `rds` TCP 5432 | `redis` TCP 6379 | `kafka` TCP 9092 |
 | --- | --- | --- | --- |
@@ -19,7 +19,7 @@
 3. 이 모듈은 공급자·리소스 없이 `eks_enabled`, 요청 맵, `node_security_group_ids`와 `service_clients`를 검증한다. `service_clients`의 서비스 값은 비활성이면 `null`, 활성이면 기존 수동 SG 맵이다. 역할과 ID는 일대일이어야 한다. **`eks-node-central`, `eks-node-seoul`, `eks-node-daejeon`은 역할을 제거한 뒤에도 세 서비스 모두 수동 입력에서 예약한다.** 수동 맵 안의 중복 ID와 현재 노드 SG ID의 수동 재사용도 거부한다.
 4. 출력 `client_security_group_ids`의 서비스별 맵을 [RDS](../rds/security.tf), [Redis](../redis/security.tf), [Kafka](../kafka/security.tf)의 기존 `aws_vpc_security_group_ingress_rule.client`가 받는다. `eks-node-<역할>`을 규칙 키로 사용하고 SG ID는 값으로만 넘긴다. ID가 미정이어도 주소를 정할 수 있다. 클러스터 공용 SG를 수동 입력하거나 수신 출발지로 쓰는 것은 기존 환경 검증과 각 규칙의 사전 조건에서 막는다. 데이터 포트에 CIDR이나 별도 송신 허용을 추가하지 않는다.
 
-아래는 EKS와 세 서비스를 모두 활성화한 [sandbox 모의 시험](../../environments/sandbox/tests/node-access.tftest.hcl)의 입력이다. 실제 환경별 허용 목록은 별도 승인한다.
+아래는 EKS와 세 서비스를 모두 활성화한 [sandbox 모의 시험](../../environments/sandbox/tests/node-access.tftest.hcl)의 입력이다. sandbox에서는 로컬 모의 검증만 진행한다. demo의 실제 허용 목록은 별도 승인한다.
 
 ```hcl
 node_data_access = {
@@ -35,7 +35,7 @@ node_data_access = {
 
 - 중앙 12종은 `gateway`, `account`, `tenant`, `policy`, `notification`, `billing`, `payment`, `settlement`, `mileage`, `statistics`, `simulator`, `rental-central`이다.
 - 지역 7종은 `rental-regional`, `station`, `bike`, `integration`, `field-ops`, `report`, `prediction`이다. 서울과 대전은 같은 코드를 지자체별 설정으로 분리한다. 지역 `prediction`은 AI API를 호출하며 AI 그룹의 추론 서버는 이 정책에서 데이터 접근을 받지 않는다.
-- 서비스별 접근표, 네임스페이스, 8080 사용 여부, 지자체 번호, Vault 주입 방식, Pod 자원 요청량과 운영 환경 변수는 미확정이다. 배치 후보만으로 접근을 승인하지 않는다.
+- Gateway의 `central/gateway:8080` 연결과 별도로 서비스별 데이터 접근표, 개별 업무 서비스 네임스페이스·포트, 지자체 번호, Vault 주입 방식, Pod 자원 요청량과 운영 환경 변수는 미확정이다. 배치 후보만으로 접근을 승인하지 않는다.
 
 같은 워커의 Pod는 노드 SG 권한을 공유할 수 있다. [연결된 모든 SG의 허용 규칙이 합쳐지므로](https://docs.aws.amazon.com/vpc/latest/userguide/security-group-rules.html) 공용·수동 SG 경로와 실제 Pod 송신 ENI를 함께 확인한다. 수동 SG 소유자, 다른 ENI 연결, 외부에서 추가한 허용 규칙은 이 모듈이 판별하지 못한다. 노드 배치와 Kubernetes NetworkPolicy의 실제 집행, 애플리케이션 인증과 지자체 소속 검증이 필요하다. TLS와 함께 [PostgreSQL 계정·스키마](../rds/README.md#계정-발급과-권한-시험-기준), [Redis 키·명령 ACL](../redis/README.md#용도별-접근-권한), [Kafka SASL·토픽과 소비 그룹 ACL](../kafka/README.md#단일-브로커-운영-제안)로 권한을 제한한다.
 
@@ -43,11 +43,11 @@ node_data_access = {
 
 `central = []`는 전용 SG를 연결한 채 접근만 회수한다. 역할 키를 제거하면 해당 SG가 삭제 대상이 되고 변경 후 입력에는 이전 ID가 없다. 직전 출력의 자동 키를 수동으로 복사하면 입력 검증이 거부한다. 수동 키를 `billing`으로 바꾸거나 다른 서비스에 이전 ID를 넣은 경우는 [저장 계획 검사기](../../../scripts/check_node_access_changes.py)로 확인한다.
 
-AWS 사용 승인 후 배포 담당자는 **적용 전에 환경별 전체 저장 계획**을 검사한다. 저장소 루트에서 `PLAN`에 저장 계획의 절대 경로를 지정한다. 다음은 sandbox 예시이며 demo에서는 환경 디렉터리를 바꾼다. 부분 계획이나 필터링한 JSON을 사용하지 않는다.
+AWS 사용 승인 후 배포 담당자는 **적용 전에 demo의 전체 저장 계획**을 검사한다. 저장소 루트에서 `PLAN`에 저장 계획의 절대 경로를 지정한다. 부분 계획이나 필터링한 JSON을 사용하지 않는다.
 
 ```bash
 set -eo pipefail
-terraform -chdir=terraform/environments/sandbox show -json "$PLAN" |
+terraform -chdir=terraform/environments/demo show -json "$PLAN" |
   python3 -B scripts/check_node_access_changes.py
 ```
 

@@ -69,7 +69,7 @@ variable "engine_version" {
 }
 
 variable "instance_class" {
-  description = "demo 신청 사양 또는 별도로 승인한 sandbox DB 인스턴스 클래스"
+  description = "demo 신청 사양 또는 sandbox 모의 시험용 DB 인스턴스 클래스"
   type        = string
   nullable    = false
 
@@ -77,7 +77,7 @@ variable "instance_class" {
     condition = var.environment == "demo" ? var.instance_class == "db.t4g.medium" : contains(
       ["db.t3.micro", "db.t4g.micro", "db.t4g.small", "db.t4g.medium"], var.instance_class
     )
-    error_message = "demo는 db.t4g.medium, sandbox는 승인된 소형 인스턴스 사양을 지정하세요."
+    error_message = "demo는 db.t4g.medium, sandbox 모의 시험은 허용된 소형 인스턴스 사양을 지정하세요."
   }
 }
 

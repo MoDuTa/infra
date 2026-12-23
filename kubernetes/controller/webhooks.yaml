@@ -1,0 +1,28 @@
+# Service의 loadBalancerClass 자동 지정과 사용하지 않는 확장 기능의 웹훅을 제외한다.
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: aws-load-balancer-webhook
+webhooks:
+  - name: mservice.elbv2.k8s.aws
+    $patch: delete
+  - name: quicid.elbv2.k8s.aws
+    $patch: delete
+  - name: quiccidmount.elbv2.k8s.aws
+    $patch: delete
+  - name: alb-target-control.namespace.elbv2.k8s.aws
+    $patch: delete
+  - name: alb-target-control.object.elbv2.k8s.aws
+    $patch: delete
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: aws-load-balancer-webhook
+webhooks:
+  - name: vglobalaccelerator.aga.k8s.aws
+    $patch: delete
+  - name: vingress.elbv2.k8s.aws
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: central

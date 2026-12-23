@@ -51,7 +51,7 @@ variable "instance_type" {
     condition = var.environment == "demo" ? var.instance_type == "t3.medium" : contains(
       ["t3.small", "t3.medium"], var.instance_type
     )
-    error_message = "demo는 t3.medium, sandbox는 별도 승인한 t3.small 또는 t3.medium만 사용하세요."
+    error_message = "demo는 t3.medium, sandbox 모의 시험은 t3.small 또는 t3.medium만 사용하세요."
   }
 }
 
@@ -64,7 +64,7 @@ variable "volume_size" {
     condition = var.environment == "demo" ? var.volume_size == 30 : (
       var.volume_size > 0 && var.volume_size <= 30 && floor(var.volume_size) == var.volume_size
     )
-    error_message = "demo는 30GiB, sandbox는 AMI를 수용할 승인 용량을 30GiB 이하 양의 정수로 지정하세요."
+    error_message = "demo는 30GiB, sandbox 모의 시험은 AMI를 수용할 용량을 30GiB 이하 양의 정수로 지정하세요."
   }
 }
 
