@@ -6,14 +6,14 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | [Terraform 모듈과 로컬 검사](terraform/README.md), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [인프라 CI](.github/workflows/infra-ci.yml), [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
-| 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. 내부 ALB가 웹과 API를 구분합니다. Spring Cloud Gateway가 중앙·지자체별 요청을 라우팅하고, Kustomize로 배포 설정을 관리합니다. |
-| 협의 중 | 서비스별 배포 단위와 내부 경로, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
+| 현재 구현 | [Terraform 모듈과 로컬 검사](terraform/README.md), [GitHub OIDC 발행 권한 모듈](https://github.com/MoDuTa/infra/pull/18)(기본 비활성, 승인 키 없음), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [인프라 CI](.github/workflows/infra-ci.yml), [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. [서비스 배포 목록](docs/service-inventory.md)의 백엔드 이미지 **19종**을 중앙 12개, 서울 7개, 대전 7개로 나눠 **26개 배포 단위**로 관리합니다. 내부 ALB에서 웹과 API를 구분하고 Gateway에서 중앙·지역 경로를 선택합니다. [배포 방식 결정 기록](docs/deployment-decision.md)에 주소·권한·지역 추가와 철거 기준을 정리했습니다. |
+| 협의 중 | 배포 중단 요청·응답 형식과 현재 작업 대조 방법, NetworkPolicy 적용 시점, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
 | 구현 예정 | CloudFront·WAF·VPC Origin, 애플리케이션 Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 배포 후 검증 |
 
 서울 리전의 [시험 계획](#비용-관리)은 **8일간 72시간**입니다. 월 730시간 유지하는 공통 자원을 포함한 공개 견적은 **세전 267.78 USD**입니다. 교육기관 AWS 사용 승인은 2027년 1월 12일 코드 동결과 별도로 관리합니다.
 
-[처음 시작하기](#처음-시작하기) · [외부 통신](#워크로드의-외부-통신) · [요청 경로](#요청이-서비스에-도달하는-과정) · [워크로드](#eks-워크로드-배치) · [폴더 구조](#폴더-구조) · [서울만 변경하기](#서울만-변경하기) · [배포 흐름](#서버와-ai-모델-배포) · [검증과 복구](#배포-확인과-복구) · [일정과 비용](#비용-관리)
+[처음 시작하기](#처음-시작하기) · [서비스 배포 목록](docs/service-inventory.md) · [배포 방식 결정 기록](docs/deployment-decision.md) · [외부 통신](#워크로드의-외부-통신) · [요청 경로](#요청이-서비스에-도달하는-과정) · [워크로드](#eks-워크로드-배치) · [폴더 구조](#폴더-구조) · [서울만 변경하기](#서울만-변경하기) · [배포 흐름](#서버와-ai-모델-배포) · [검증과 복구](#배포-확인과-복구) · [일정과 비용](#비용-관리)
 
 ## 처음 시작하기
 
@@ -63,21 +63,21 @@ helm template admin-web charts/admin-web
 ```mermaid
 flowchart TD
     USER["시민 앱 · 재배치 기사 앱<br/>관리자 웹"] -->|HTTPS| CF["CloudFront"]
-    WAF["AWS WAF · 규칙 2개<br/>API 과다 요청 차단<br/>외부 /api/device/* 차단"] -.->|"Web ACL 연결"| CF
+    WAF["AWS WAF · 규칙 2개<br/>API 과다 요청 차단<br/>외부 /api/device/* 차단 예정"] -.->|"Web ACL 연결"| CF
     CF -->|"허용된 외부 요청"| VO["VPC Origin"]
     VO --> ALB["내부 ALB 1개"]
     ING["공통 Ingress"] -.-> CTL["AWS Load Balancer Controller"]
     CTL -.->|"규칙 반영"| ALB
     ALB -->|"기본 /"| WEB["Next.js 관리자 웹 · SSR"]
-    ALB -->|"/api 유지"| GW["Spring Cloud Gateway<br/>중앙 워커 · /api 제거"]
+    ALB -->|"/api 유지"| GW["Spring Cloud Gateway<br/>외부 /api 한 번 제거"]
     WEB -->|"SSR 데이터 조회"| GW
-    SIM["내부 시뮬레이터"] -->|"/api/device/*"| GW
+    SIM["중앙 simulator"] -->|"내부 /device/*"| GW
     GW -->|"공통 API"| COMMON["중앙 서비스"]
     GW -->|"지역 API 예시"| SEOUL["서울 서비스"]
     GW -->|"지역 API 예시"| DAEJEON["대전 서비스"]
 ```
 
-실물 단말 도입 전까지 시뮬레이터는 내부 Gateway에 직접 요청합니다. 외부 `/api/device/*` 차단은 후속 CloudFront WAF가 맡습니다. 현재 Ingress에서는 이 경로도 API 요청으로 분류합니다. 관리자 웹과 `/api/ops/*`의 접근 권한은 [계정과 역할, 소속 및 데이터 범위](#관리자와-단말-접근-정책)로 판단합니다.
+중앙 `simulator`가 단말·비콘·PG를 대신합니다. 내부 단말 메시지는 CloudFront와 ALB를 거치지 않고 `gateway.central:8080`의 `/device/*`로 직접 보냅니다. Gateway는 자전거 식별번호 앞 세 자리로 지역 Rental을 선택합니다. 외부 `/api/device/*`는 WAF 차단 대상이며, 현재 Ingress에서는 이 경로도 API 요청으로 분류합니다. 관리자 웹과 `/api/ops/*`의 접근은 [계정과 역할, 소속 및 데이터 범위](#관리자와-단말-접근-정책)로 판단합니다.
 
 ### 내부 ALB 하나를 공유하는 기준
 
@@ -89,12 +89,12 @@ flowchart TD
 
 ### Gateway와 대여 요청
 
-1. 로그인한 시민이 `/api/me/rental/...`로 대여를 요청합니다(R-GWY-01). 대상 지자체가 서울이고 코드가 `001`이라면 `X-Tenant-ID: 001` 헤더를 보냅니다. `...`에 해당하는 세부 경로와 실제 코드는 백엔드 API 명세에서 확정합니다.
-2. CloudFront는 인증이 필요한 응답을 캐시하지 않고 [인증 헤더 `Authorization`](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html)와 `X-Tenant-ID`를 원본에 전달합니다. 내부 ALB는 `/api`를 유지합니다. 중앙 워커의 Spring Cloud Gateway만 선두 `/api`를 한 번 제거해 `/me/rental/...`로 전달합니다.
-3. Gateway는 인증·인가, 활성 세션과 호출 한도를 확인합니다. `X-Tenant-ID`는 요청 대상입니다. 외부에서 보낸 내부용 권한 헤더는 제거하고 검증된 계정·역할·소속 정보를 전달합니다. 업무 서비스도 대상 데이터에 대한 권한을 확인합니다.
+1. 로그인한 시민이 `POST /api/me/rental/rent-tickets`로 대여를 요청합니다(RT-GWY-01). 대상이 서울이고 등록 번호가 `001`이라면 `X-Tenant-ID: 001` 헤더를 보냅니다.
+2. CloudFront는 인증이 필요한 응답을 캐시하지 않고 [인증 헤더 `Authorization`](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/add-origin-custom-headers.html)와 `X-Tenant-ID`를 원본에 전달합니다. 내부 ALB는 `/api`를 유지합니다. 중앙 워커의 Spring Cloud Gateway만 선두 `/api`를 한 번 제거해 `/me/rental/rent-tickets`로 전달합니다.
+3. Gateway는 인증·인가, 활성 세션과 호출 한도를 확인합니다. `X-Tenant-ID`는 대상 지역을 가리킵니다. 이 값만으로 접근 권한을 부여하지 않습니다. 경로에 따라 계정의 소속·역할 또는 경로에 담긴 번호를 대조합니다. 외부에서 보낸 내부용 권한 헤더는 제거하고 검증된 정보만 전달합니다. 업무 서비스도 대상 데이터의 접근 권한을 확인합니다.
 4. Gateway는 공통 API를 중앙으로, 지역 API를 지자체와 업무에 맞는 서비스로 전달합니다. 서울 Rental은 중앙 Rental을 통해 전국 중복 대여 여부를 확인하고, 이미 대여 중이면 추가 대여를 거절합니다. 이용권 사용과 미납 청구는 Billing, 결제 승인·취소·환불은 Payment가 맡습니다.
 
-**구현 전 백엔드와 확인할 사항** — 여러 지자체의 데이터를 한 서비스에서 구분하는 경우를 포함해 공용·지역별 배포 단위, 내부 경로·포트와 DB 연결 수를 확정합니다.
+[경로별 검증 예시](docs/deployment-decision.md#2-공통-주소에서-지역을-고르는-방법)에서 중앙 조회와 지역 전달, 다른 지자체 관리자의 요청 거절 기준을 확인할 수 있습니다. DB 가용 연결은 [두 지역 기준 300개로 시작](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/%EA%B2%B0%EC%A0%95_%EA%B8%B0%EB%A1%9D.md#L380-L386)하며 실제 사용량은 통합 시험에서 확인합니다.
 
 ### 관리자와 단말 접근 정책
 
@@ -104,7 +104,7 @@ flowchart TD
 | --- | --- |
 | 지자체·행정안전부 관리자 | 지자체 관리자는 소속과 관할을 대조합니다. 중앙 관리자는 해당 역할에 허용된 업무와 데이터만 다룹니다. |
 | 플랫폼 운영진 | `/api/ops/*`는 운영진 역할과 해당 작업의 권한을 모두 요구합니다. 일반 관리자 권한만으로 호출할 수 없습니다. 목업의 `/platform`과 이전 화면 경로 `/ops`는 API 경로와 구분합니다. |
-| 단말·시뮬레이터 | 실물 단말 도입 전까지 외부 `/api/device/*` 요청을 차단하도록 WAF를 구성할 계획입니다. 시뮬레이터는 외부 CloudFront를 거치지 않고 내부 Spring Cloud Gateway로 직접 통신합니다. |
+| 단말·시뮬레이터 | 실물 단말 도입 전까지 WAF에서 외부 `/api/device/*`를 차단할 계획입니다. 중앙 simulator는 CloudFront·ALB를 거치지 않고 내부 Gateway의 `/device/*`로 직접 통신합니다. |
 
 **후속 AWS WAF 구현**에서는 Gateway가 `/api`를 제거하기 전의 외부 요청에 두 규칙을 적용할 계획입니다.
 
@@ -114,6 +114,12 @@ flowchart TD
 [공개 견적](#공통-인프라)은 Web ACL 1개, 규칙 2개, 월 요청 120만 건 기준으로 WAF **7.72 USD**를 유지합니다. [백엔드 D-GWY-15·16](https://github.com/MoDuTa/backend/blob/ec47a83aa193681d51d4e9c44f9b207f2d3bdb19/docs/gateway/Gateway_기능명세서.md#L422-L425)도 내부 단말 통신과 운영진 IP 제한 미적용을 명시합니다. 외부 단말 차단은 구현 후 검증하며 내부 시뮬레이터 경로는 유지합니다.
 
 ## EKS 워크로드 배치
+
+[백엔드 이미지 19종](docs/service-inventory.md)은 중앙 공용 12종과 지역별 7종입니다. Gateway와 simulator는 중앙 12종에 포함합니다. 관리자 웹, 모바일 앱, AI 추론 서버는 집계에서 제외합니다. **중앙 12 + 서울 7 + 대전 7 = 26개 배포 단위**이며 Pod 복제본과 아래 노드 수는 별도로 산정합니다.
+
+백엔드 Service와 컨테이너는 모두 `8080`을 사용합니다. 중앙은 `central`, 각 지역은 `region-{번호}`에 배치합니다. 예를 들어 `rental-central`과 `rental-regional`은 이미지가 달라도 Service 이름은 모두 `rental`입니다. 중앙은 `rental.central:8080`, 서울은 `rental.region-001:8080`, 대전은 `rental.region-002:8080`으로 구분합니다.
+
+서울과 대전 간 직접 호출은 양방향으로 차단합니다. 지역 서비스는 자기 지역과 중앙에 업무상 필요한 호출만 보냅니다. 중앙 Gateway와 중앙 Rental 등에서 각 지역으로 보내는 필수 호출은 허용합니다. NetworkPolicy 적용 시점은 협의 중입니다.
 
 | 노드 그룹 | 담당 업무 | 통합 시험 | 부하 시험 상한 |
 | --- | --- | ---: | ---: |
@@ -127,6 +133,8 @@ flowchart TD
 [Kafka 전용 EC2](terraform/modules/kafka/) 1대는 EKS 워커와 자동 확장 대상에서 제외합니다. 따라서 EC2 합계는 **통합 6대, 부하 최대 11대**입니다. 워커 5개 그룹의 기본 최소·초기 희망 수량은 각각 1대, 최대 수량은 2대입니다.
 
 HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster Autoscaler는 자원 부족으로 배치할 수 없는 Pod와 노드 그룹의 한도를 고려해 워커 수를 조절합니다.
+
+지자체를 추가하거나 철거할 때는 두 Gateway를 각각 검증합니다. 한 대만 검증했다면 개통·철거 조건을 충족하지 못합니다.
 
 **Gateway 장애 시험 시작 조건** — D-GWY-13의 기본 배치는 AZ별 Gateway 1개입니다. 통합 시험은 중앙 워커 1대인 축소 구성입니다. 부하 시험에서 중앙 워커가 2대로 늘어나면 노드의 `topology.kubernetes.io/zone`과 각 Pod가 배치된 노드를 대조합니다. **서로 다른 두 AZ에 각각 중앙 워커 1대 이상과 Gateway Pod 1개 이상이 모두 `Ready`**여야 장애를 주입합니다. 두 Pod가 같은 AZ에 있거나 어느 한쪽이 준비되지 않았으면 시험을 보류하고 미실시로 기록합니다.
 
@@ -153,43 +161,61 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 | `kubernetes/overlays/{seoul,daejeon}/` | 지역별 서비스 선택, 네임스페이스, 워커 조건과 이미지 태그 |
 | `kubernetes/ai/`, `kubernetes/monitoring/` | 모델 버전 경로와 수집 지표·대시보드 |
 | `argocd/apps/`, `scripts/` | Git 경로와 배포 대상 연결, 배포 후 응답 확인 |
+| [docs/service-inventory.md](docs/service-inventory.md) | 서비스별 이미지·담당자·시연 범위와 이벤트 발행·수신 담당 |
+| [docs/deployment-decision.md](docs/deployment-decision.md) | 요청 경로, 지자체 배포·중단·철거 절차와 인수 시험 기준 |
 
 ## 지자체별 배포
 
-중앙에서 한 번 배포하는 서비스는 `common/`에 둡니다. 지역별 배포가 필요한 서비스는 공통 기본값을 `base/`에 두고, 지역별로 달라지는 값만 `overlays/`에 지정합니다.
+애플리케이션 배포 설정은 중앙 공용 `kubernetes/common/`과 지역 공통 `kubernetes/base/`로 나눌 계획입니다. 서울과 대전은 같은 지역 이미지를 쓰되 각자 버전을 선택합니다. Kustomize 폴더 `overlays/seoul/`과 `overlays/daejeon/`에는 각각 `region-001`과 `region-002` 네임스페이스를 지정합니다. 번호는 예시이며 적용 전에 실제 등록 번호와 대조합니다.
+
+### 지자체 추가와 철거
+
+[배포 방식 결정 기록](docs/deployment-decision.md#3-표준-지자체-한-곳을-추가할-때)에 따른 구현 기준입니다.
+
+1. **등록과 배포 요청** — Tenant가 `EV-TNT-06`으로 배포를 요청합니다. 인프라는 지역 7종과 전용 DB 스키마·계정, 토픽·권한, 워커 용량과 배포 설정을 준비합니다.
+2. **중앙 연동** — 중앙 소비자 7종(billing, mileage, notification, simulator, statistics, tenant, 중앙 rental)의 `MODUTA_TENANTS`와 Gateway의 지역별 주소를 갱신합니다. 기존 구독과 경로를 유지하며 변경한 서비스를 순차 재기동합니다. Gateway도 한 대씩 재기동합니다.
+3. **검증과 회신** — 지역 7종의 기동·DB 연결과 두 Gateway 각각의 신규·기존 경로 및 권한 검사를 거쳐 인프라가 `EV-INF-01`로 결과를 회신합니다. Tenant가 현재 작업과 대조합니다. 시민 이용은 계정·정책·자산 등 활성화 조건을 별도로 확인한 후 시작합니다.
+
+| 상황 | 처리 범위 |
+| --- | --- |
+| 배포 중단 | Tenant가 기존 `tenantId`와 배포 `jobId`를 지정해 별도로 요청합니다. 해당 작업만 중단하고, 이미 완료했다면 실제 상태를 회신합니다. 중단 요청으로 자원을 삭제하지 않습니다. |
+| 철거 | 보존·이관 검증 후 [중앙 Rental에 먼저 기록하고 두 Gateway를 순차 전환·검증](docs/deployment-decision.md#철거-전-조회-전환과-검증)합니다. Tenant가 `EV-TNT-06`으로 요청하면 인프라는 기존 `tenantId` 전체의 재배포를 막고 증빙을 재확인합니다. 해당 지역 서비스와 전용 스키마만 철거하고 `EV-INF-01`로 결과를 회신합니다. |
+| 재배포와 결과 재전송 | 장애 조치 후 실제 재배포는 Tenant가 새 `jobId`로 요청합니다. 통지만 실패했다면 인프라가 기존 `jobId`로 결과만 다시 보냅니다. |
+
+중단·철거가 먼저 접수되면 뒤늦게 도착한 배포 요청과 실행 중인 작업을 다시 확인합니다. GitOps 자동 동기화로도 해당 자원이 재생성되지 않아야 합니다. 처리 기록은 지역 철거와 서버 재시작 후에도 보존합니다. [저장·동시성 제어 방안과 인수 시험](docs/deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)은 구현 제안입니다. 중단 이벤트 ID와 응답 상태, 현재 작업 대조 방법은 아직 정하지 않았습니다.
 
 ### 서울만 변경하기
 
-예를 들어 서울 Rental의 새 이미지가 ECR에 올라오면 `kubernetes/overlays/seoul/kustomization.yaml`에서 해당 이미지의 `newTag`만 변경합니다.
+서울 Rental만 갱신할 때는 `kubernetes/overlays/seoul/kustomization.yaml`에서 지역 이미지의 `newTag`만 변경합니다. 다음은 배포 설정 예시입니다.
 
 ```yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
-namespace: seoul
+namespace: region-001
 resources:
   - ../../base/rental
 images:
-  - name: rental
-    newTag: "a1b2c3d"
+  - name: moduta/rental-regional
+    newTag: "0123456789abcdef0123456789abcdef01234567"
 patches:
   - path: patch-node.yaml
 ```
 
-`rental`과 `a1b2c3d`는 설명용입니다. 발행 단계에서 전체 커밋 SHA를 검증하고 `latest` 사용을 거부할 예정입니다. 실제로는 기본 Deployment와 일치하는 이미지 이름과 ECR에 발행한 커밋 태그를 사용합니다. 대전도 같은 `../../base/rental`을 참조하되 대전 설정을 적용합니다.
+이미지 이름과 40자리 커밋 SHA는 형식 예시입니다. 실제 ECR 발행 승인과 배포 이력은 별도로 확인합니다. 발행 단계에서는 전체 커밋 SHA를 검증하고 `latest`를 거부할 예정입니다. 대전도 `../../base/rental`을 참조하지만 대전의 태그는 유지합니다.
 
 | 변경 | PR에서 확인할 범위 |
 | --- | --- |
 | 서울 Rental 태그 | 서울 Rental 이미지만 바뀌고 대전·중앙의 최종 YAML과 이미지가 동일한지 비교합니다. |
 | 공통 `base/rental/deployment.yaml`의 상태 검사 주기 | 기본값을 쓰는 모든 지역에 반영되고 지역별 재정의 값은 유지되는지 확인합니다. |
-| 신규 지자체 | 테넌트 등록, 데이터·정책·권한을 먼저 확인합니다. 별도 배포 대상이면 overlay, Argo CD Application, Gateway 경로와 워커 용량을 함께 검토합니다. 공용 서비스는 등록만으로 처리 가능한지 확인합니다. |
+| 신규 지자체 | 지역 7종과 DB·권한, overlay, Argo CD Application, 워커 용량, 중앙 구독과 두 Gateway의 경로를 [추가 절차](#지자체-추가와-철거)에 따라 확인합니다. |
 
 ## 서버와 AI 모델 배포
 
 [서비스별 Private ECR과 AI 모델 전용 S3](terraform/README.md#이미지와-모델-저장소-활성화)의 Terraform 코드와 모의 검사를 구현했습니다. 두 저장소는 EKS와 독립적으로 선택할 수 있습니다. S3 모델 버킷은 Terraform 상태 버킷과 분리합니다. 승인 전에는 실제 저장소를 생성하지 않습니다.
 
-서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 기본값이 `null`입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)에서 허용한 키 중 실제로 요청한 키로 제한합니다. 현재 승인표는 비어 있습니다. AI 역할은 추론 서버 이미지용입니다. 중앙 Rental과 지역 Rental은 별도 이미지이며 서울·대전은 지역 이미지를 공유합니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
+서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 `github_ecr_publisher`의 기본값이 `null`이어서 비활성 상태입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)에서 허용한 키 중 실제로 요청한 키로 제한합니다. 현재 승인표가 비어 있어 이 역할로 발행할 수 있는 서비스는 없습니다. AI 역할은 추론 서버 이미지용입니다. 배포 대상 19종의 선정과 ECR 발행 승인은 별개입니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
 
-아래 발행·배포 자동화는 후속 작업입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
+아래 Docker 빌드·ECR 발행과 Argo CD 배포 자동화는 후속 작업입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
 
 ```mermaid
 flowchart TD
@@ -226,10 +252,12 @@ flowchart TD
 | 시나리오 | 통과 기준 |
 | --- | --- |
 | 진입 경로와 SSR | 두 Ingress가 같은 내부 ALB를 사용합니다. 웹은 Next.js로, API와 SSR 데이터 조회는 Gateway로 전달됩니다. |
-| 시민 대여 요청 | `/api/me/rental/...`의 인증 정보와 `X-Tenant-ID: 001`이 CloudFront → VPC Origin → ALB → Gateway까지 전달됩니다. ALB에서 유지한 `/api`가 한 번만 제거되어 서울 Rental이 `/me/rental/...`를 받습니다. 인증 원문은 기록하지 않습니다. |
+| 시민 대여 요청 | `/api/me/rental/rent-tickets`의 인증 정보와 `X-Tenant-ID: 001`이 CloudFront → VPC Origin → ALB → Gateway까지 전달됩니다. ALB에서 유지한 `/api`가 한 번만 제거되어 서울 Rental이 `/me/rental/rent-tickets`를 받습니다. 인증 원문은 기록하지 않습니다. |
 | 관리자 웹과 운영진 API | 같은 권한이면 접속 IP가 달라도 정상 요청의 인가 결과가 같습니다. 지자체 헤더만 바꿔도 권한 범위는 넓어지지 않습니다. 미인증 요청, 일반 관리자의 `/api/ops/*` 호출, 서울 전용 관리자의 대전 데이터 접근 및 허용 범위 밖의 작업은 거절합니다. 운영진도 허용된 작업만 성공합니다. |
 | WAF 요청 제한 | 확정할 임계치와 집계 조건에 맞춰 정상 API 요청은 통과하고 과도한 API 요청은 WAF에서 차단되는지 확인합니다. Gateway 자체 호출 제한과 구분합니다. |
-| 단말 경로 (WAF 구현 후) | 외부 `/api/device/*` 단건도 WAF에서 차단되고 ALB에 도달하지 않습니다. 내부 시뮬레이터는 CloudFront를 거치지 않고 Gateway를 통해 정상 처리됩니다. |
+| 단말 경로 (WAF 구현 후) | 외부 `/api/device/*` 단건도 WAF에서 차단되어 ALB에 도달하지 않습니다. 내부 simulator가 CloudFront와 ALB를 거치지 않고 Gateway의 `/device/*`로 보낸 메시지는 해당 지역 Rental이 수신합니다. |
+| 지자체 추가·철거 | 두 Gateway 각각에서 추가 시 신규·기존 경로와 권한을, 철거 시 이전 번호의 중앙 상세 조회 성공·지역 요청 차단(`410`)과 다른 지역의 정상 동작을 확인합니다. [원복 시 두 Gateway를 먼저 복구](docs/deployment-decision.md#검증-실패와-조회-전환-원복)합니다. |
+| 지역 간 통신 | 서울·대전의 직접 호출은 양방향으로 실패하고 업무에 필요한 중앙·지역 간 호출은 성공합니다. |
 | 지역 격리 | 서울 대여·반납 이벤트가 반영될 때마다 양쪽 Station을 조회합니다. 서울 42번 대여소는 5 → 4 → 5대로 변하고 대전 42번 대여소는 최초 수량을 유지합니다. |
 | 전국 중복 대여 | 서울에서 대여 중인 이용자의 대전 추가 대여는 거절되며 이용권이 중복 차감되지 않습니다. |
 | Kafka 복구 | 브로커 로그를 보존한 시험에서 재시작 후 미처리 이벤트를 소비합니다. Outbox 재발행이나 중복 수신에도 같은 반납 건의 마일리지는 한 번만 적립됩니다. |
@@ -357,5 +385,5 @@ flowchart TD
 
 ## 관련 문서
 
-- **현행** — [인프라 폴더 구조 v3와 파일별 역할](docs/infra-v3.md) · [팀 협업 규칙](https://github.com/MoDuTa/.github/blob/main/CONTRIBUTING.md)
+- **현행** — [인프라 폴더 구조 v3와 파일별 역할](docs/infra-v3.md) · [서비스 배포 목록](docs/service-inventory.md) · [배포 방식 결정 기록](docs/deployment-decision.md) · [팀 협업 규칙](https://github.com/MoDuTa/.github/blob/main/CONTRIBUTING.md)
 - **이전 자료** — [폴더 구성안 v2](docs/infra-v2.md) · [v2 구조도 PDF](docs/MoDuTa-Infra-Structure-v2.pdf) · [도시별 배포 전략 초안](docs/deployment.md). 이전 자료의 요청 경로, Helm 배포 예시, 노드 수와 동결 전 계정 사용 계획은 현행 기준으로 사용하지 않습니다.
