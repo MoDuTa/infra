@@ -38,8 +38,10 @@ CNI 역할은 [신뢰 정책](https://docs.aws.amazon.com/eks/latest/userguide/p
 
 `pods.eks.amazonaws.com`에 `sts:AssumeRole`과 `sts:TagSession`을 허용할 때 demo 클러스터 ARN과 `kube-system/aws-load-balancer-controller`의 네임스페이스·서비스 계정 태그를 모두 제한한다. 재사용 시에도 실제 신뢰 조건과 정책을 대조한다. 같은 서비스 계정에 IRSA를 함께 설정하지 않는다.
 
-## 후속 설계
+## 이미지 발행과 후속 역할
 
-GitHub Actions 발행 역할은 저장소와 승인된 브랜치 또는 환경을 제한한 OIDC 신뢰를 사용한다. AI 모델 읽기는 승인된 S3 경로로, Cluster Autoscaler는 대상 클러스터의 자원으로 한정한다. 두 워크로드에 별도 서비스 계정과 역할을 하나씩 연결할 예정이다. 이 역할들은 아직 생성하지 않는다.
+[GitHub OIDC 발행 모듈](../github-oidc-ecr/)은 demo에서 EKS와 독립적으로 선택한다. 기본값은 `null`이다. 승인한 저장소의 ID와 main subject를 검사하고 전용 역할에 해당 ECR 발행 권한만 부여한다. EKS 관리자·워커·CNI·클러스터 및 Controller 역할과 이름이 겹치지 않게 한다.
+
+AI 모델 읽기는 승인된 S3 경로로, Cluster Autoscaler는 대상 클러스터의 자원으로 한정한다. 두 워크로드에 별도 서비스 계정과 역할을 하나씩 연결할 예정이다. 이 역할들은 아직 생성하지 않는다.
 
 저장소 루트에서 `./scripts/check-terraform.sh`로 실행한다. IAM 테스트는 모의 AWS 공급자의 `command = plan`으로 신뢰 정책, 허용 정책 목록, 환경 분리와 잘못된 재사용 입력을 검사한다.

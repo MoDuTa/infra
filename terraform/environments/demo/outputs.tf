@@ -35,6 +35,11 @@ output "ecr" {
   value       = one(module.ecr)
 }
 
+output "github_ecr_publisher" {
+  description = "GitHub 저장소별 발행 역할과 승인된 ECR 저장소의 ARN. 비활성 시 null"
+  value       = one(module.github_ecr_publisher[*].publishers)
+}
+
 output "model_s3" {
   description = "AI 모델 전용 버킷 정보와 버전 상위 URI. 비활성화하면 null"
   value       = one(module.s3)
