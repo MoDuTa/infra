@@ -9,11 +9,11 @@ import cli
 import test_cli
 from manifests import materialize, render
 from policy import encode, fingerprint
-from rehearsal import RENTAL, advance, mock_image, options, state
+from rehearsal import RENTAL, advance, confirm, mock_image, options, state
 from release import judge, propose, replay
 from test_operations import PAYMENT, move, observe_again
 from test_review import issue
-from test_rollout_evidence import DAEJEON, SEOUL, presync, start, stopped
+from test_rollout_evidence import DAEJEON, SEOUL, cold_install, complete_startup, presync, start, stopped
 
 
 def template(files, uid=SEOUL):
@@ -29,14 +29,14 @@ def restore(files, auth, data, fresh_rs=()):
 
 class FlywayReview(unittest.TestCase):
     def test_presync_restore_keeps_the_verified_v1_replicaset(self):
-        initial, seed, _ = state(initial=True)
-        v1, live, first = move(initial, seed, RENTAL, options(RENTAL)[0])
-        self.assertEqual(judge(v1, v1, live, first, True)[0]["status"], "verified")
+        v1, live, reports = cold_install()
+        first = reports[SEOUL]
+        self.assertEqual(live["history"][RENTAL][0]["revision"], first["infra"])
         for outcome in ("failed", "timeout"):
             with self.subTest(outcome=outcome):
                 v2, failed, data = stopped(v1, live, RENTAL, {SEOUL: outcome})
                 _, (plan, patch, back) = judge(v2, v2, failed, data, True)
-                self.assertEqual(plan["approvedHistory"], live["head"])
+                self.assertEqual(plan["approvedHistory"], first["infra"])
                 self.assertEqual(replay(v2, v2, failed, plan, patch, True), back)
                 self.assertEqual(template(v1), template(back))
                 self.assertNotIn("Job", {d["kind"] for d in render(back, True)[SEOUL]})
@@ -218,6 +218,11 @@ class FlywayReview(unittest.TestCase):
         files, auth, _ = state(initial=True)
         previous = None
         for version in options(RENTAL):
+            if previous:
+                with self.assertRaisesRegex(ValueError, "initial startup"):
+                    move(files, auth, RENTAL, version)
+                files, auth, reports = complete_startup(files, auth, {SEOUL: data})
+                self.assertEqual(previous["replicaSet"], reports[SEOUL]["units"][SEOUL]["replicaSet"])
             files, auth, data = move(files, auth, RENTAL, version)
             unit = data["units"][SEOUL]
             job = unit["migration"]
@@ -247,6 +252,7 @@ class FlywayReview(unittest.TestCase):
                 with self.subTest(full=full, result=result):
                     files, auth, data = restore(*presync(result, full=full))
                     self.assertEqual(judge(files, files, auth, data, True, True)[0]["status"], "verified")
+                    auth = confirm(files, auth, data)
                     old = data["units"][SEOUL]["replicaSet"]
                     self.assertNotEqual(old["revision"], data["infra"])
                     self.assertIsNone(data["units"][SEOUL]["migration"])
@@ -323,6 +329,7 @@ class FlywayReview(unittest.TestCase):
     def test_pre_sync_again_after_a_retained_restore_uses_original_creation(self):
         files, auth, first = restore(*presync())
         self.assertEqual(judge(files, files, auth, first, True, True)[0]["status"], "verified")
+        auth = confirm(files, auth, first)
         after, failed, data = stopped(files, auth, RENTAL, {SEOUL: "timeout"})
         self.assertNotEqual(data["infra"], first["infra"])
         back, restored, second = restore(after, failed, data)

@@ -33,7 +33,7 @@ class Commissioning(unittest.TestCase):
         files, auth, _ = state(initial=True)
         cls.empty = [auth[k] for k in ("history", "observations", "controllers")]
         cls.stages, cls.reports = [], {}
-        for uid in UNITS:
+        for uid in (SEOUL, DAEJEON, *(u for u in UNITS if u not in (SEOUL, DAEJEON))):
             key = "image:" + uid
             files, auth, data = move(files, auth, key, options(key)[0])
             result, candidate = judge(files, files, auth, data, True)
@@ -41,7 +41,7 @@ class Commissioning(unittest.TestCase):
                 raise AssertionError(uid)
             cls.stages.append(auth["startup"])
             cls.reports[uid] = data
-            if len(cls.reports) == 2:
+            if uid == GATEWAY:
                 cls.second = files, auth, data
         cls.files, cls.raw = files, auth
         cls.issued = issue_baselines(files, auth, cls.reports)

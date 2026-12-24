@@ -44,6 +44,14 @@ class Admission(unittest.TestCase):
         f, a, r = state("image:central/gateway", initial=True)
         self.assertEqual(f, desired({}))
         self.assertIsNone(r["current"])
+        with self.assertRaisesRegex(ValueError, "destination not ready"):
+            propose(f, f, a, r, True)
+        from test_operations import move
+        from rehearsal import options
+        for key in (RENTAL, "image:daejeon/rental-regional"):
+            f, a, data = move(f, a, key, options(key)[0])
+            self.assertEqual(judge(f, f, a, data, True)[0]["status"], "verified")
+        r.update(head=a["head"], lease=fingerprint(a["lifecycle"]))
         plan, _, _ = propose(f, f, a, r, True)
         self.assertIn(ROUTES, plan["files"])
         a["initialRoutes"]["002"] = a["initialRoutes"]["001"]

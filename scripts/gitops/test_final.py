@@ -21,33 +21,6 @@ WEB = "image:central/admin-web"
 DOC = "docs/other.md"
 
 
-def demo(key=WEB):
-    _, auth, request = state(key)
-    account = "1" * 12
-    publications, versions = {}, []
-    for item in (request["current"], request["next"]):
-        proof = auth["publications"][fingerprint(item)]
-        item["uri"] = item["uri"].replace(ACCOUNT, account)
-        versions.append(fingerprint(item))
-        publications[versions[-1]] = dict(proof, uri=item["uri"])
-    binding = dict(auth["approved"][key], values=versions)
-    auth.update(environment="demo", account=account, approved={key: binding}, publications=publications,
-                history={key: [record(key, request["current"], auth["head"], 1, True, "deploy")]})
-    auth.update(startup=dict(phase="STARTING", revision=auth["head"], firstFull=None, operating=[key[6:]]))
-    auth["prepared"][key[6:]]["compatibleWith"] = versions[0]
-    old = {key: request["current"]}
-    if "subscription" in binding:
-        old["subscription:" + key[6:]] = ["001", "002"]
-        auth["lifecycle"]["001"].update(state="RETIRED", teardowns=["A"])
-        binding["subscription"]["tenants"] = ["002"]
-        request["lease"] = fingerprint(auth["lifecycle"])
-    files = desired(old)
-    seed_controllers(auth, files)
-    auth["tree"] = fingerprint(files)
-    plan = propose(files, files, auth, request)[0]
-    return grant_for(old, auth, request, plan)
-
-
 def grant_for(old, auth, request, plan):
     key = request["key"]
     grant = {k: auth[k] for k in ("environment", "region", "tenants", "account", "issued", "expires",
@@ -57,7 +30,7 @@ def grant_for(old, auth, request, plan):
     return auth, request, desired(old, review=grant)
 
 
-def configuration_demo(key):
+def demo(key=WEB):
     # The fake external issuer certifies an existing installation for the non-lab Git adapter.
     files, auth, request = state(key)
     old = {k: v for k, v in decode(files, True)[0].items() if not k.startswith(("model:", "image:ai/"))}
@@ -72,6 +45,13 @@ def configuration_demo(key):
         auth["publications"][stamp] = dict(proof, uri=image["uri"])
         auth["history"][name] = [record(name, image, auth["head"], 1, True, "deploy")]
         auth["prepared"][name[6:]]["compatibleWith"] = stamp
+    if key.startswith("image:"):
+        request["current"] = old[key]
+        nxt = request["next"]
+        proof = auth["publications"][fingerprint(nxt)]
+        nxt["uri"] = nxt["uri"].replace(ACCOUNT, auth["account"])
+        auth["approved"][key]["values"].append(fingerprint(nxt))
+        auth["publications"][fingerprint(nxt)] = dict(proof, uri=nxt["uri"])
     files = desired(old)
     seed_controllers(auth, files)
     # Reissue observations and rendered template identities after changing registry.
@@ -81,13 +61,14 @@ def configuration_demo(key):
         for uid, item in origin["units"].items():
             first = auth["controllers"][uid][0]
             item.update(observation=origin["firstFullObservation"], controller=fingerprint(first),
+                        applied=[first["deploymentId"], first["revision"], first["attempt"]],
                         template=first["replicaSet"]["template"])
         auth["configurationProofs"][name] = fingerprint(origin)
     auth["tree"] = fingerprint(files)
     return grant_for(old, auth, request, propose(files, files, auth, request)[0])
 
 
-class FinalReview(unittest.TestCase):
+class GitObjects(unittest.TestCase):
     def setUp(self):
         tmp = TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -99,13 +80,6 @@ class FinalReview(unittest.TestCase):
         self.imported = set()
         subprocess.run(["git", "init", "--bare", "--quiet", str(self.repo)], check=True)
         self.enterContext(patch.object(compare, "ROOT", self.repo))
-        self.auth, self.req, self.main = demo()
-        self.issuer = self.enterContext(patch.object(cli, "authority", return_value=self.auth))
-        self.install("main", self.main)
-        self.install("develop", self.main)
-        self.plan, self.diff, self.after = propose(self.main, self.main, self.auth, self.req)
-        self.bundle = self.root / "change"
-        materialize(self.bundle, cli.preview(self.plan, self.diff))
 
     def install(self, ref, files, doc="100644", refresh=True):
         # A single import creates blobs, trees and a synthetic remote-tracking ref, with no checkout.
@@ -130,9 +104,23 @@ class FinalReview(unittest.TestCase):
             self.req.update(head=sha, lease=fingerprint(self.auth["lifecycle"]))
         return sha
 
+
+class GitFixture(GitObjects):
+    def setUp(self):
+        super().setUp()
+        self.auth, self.req, self.main = demo(getattr(self, "service", WEB))
+        self.issuer = self.enterContext(patch.object(cli, "authority", return_value=self.auth))
+        self.install("main", self.main)
+        self.install("develop", self.main)
+        self.plan, self.diff, self.after = propose(self.main, self.main, self.auth, self.req)
+        self.bundle = self.root / "change"
+        materialize(self.bundle, cli.preview(self.plan, self.diff))
+
     def final(self, code=2):
         return test_cli.Commands.cmd(code, "recheck", "--final", "--input", self.bundle)
 
+
+class FinalReview(GitFixture):
     def test_only_approved_change_on_develop(self):
         path = self.root / "request.json"
         path.write_text(encode(self.req))
@@ -164,12 +152,12 @@ class FinalReview(unittest.TestCase):
         materialize(self.bundle, cli.preview(plan, diff))
         self.install("develop", after)
         self.final(0)
-        self.auth["approved"][key]["subscription"]["tenants"] = ["001", "002"]
+        self.auth["approved"][key]["subscription"]["tenants"] = ["002"]
         self.final()
 
     def test_first_route_and_base_require_the_issued_origin_at_final_review(self):
         for key in ("route:001", "base:rental-regional"):
-            self.auth, self.req, before = configuration_demo(key)
+            self.auth, self.req, before = demo(key)
             self.issuer.return_value = self.auth
             self.install("main", before)
             plan, diff, after = propose(before, before, self.auth, self.req)
@@ -217,7 +205,7 @@ class FinalReview(unittest.TestCase):
         cmd(0, "recheck", "--input", self.bundle)
         back = read(self.bundle / "summary.json")
         self.assertEqual(back["delta"], plan["rollbackDelta"])
-        recovered = desired({RENTAL: self.req["current"]}, {uid}, parse(before[REVIEW]))
+        recovered = desired(decode(before)[0], {uid}, parse(before[REVIEW]))
         self.install("develop", recovered)
         self.final(0)
         for case in ("revoked", "lease", "lost evidence", "schema"):

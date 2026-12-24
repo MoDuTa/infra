@@ -217,7 +217,8 @@ class Inventory(unittest.TestCase):
         plan, _, after = propose(self.f, self.f, self.a, self.req, True)
         grant = {k: self.a[k] for k in ("issued", "expires", "environment", "account", "region",
                                         "tenants", "approved", "publications", "availableModels")}
-        grant.update(key=RENTAL, next=plan["next"], delta=plan["delta"], rollback=None)
+        grant.update(key=RENTAL, next=plan["next"], delta=plan["delta"],
+                     rollback=dict(next=plan["current"], delta=plan["rollbackDelta"]))
         old = {**self.f, REVIEW: encode(grant)}
         new = {**after, REVIEW: encode(grant)}
         files = list(delta(old, new))

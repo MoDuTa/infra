@@ -61,6 +61,7 @@ class Review(unittest.TestCase):
         unit["replicaSet"].update(desired=1, ready=0)
         unit["pods"][0].update(ready=False, responding=False)
         auth["controllers"][RENTAL_UID][-1]["podUids"] = [unit["pods"][0]["uid"]]
+        data["smoke"]["seoul"]["ok"] = False
         issue(auth, data)
         self.assertFalse(rollout(RENTAL_UID, unit, *decode(files, True), data["infra"]))
         verdict, recovery = judge(files, files, auth, data, True)

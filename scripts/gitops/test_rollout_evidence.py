@@ -2,14 +2,16 @@
 
 import copy
 import unittest
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import cli
 import test_cli
+from catalog import UNITS
 from manifests import decode, materialize
 from policy import fingerprint, read, route
-from rehearsal import RENTAL, advance, options, state
+from rehearsal import RENTAL, advance, issue_baselines, options, state
 from release import judge, propose
 from test_operations import GATEWAY, WEB, handover, move, observe_again
 from test_review import issue
@@ -20,13 +22,30 @@ PROBES = ((WEB, "web"), (RENTAL, "seoul"), (DAEJEON, "daejeon"))
 GATEWAYS = ("gateway-1", "gateway-2")
 
 
-def start(key, peers=()):
-    files, auth, _ = state(key, initial=True)
-    for image in (key, *peers):
+@lru_cache(maxsize=1)
+def cold_install():
+    """Finish the real initial sequence once before testing ordinary version changes."""
+    files, auth, _ = state(initial=True)
+    return complete_startup(files, auth, {})
+
+
+def complete_startup(files, auth, reports):
+    for uid in (SEOUL, DAEJEON[6:], *(u for u in UNITS if u not in (SEOUL, DAEJEON[6:]))):
+        if uid in reports:
+            continue
+        image = "image:" + uid
         files, auth, data = move(files, auth, image, options(image)[0])
         if judge(files, files, auth, data, True)[0]["status"] != "verified":
             raise AssertionError("initial deployment failed")
-    return files, auth
+        reports[uid] = data
+    return files, issue_baselines(files, auth, reports), reports
+
+
+def start(key, peers=()):
+    files, auth, reports = cold_install()
+    if not all(image[6:] in reports for image in (key, *peers)):
+        raise AssertionError("required peer was not started")
+    return files, copy.deepcopy(auth)
 
 
 def stopped(files, auth, key, stops):
@@ -155,7 +174,7 @@ class ResponseOrigin(unittest.TestCase):
 
     def test_each_service_accepts_either_new_pod_in_both_phases(self):
         for key, name in PROBES:
-            for before, auth in (state(key)[:2], start(key)):
+            for before, auth in (state(key)[:2], state(key, initial=True)[:2]):
                 files, new, data = move(before, auth, key, options(key)[1])
                 self.assertEqual(judge(files, files, new, data, True)[0]["status"], "verified")
                 for pod in data["units"][key[6:]]["pods"]:

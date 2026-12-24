@@ -285,7 +285,13 @@ class Startup(unittest.TestCase):
         after, first, data = move(before, auth, RENTAL, req["next"])
         self.assertEqual(judge(after, after, first, data, True)[0]["status"], "verified")
         for key, names in ((WEB, {"web"}), ("image:seoul/bike", {"seoul/bike"}),
-                           (GATEWAY, {"gateway-1", "gateway-2"})):
+                           (GATEWAY, {"gateway-1", "gateway-2", "daejeon"})):
+            if key == GATEWAY:
+                with self.assertRaisesRegex(ValueError, "destination not ready"):
+                    move(after, first, key, options(key)[1])
+                other = "image:daejeon/rental-regional"
+                after, first, report = move(after, first, other, options(other)[0])
+                self.assertEqual(judge(after, after, first, report, True)[0]["status"], "verified")
             files, current, data = move(after, first, key, options(key)[1])
             self.assertEqual(set(data["smoke"]), {"seoul"} | names)
             self.assertEqual(judge(files, files, current, data, True)[0]["status"], "verified")
