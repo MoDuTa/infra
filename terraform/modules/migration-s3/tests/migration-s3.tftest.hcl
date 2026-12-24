@@ -70,6 +70,25 @@ run "change_tenant_set" {
   command = plan
 
   variables {
+    tenant_ids = ["002", "003"]
+  }
+
+  assert {
+    condition = (
+      output.bucket_name == run.private_migration_bucket.bucket_name &&
+      output.tenant_prefixes == {
+        "002" = run.private_migration_bucket.tenant_prefixes["002"]
+        "003" = "003/"
+      }
+    )
+    error_message = "001과 999를 제외하고 003을 추가하면 버킷 이름과 002 경로는 유지되고 003/ 경로만 추가되어야 합니다."
+  }
+}
+
+run "keep_single_tenant" {
+  command = plan
+
+  variables {
     tenant_ids = ["002"]
   }
 
