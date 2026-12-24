@@ -269,23 +269,23 @@ def history_smoke(rows, pod_uid, head, values, removed):
     return actual == expected
 
 
-def smoke(data, head, values, auth, running):
+def smoke(data, head, values, auth, running, failed_jobs):
     checks = data["smoke"]
     gateway = data["units"].get("central/gateway")
     # Called only after rollout has validated the entire ReplicaSet and terminal evidence.
     stalled = gateway is not None and gateway["replicaSet"]["desired"] == 1
     removed = retired(auth)
-    starting = {}
-    if auth["startup"]["phase"] == "FULL":
-        required = {"web", "seoul", "daejeon"} - removed
-    else:
-        names = {"central/admin-web": "web", **{r + "/rental-regional": r for r in TENANTS}}
-        starting = {names.get(uid, uid): uid for uid in running if uid != "central/gateway"}
-        required = set(starting)
-    needs_history = data["key"].startswith("route:") or (
-        data["key"] == "image:central/gateway" and bool(removed))
+    starting = auth["startup"]["phase"] == "STARTING"
+    names = {"central/admin-web": "web", **{role + "/rental-regional": role for role in TENANTS}}
+    probes = {names.get(uid, uid): uid for uid in running
+              if uid != "central/gateway" and (starting or uid in names)}
+    required = set(probes)
+    job_evidence = {name for name, uid in probes.items() if uid in failed_jobs}
+    central_image = data["key"] == "image:central/gateway" and any(
+        values["route:" + number]["history"] == route(number, True)["history"] for number in TENANTS.values())
+    needs_history = data["key"].startswith("route:") or central_image
     if stalled:
-        require(not removed, "cannot confirm retired routes without both Gateways")
+        require(not removed and not central_image, "cannot confirm central routes without both Gateways")
         reason = checks.get("gatewayUnavailable")
         require(reason == dict(reason="first-pod-not-ready", infra=head,
                                replicaSetUid=gateway["replicaSet"]["uid"], podUid=gateway["pods"][0]["uid"]),
@@ -293,16 +293,20 @@ def smoke(data, head, values, auth, running):
         required.add("gatewayUnavailable")
     elif "central/gateway" in running:
         required.update(("gateway-1", "gateway-2"))
-    require(set(checks) == required, "incomplete smoke observations")
+    require(isinstance(checks, dict) and (set(checks) | job_evidence) == required, "incomplete smoke observations")
     ids = set()
     ok = not stalled
-    for name in required - {"gatewayUnavailable"}:
+    for name in set(checks) - {"gatewayUnavailable"}:
         result = checks[name]
         require(result["infra"] == head and isinstance(result["podUid"], str) and result["podUid"].strip()
                 and type(result["ok"]) is bool, "unknown response provenance")
-        if name in starting and starting[name] in data["units"]:
-            pods = data["units"][starting[name]]["pods"]
-            require(result["podUid"] in {p["uid"] for p in pods}, "wrong startup Pod")
+        if name in job_evidence:
+            # An old Pod may still answer after PreSync failed. It cannot prove a rollout.
+            continue
+        if name in probes and probes[name] in data["units"]:
+            pods = data["units"][probes[name]]["pods"]
+            require(result["podUid"] in {p["uid"] for p in pods},
+                    "wrong startup Pod" if starting else "wrong service Pod")
         if name.startswith("gateway-"):
             ids.add(result["podUid"])
             require(result["tenantMismatch"] == 403 and result["stripCount"] == 1
@@ -332,13 +336,14 @@ def rollout(uid, observed, values, restores, head):
     good &= observed["rollout"] == "success"
     migration = observed["migration"]
     if u.db and uid not in restores:
-        require(migration["digest"] == expected["digest"] and migration["revision"] == head
-                and migration["archived"] is True and migration["jobUid"]
+        require(isinstance(migration, dict) and migration["digest"] == expected["digest"]
+                and migration["revision"] == head and migration["archived"] is True
+                and isinstance(migration.get("jobUid"), str) and migration["jobUid"].strip()
                 and migration["result"] in ("success", "failed", "timeout"), "no Flyway evidence")
+        require(migration["beforeRollout"] is True, "migration order unclear")
         if migration["result"] != "success":
             require(observed["pods"] == [], "new pods after failed migration")
             return False
-        require(migration["beforeRollout"] is True, "migration order unclear")
     else:
         require(migration is None, "unexpected migration")
     rs = observed["replicaSet"]
@@ -396,6 +401,7 @@ def judge(main, candidate, auth, data, lab=False, verify=False):
         gateway_routes(auth, values, lab)
     require(set(data["units"]) == set(units), "incomplete observations")
     ok = True
+    failed_jobs = set()
     for uid in units:
         if uid in UNITS:
             approved(auth, "image:" + uid, values["image:" + uid], lab)
@@ -406,9 +412,13 @@ def judge(main, candidate, auth, data, lab=False, verify=False):
                         and ready["checkedSchema"] == ready["currentSchema"] and ready["currentSchema"],
                         "recovery did not preserve the verified schema")
             ok &= rollout(uid, observed, values, restores, head)
+            # Only a validated, terminal PreSync failure can replace this unit's probe.
+            job = observed["migration"]
+            if job is not None and job["result"] in ("failed", "timeout"):
+                failed_jobs.add(uid)
         else:
             require(lab and data["units"][uid]["observed"] == values[key], "model evidence missing")
-    ok &= smoke(data, head, values, auth, running)
+    ok &= smoke(data, head, values, auth, running, failed_jobs)
     if ok:
         require(entry["result"] == "healthy" and entry["verified"] is True, "unconfirmed result")
         return {"status": "verified", "infra": head, "key": key}, None

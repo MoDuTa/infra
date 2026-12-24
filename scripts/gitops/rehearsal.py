@@ -146,14 +146,16 @@ def sample(files, key, head, failure, stage, removed, stall=False):
         rs = fingerprint([head, uid])[:12]
         pods = [dict(uid=rs + str(i), owner=rs, node="worker-" + unit.role,
                      role=unit.role, ready=True, responding=True, imageID=digest) for i in range(2)]
-        if unit.key != "gateway" and stage["phase"] == "STARTING":
-            name = {"rental-regional": unit.role, "admin-web": "web"}.get(unit.key, uid)
+        name = {"rental-regional": unit.role, "admin-web": "web"}.get(unit.key, uid)
+        if name in checks:
             smoke[name]["podUid"] = pods[0]["uid"]
         if uid == "central/gateway":
+            central = any(values["route:" + number]["history"] == "http://rental.central:8080"
+                          for number in TENANTS.values())
             for index, pod in enumerate(pods, 1):
                 result = smoke["gateway-" + str(index)]
                 result["podUid"] = pod["uid"]
-                if key.startswith("route:") or removed:
+                if key.startswith("route:") or central:
                     failed = key.split(":")[1] if failure and index == 2 else None
                     result["history"] = history_samples(values, head, pod["uid"], failed)
         if failure and not key.startswith("route:"):

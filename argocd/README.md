@@ -94,13 +94,25 @@ python3 scripts/alb_schema.py --fetch
 
 ## 판정과 복구
 
-`judge`는 승인된 인프라 SHA, 전체 동기화 종료, `Synced`와 `Healthy`, 해당 Job과 새 ReplicaSet의 소유 관계, 두 새 Pod의 실제 digest·배치·Ready·응답을 요구한다. [기동 단계](#최초-기동과-전체-운영)에 맞춰 운영 중인 서비스의 응답을 확인하고 Gateway는 서로 다른 Pod UID 두 개를 대조한다. 운영 수집자는 기존 Pod 응답을 배제하고 실제 컨테이너 이미지 ID를 승인 매니페스트 digest로 대조한 뒤 기록한다. 관측 누락·진행 중·불명확한 실패는 수동 확인으로 넘긴다.
+`judge`의 정상 판정에는 승인된 인프라 SHA, 전체 동기화 종료, `Synced`와 `Healthy`, 필요한 Job의 성공, 새 ReplicaSet 소속 두 Pod의 실제 digest·배치·Ready·응답이 필요하다. [기동 단계](#최초-기동과-전체-운영)에 맞춰 운영 중인 서비스의 응답을 확인하고 Gateway는 서로 다른 Pod UID 두 개를 대조한다. 운영 수집자는 실제 컨테이너 이미지 ID를 승인 매니페스트 digest로 대조한 뒤 기록한다. 관측 누락·진행 중·불명확한 실패는 수동 확인으로 넘긴다.
+
+`STARTING`과 `FULL` 모두 배포·복구로 교체한 서비스의 응답 `podUid`를 해당 단위의 새 ReplicaSet 소속 Pod UID와 대조한다. `web`은 `central/admin-web`, `seoul`은 `seoul/rental-regional`, `daejeon`은 `daejeon/rental-regional`에 대응한다. 구버전·타 서비스·출처 불명의 응답은 보류한다. 변경하지 않은 운영 서비스의 필수 응답은 유지하되 새 ReplicaSet을 요구하지 않는다. `FULL`에서 별도 응답 키가 없는 서비스의 롤아웃 검사도 유지한다.
 
 - 종료 코드 0은 요청한 단계의 성공이다. 2는 입력, 승인 또는 안전 조건 미충족이다. 3은 검증된 실패에 대한 복구 후보를 준비했다는 뜻이다. `--out`을 지정할 때만 새 디렉터리에 결과를 쓴다.
 - `judge` 또는 `recover`는 같은 키의 최근 실패와 앞선 마지막 검증 성공을 연결한다. 정상 버전의 현재 가용성·승인, 현재 DB 스키마와의 호환성이 확인돼야 한다. DB 복구에는 구버전 Job을 렌더링에서 제외한다. 이미 실행한 SQL을 되감지 않는다. 최초 배포 실패, 호환 불가, 승인 철회, 이력 불명, 복구 실패는 담당자가 개입한다.
 - [복구 절차](../README.md#장애가-발생하면)에 따라 같은 검토·병합 과정을 거쳐 이전 정상값을 새 커밋으로 반영한다. `verify`로 새 revision과 실패·정상 이력의 연결, 전체 건강 상태를 다시 본다. 재귀 복구, 단독 `kubectl rollout undo`, 과거 커밋 강제 이동은 금지한다.
 - [중단과 철거](../docs/deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)는 영속 기록으로 관리한다. 현재 `tenantId/jobId`와 revision, 중단 대상, 철거 이력, 실행 중 작업을 시작 시점과 출력 직전에 대조한다. 중단은 해당 작업만 막고 철거는 새 작업까지 막는다. 파일 잠금은 로컬 출력만 보호한다. 실제 Git 쓰기와 병합까지 같은 지자체의 배포·중단·철거를 직렬화하고 늦은 PR과 재시도, 기존 자동 동기화의 재생성을 막는 별도 통제가 필요하다. 차단·진행 작업 정리·보존 검증 전에는 철거 완료를 회신하지 않는다. 이벤트 발행과 자원 삭제는 수행하지 않는다.
 - [시험일 종료와 복원](../README.md#시험일별-종료와-복원) 시 배포 요청과 동기화를 먼저 멈춘다. 기존 복제본·확장·버전과 미처리 이벤트를 기록하고 다음 날 실제 상태와 증빙을 재확인한 뒤 단계별로 재개한다.
+
+### 신규 Pod가 없는 PreSync 실패
+
+DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모두 대조한다. 두 기동 단계에 같은 기준을 적용한다.
+
+1. 대상과 인프라 revision이 일치하고 전체 동기화의 관측이 종료됐다(`mode=full`, `query=complete`, `terminal=true`).
+2. `migration`에 같은 revision과 승인한 이미지 digest, 보관한 Job의 비어 있지 않은 `jobUid`, `archived=true`, `beforeRollout=true`가 있다. Job 결과는 `failed` 또는 `timeout`이고 신규 `pods`는 빈 목록이다. 조회 자체의 시간 초과나 빈 목록만으로는 실패를 확정할 수 없다.
+3. 해당 단위의 신규 응답만 Job 실패 증빙으로 대체한다. 기존 Pod가 계속 응답해도 새 버전의 성공 근거로 쓰지 않는다. 다른 운영 서비스와 두 Gateway에 필요한 증빙은 그대로 확인한다.
+
+재배포라면 현재 실패 기록과 직전 정상 버전, 유효한 승인과 가용성, 스키마 호환성 및 작업 잠금까지 확인한 뒤 코드 3으로 복구 후보를 제공한다. 첫 기동 실패, 증빙 충돌이나 안전 조건 미충족은 코드 2로 보류한다. 복구에서는 Flyway를 다시 실행하거나 DB를 역변환하지 않는다. 별도 `verify`가 성공해야 복구를 완료로 판정한다. 복구 실패 시 재귀 복구를 금지한다.
 
 ### 철거 완료 후 배포와 복구
 
@@ -120,11 +132,13 @@ python3 scripts/alb_schema.py --fetch
 
 관측 단위마다 `query=complete`로 조회 완료를 입증한다. 조회 타임아웃과 롤아웃 기한 초과를 구분한다. 현재 revision·대상·전체 동기화, 새 ReplicaSet UID, Pod UID·소유자·노드와 이미지, 실제 Pod 수 및 Ready 합계가 일치해야 한다. 조회 실패, 진행 중, 이전 소유자 혼입, 중복·누락·모순은 종료 코드 2다.
 
-기존 두 Pod가 정상이어도 `maxUnavailable=0`, `maxSurge=1`에서는 첫 신규 Pod가 계속 NotReady면 두 번째가 생기지 않을 수 있다. `terminal=true`, `rollout=timeout`, `health=Degraded`, `desired=1`, `ready=0`이고 대상 digest와 워커가 맞는 신규 Pod 하나가 응답하지 않으면 확정 실패로 처리한다. Gateway는 이때만 두 신규 응답 대신 `smoke.gatewayUnavailable`에 `reason=first-pod-not-ready`와 같은 `infra`, `replicaSetUid`, `podUid`를 기록한다. 해당 기동 단계의 나머지 관측은 유지한다. 단순 누락이나 이전 Gateway의 정상 응답으로 대체할 수 없다.
+기존 두 Pod가 정상이어도 `maxUnavailable=0`, `maxSurge=1`에서는 첫 신규 Pod가 계속 NotReady면 두 번째가 생기지 않을 수 있다. `terminal=true`, `rollout=timeout`, `health=Degraded`, `desired=1`, `ready=0`이고 대상 digest와 워커가 맞는 신규 Pod 하나가 응답하지 않으면 확정 실패로 처리한다. Gateway는 이때만 두 신규 응답 대신 `smoke.gatewayUnavailable`에 `reason=first-pod-not-ready`와 같은 `infra`, `replicaSetUid`, `podUid`를 기록한다. 철거 완료 번호가 있거나 중앙 전환 상태에서 Gateway 이미지를 교체할 때는 두 대의 이력 증빙이 필요하므로 이 사유만으로 복구 후보를 만들지 않는다. 해당 기동 단계의 나머지 관측은 유지한다. 단순 누락이나 이전 Gateway의 정상 응답으로 대체할 수 없다.
 
 종료 코드 3은 유효한 증빙·실패 이력과 마지막 정상 버전·승인·스키마 호환성·중단 및 철거 검사까지 통과한 복구 후보에만 적용한다. 정상 배포와 복구 완료는 계속 새 Pod 두 개의 Ready와 응답을 요구한다. 복구 중 같은 장애가 나면 추가 자동 복구를 중단한다.
 
 ### 두 Gateway의 이력 조회 확인
+
+경로 변경·원복은 항상 두 대에서 검사한다. `image:central/gateway` 배포·복구도 승인된 목표 경로 중 한 번호라도 중앙으로 전환됐다면 철거 전부터 두 신규 Pod의 이력 조회 증빙이 필요하다. 모두 지역 경로인 일반 이미지 교체나 다른 서비스의 배포에는 이력 조회 항목을 추가하지 않는다.
 
 [철거 전 조회 전환과 검증](../docs/deployment-decision.md#철거-전-조회-전환과-검증) 및 [원복 순서](../docs/deployment-decision.md#검증-실패와-조회-전환-원복)를 따른다. `route:001`과 `route:002`는 승인된 키의 문자열 번호와 배포·복구 목표의 `history` 주소에서 조회 방향을 결정한다. 각 신규 Gateway별로 `smoke.gateway-1.history`, `smoke.gateway-2.history`에 아래의 독립 요청들을 기록한다.
 
