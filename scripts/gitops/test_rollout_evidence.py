@@ -29,19 +29,19 @@ def start(key, peers=()):
     return files, auth
 
 
+def stopped(files, auth, key, stops):
+    req = dict(head=auth["head"], key=key, lease=fingerprint(auth["lifecycle"]),
+               current=decode(files, True)[0].get(key), next=options(key)[1])
+    plan, _, after = propose(files, files, auth, req, True)
+    return after, *advance(auth, plan, after, False, presync=stops)
+
+
 def presync(result="failed", full=False, peers=(), first=False):
     if full or first:
         files, auth, _ = state(RENTAL, initial=first)
     else:
         files, auth = start(RENTAL, peers)
-    files, auth, data = move(files, auth, RENTAL, options(RENTAL)[1], True)
-    unit = data["units"][SEOUL]
-    unit.update(pods=[], health="Degraded", sync="OutOfSync", rollout=result)
-    del unit["replicaSet"]
-    unit["migration"]["result"] = result
-    del data["smoke"]["seoul"]
-    issue(auth, data)
-    return files, auth, data
+    return stopped(files, auth, RENTAL, {SEOUL: result})
 
 
 def central_probes(data, numbers=("001",)):
@@ -269,12 +269,8 @@ class PreSyncFailure(unittest.TestCase):
 
     def test_one_failed_job_does_not_exempt_the_other_new_rental(self):
         key = "base:rental-regional"
-        before, auth, req = state(key)
-        files, new, data = move(before, auth, key, req["next"], True)
-        unit = data["units"][SEOUL]
-        unit.update(pods=[], rollout="failed", health="Degraded")
-        unit["migration"]["result"] = "failed"
-        del data["smoke"]["seoul"]
+        before, auth, _ = state(key)
+        files, new, data = stopped(before, auth, key, {SEOUL: "failed"})
         self.assertEqual(observe_again(files, new, data)[0]["status"], "failed")
         data["smoke"]["daejeon"]["podUid"] = "previous-pod"
         with self.assertRaisesRegex(ValueError, "wrong .*Pod"):

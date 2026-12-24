@@ -13,16 +13,16 @@ import compare
 import release
 import test_cli
 from manifests import desired, materialize
-from policy import ACCOUNT, REVIEW, encode, fingerprint, parse
-from rehearsal import record, state
+from policy import ACCOUNT, REVIEW, encode, fingerprint, parse, read
+from rehearsal import RENTAL, advance, record, seed_controllers, state
 from release import propose
 
 WEB = "image:central/admin-web"
 DOC = "docs/other.md"
 
 
-def demo():
-    _, auth, request = state(WEB)
+def demo(key=WEB):
+    _, auth, request = state(key)
     account = "1" * 12
     publications, versions = {}, []
     for item in (request["current"], request["next"]):
@@ -30,17 +30,19 @@ def demo():
         item["uri"] = item["uri"].replace(ACCOUNT, account)
         versions.append(fingerprint(item))
         publications[versions[-1]] = dict(proof, uri=item["uri"])
-    binding = dict(auth["approved"][WEB], values=versions)
-    auth.update(environment="demo", account=account, approved={WEB: binding}, publications=publications,
-                history={WEB: [record(WEB, request["current"], auth["head"], 1, True, "deploy")]})
-    auth.update(startup=dict(phase="STARTING", revision=auth["head"], firstFull=None, operating=[WEB[6:]]))
-    old = {WEB: request["current"]}
+    binding = dict(auth["approved"][key], values=versions)
+    auth.update(environment="demo", account=account, approved={key: binding}, publications=publications,
+                history={key: [record(key, request["current"], auth["head"], 1, True, "deploy")]})
+    auth.update(startup=dict(phase="STARTING", revision=auth["head"], firstFull=None, operating=[key[6:]]))
+    auth["prepared"][key[6:]]["compatibleWith"] = versions[0]
+    old = {key: request["current"]}
     files = desired(old)
+    seed_controllers(auth, files)
     auth["tree"] = fingerprint(files)
     plan = propose(files, files, auth, request)[0]
     grant = {k: auth[k] for k in ("environment", "region", "tenants", "account", "issued", "expires",
                                   "approved", "publications", "availableModels")}
-    grant.update(key=WEB, next=request["next"], delta=plan["delta"],
+    grant.update(key=key, next=request["next"], delta=plan["delta"],
                  rollback=dict(next=request["current"], delta=plan["rollbackDelta"]))
     return auth, request, desired(old, review=grant)
 
@@ -123,6 +125,53 @@ class FinalReview(unittest.TestCase):
         self.final(0)
         self.auth["history"][WEB][0]["verified"] = False
         self.final()
+
+    def test_presync_candidate_through_final_review_and_separate_verify(self):
+        self.auth, self.req, before = demo(RENTAL)
+        self.issuer.return_value = self.auth
+        self.install("main", before)
+        self.install("develop", before)
+        plan, diff, after = propose(before, before, self.auth, self.req)
+        self.bundle = self.root / "release"
+        materialize(self.bundle, cli.preview(plan, diff))
+        self.install("develop", after)
+        self.final(0)
+
+        uid = "seoul/rental-regional"
+        sha = self.install("main", after, refresh=False)
+        self.auth, failure = advance(self.auth, plan, after, False, presync={uid: "timeout"}, head=sha)
+        self.issuer.return_value = self.auth
+        observation = self.root / "observed.json"
+        observation.write_text(encode(failure))
+        self.bundle = self.root / "restore"
+        cmd = test_cli.Commands.cmd
+        cmd(3, "judge", "--input", observation, "--out", self.bundle)
+        cmd(0, "recheck", "--input", self.bundle)
+        back = read(self.bundle / "summary.json")
+        self.assertEqual(back["delta"], plan["rollbackDelta"])
+        recovered = desired({RENTAL: self.req["current"]}, {uid}, parse(before[REVIEW]))
+        self.install("develop", recovered)
+        self.final(0)
+        for case in ("revoked", "lease", "lost evidence", "schema"):
+            authority = copy.deepcopy(self.auth)
+            if case == "revoked":
+                authority["approved"][RENTAL]["values"].remove(fingerprint(back["next"]))
+            elif case == "lease":
+                authority["lifecycle"]["001"].update(jobId="C", currentJobId="C")
+            elif case == "lost evidence":
+                del authority["observations"][sha]
+            else:
+                authority["prepared"][uid].update(currentSchema="partial", checkedSchema="partial")
+            self.issuer.return_value = authority
+            with self.subTest(case=case):
+                self.final()
+
+        sha = self.install("main", recovered, refresh=False)
+        final, data = advance(self.auth, back, recovered, False, head=sha)
+        self.issuer.return_value = final
+        cmd(2, "verify", "--input", observation)
+        observation.write_text(encode(data))
+        self.assertIn("verified", cmd(0, "verify", "--input", observation))
 
     def test_missing_partial_or_tampered_patch(self):
         self.final()

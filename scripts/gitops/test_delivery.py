@@ -302,7 +302,12 @@ class Delivery(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.decide()
             self.unit["pods"] = []
-            self.assertEqual(self.decide()[0]["status"], "failed")
+            with self.assertRaises(ValueError):
+                self.decide()  # Empty Pods still conflict with the successful new ReplicaSet.
+            auth, data = advance(self.a, self.p, self.new, False, presync={UNIT: outcome})
+            verdict, candidate = judge(self.new, self.new, auth, data, True)
+            self.assertEqual(verdict["status"], "failed")
+            self.assertEqual(candidate[0]["operation"], "restore")
             self.setUp()
 
     def test_unknown_or_selective_sync(self):

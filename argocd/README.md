@@ -82,6 +82,7 @@ python3 scripts/alb_schema.py --fetch
 | 승인·발행 | `approved`의 키별 허용값 해시·저장소·모듈·목적지·ECR 키, `publications`의 값 해시별 실행·SHA·URI·digest·불변성·가용성·유효 기간 |
 | 운영 준비 | `prepared`의 단위별 네트워크·용량·계정·Secret·이전 등록, `db`의 실측 연결 예산, 보호·접근·전체 동기화·직렬화 보장, `inProgress`와 `consumed` |
 | 상태와 판정 | `lifecycle`의 지자체별 현재 작업·중단·철거 기록, `history`의 대상별 순서·버전·성공/실패·증빙, `observations`의 인프라 SHA별 관측 해시 |
+| DB 배포 실체 | `controllers[단위 ID]`에 전체 동기화 시도 순서대로 보관한 Job과 ReplicaSet 기록. 이미지 변경과 공통 base 변경을 같은 단위의 이력에 이어서 기록한다. |
 
 모든 해시는 UTF-8 JSON을 키 정렬, 공백 없는 구분자, 비ASCII 문자 그대로 직렬화한 뒤 SHA-256으로 구한다. `tree`는 관리 경로의 파일명→본문 표를 사용한다. 전체 Git 트리 동등성도 별도로 확인한다. 값 복제·임의 편집으로 운영 증빙을 만들지 않는다.
 
@@ -109,10 +110,23 @@ python3 scripts/alb_schema.py --fetch
 DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모두 대조한다. 두 기동 단계에 같은 기준을 적용한다.
 
 1. 대상과 인프라 revision이 일치하고 전체 동기화의 관측이 종료됐다(`mode=full`, `query=complete`, `terminal=true`).
-2. `migration`에 같은 revision과 승인한 이미지 digest, 보관한 Job의 비어 있지 않은 `jobUid`, `archived=true`, `beforeRollout=true`가 있다. Job 결과는 `failed` 또는 `timeout`이고 신규 `pods`는 빈 목록이다. 조회 자체의 시간 초과나 빈 목록만으로는 실패를 확정할 수 없다.
-3. 해당 단위의 신규 응답만 Job 실패 증빙으로 대체한다. 기존 Pod가 계속 응답해도 새 버전의 성공 근거로 쓰지 않는다. 다른 운영 서비스와 두 Gateway에 필요한 증빙은 그대로 확인한다.
+2. `migration`의 대상·네임스페이스·Job 이름·Git SHA·승인 digest·고유 `jobUid`가 보관한 원본과 일치한다. `archived=true`, `beforeRollout=true`, Job 자체의 `terminal=true`와 종료 사유를 확인한다. `failed`와 Job 기한 초과 `timeout`을 구분한다. 조회 시간 초과, 진행 중, 같은 UID의 중복 사용은 보류한다.
+3. 수집자가 해당 시도의 Sync 미진입을 확인해 `phase=PreSync`로 기록한다. 이 시도의 관측은 `rollout=not-started`, `replicaSet=null`, `pods=[]`를 **모두 명시**한다. 키 누락, 신규 RS·Pod·Ready 또는 성공 증빙과의 충돌은 종료 코드 2다. 이때 복구 ID·패치·출력 디렉터리를 만들지 않는다.
+4. 기존 버전의 `Healthy`나 구 Pod 응답은 별도로 취급한다. 중단이 확인된 단위의 신규 응답만 Job 증빙으로 대체한다. 다른 지역의 Rental, 웹, Gateway 두 대 등 해당 단계에서 필요한 응답은 계속 검사한다.
 
 재배포라면 현재 실패 기록과 직전 정상 버전, 유효한 승인과 가용성, 스키마 호환성 및 작업 잠금까지 확인한 뒤 코드 3으로 복구 후보를 제공한다. 첫 기동 실패, 증빙 충돌이나 안전 조건 미충족은 코드 2로 보류한다. 복구에서는 Flyway를 다시 실행하거나 DB를 역변환하지 않는다. 별도 `verify`가 성공해야 복구를 완료로 판정한다. 복구 실패 시 재귀 복구를 금지한다.
+
+### 기존 ReplicaSet을 유지한 복구
+
+서울 Rental v1이 정상이고 v2가 PreSync에서 중단되면 v1 복구 커밋에서는 Job이 빠지고 Deployment의 `.spec.template`이 v1과 같다. 이때 기존 ReplicaSet(RS)이 계속 동작할 수 있다. 다음 절차는 `STARTING`과 `FULL`에 모두 적용한다.
+
+1. **실패와 기존 RS를 분리해 보관한다.** 운영 수집자가 Argo CD 전체 동기화 이력, 보관한 Job, Kubernetes의 Deployment → RS → Pod 소유 참조를 읽어 보호된 외부 기록을 발급한다. `history.evidence`는 키·SHA·출시 값의 해시이므로 RS 실체를 별도로 확인한다. `controllers`의 각 항목에 `key`, `revision`, `evidence`, `observedAt`(관측 `issued`와 같은 Unix 초), `phase`, `job`, `replicaSet`을 기록한다. Job이 없는 복구의 `job`은 null이다. 이력 누락·역순·불명확한 출처는 보류한다. 요청자가 제출한 UID나 재사용 표식으로 대체할 수 없다.
+2. **직전 정상 실체를 확인한다.** `Rollout` 때 RS의 `uid`, `createdAt`(Unix 초), 생성 시 인프라 Git SHA인 `revision`, `target`, `namespace`, `deployment`, 소유 Deployment UID인 `owner`, 승인 `digest`와 `template`을 보존한다. `template`은 실제 Kustomize로 렌더링한 Deployment `.spec.template`의 JSON 해시다. 수집 시 클러스터가 부여한 필드와 해시 라벨을 구분하고 실제 소유·템플릿 일치를 확인한다. Kubernetes의 숫자형 rollout revision을 Git SHA로 쓰지 않는다. 수시로 변하는 `desired`와 `ready`는 현재 관측에서 대조한다.
+3. **DB와 복구 후보를 재확인한다.** 부분 적용 가능성이 있으므로 담당자가 DB 상태와 로그를 확인한다. 비어 있지 않은 `currentSchema`가 `checkedSchema`와 같고 직전 승인 버전이 호환돼야 한다. `failureEvidence`에 실패 관측 해시, 단위별 직전 정상·실패 기록과 스키마, 지자체 작업 ID를 묶어 후보와 복구 이력에 남긴다. `recheck`와 `recheck --final`에서 승인·가용성·잠금·증빙을 다시 확인한다. 미해결 DB 실패를 일반 버전 변경으로 우회하지 않는다.
+4. **복구 커밋에서 새로 관측한다.** 직전 시도가 해당 단위에서 Sync 전에 멈췄고 새 RS가 없다는 독립 기록이 있을 때만 `verify`에서 `Retained`를 허용한다. 현재 `infra`와 단위 `revision`은 복구 Git SHA다. RS는 최초 생성 이력과 직전 정상 실체, 복구 목표 템플릿·digest가 모두 같고 `deploymentUid`가 `owner`와 일치해야 한다. Flyway 성공 뒤 실제 롤아웃이 실패한 경우와 공통 base에서 정상 진행한 다른 단위에는 신규 RS와 현재 SHA 검사를 적용한다.
+5. **현재 응답으로 완료를 판정한다.** 전체 동기화 종료, `Synced`·`Healthy`, 현재 RS 소속의 서로 다른 Pod 두 개와 워커·Ready·실행 digest·개별 응답을 확인한다. 이번 서비스 응답의 `infra`와 `podUid`를 복구 SHA 및 현재 두 Pod와 대조한다. 중간에 Pod가 교체돼도 확인할 수 있다. 유지된 중앙 DB 서비스는 `FULL`에서도 `central/payment`처럼 단위 ID로 서비스 응답을 추가한다. 과거 관측 재사용, 타 서비스 혼입, 복구 Job 재등장이나 복구 실패는 수동 확인으로 넘긴다.
+
+`verify`가 코드 0으로 끝나야 복구 완료다. 타임스탬프 주입, 강제 재시작·Pod 삭제, Flyway `repair`·`clean`을 수행하지 않는다. 다음 승인 이미지의 정상 배포에서는 PreSync Job 한 개와 신규 RS 검사를 다시 적용한다. [회귀 시험](../scripts/gitops/test_flyway.py)은 실제 렌더링과 합성 관측을 쓴다. 수집기 연동, 실제 Job 종료와 RS 유지, 서비스 응답은 운영 승인 후 별도로 실측한다.
 
 ### 철거 완료 후 배포와 복구
 
@@ -134,7 +148,7 @@ DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모�
 
 기존 두 Pod가 정상이어도 `maxUnavailable=0`, `maxSurge=1`에서는 첫 신규 Pod가 계속 NotReady면 두 번째가 생기지 않을 수 있다. `terminal=true`, `rollout=timeout`, `health=Degraded`, `desired=1`, `ready=0`이고 대상 digest와 워커가 맞는 신규 Pod 하나가 응답하지 않으면 확정 실패로 처리한다. Gateway는 이때만 두 신규 응답 대신 `smoke.gatewayUnavailable`에 `reason=first-pod-not-ready`와 같은 `infra`, `replicaSetUid`, `podUid`를 기록한다. 철거 완료 번호가 있거나 중앙 전환 상태에서 Gateway 이미지를 교체할 때는 두 대의 이력 증빙이 필요하므로 이 사유만으로 복구 후보를 만들지 않는다. 해당 기동 단계의 나머지 관측은 유지한다. 단순 누락이나 이전 Gateway의 정상 응답으로 대체할 수 없다.
 
-종료 코드 3은 유효한 증빙·실패 이력과 마지막 정상 버전·승인·스키마 호환성·중단 및 철거 검사까지 통과한 복구 후보에만 적용한다. 정상 배포와 복구 완료는 계속 새 Pod 두 개의 Ready와 응답을 요구한다. 복구 중 같은 장애가 나면 추가 자동 복구를 중단한다.
+종료 코드 3은 유효한 증빙·실패 이력과 마지막 정상 버전·승인·스키마 호환성·중단 및 철거 검사까지 통과한 복구 후보에만 적용한다. 신규 롤아웃의 성공에는 새 Pod 두 개의 Ready와 응답이 필요하다. [기존 RS를 유지한 복구](#기존-replicaset을-유지한-복구)에서도 현재 소속 Pod 두 개를 확인한다. 복구 중 같은 장애가 나면 추가 자동 복구를 중단한다.
 
 ### 두 Gateway의 이력 조회 확인
 
