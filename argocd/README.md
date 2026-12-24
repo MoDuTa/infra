@@ -87,6 +87,36 @@ python3 scripts/alb_schema.py --fetch
 - [중단과 철거](../docs/deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)는 영속 기록으로 관리한다. 현재 `tenantId/jobId`와 revision, 중단 대상, 철거 이력, 실행 중 작업을 시작 시점과 출력 직전에 대조한다. 중단은 해당 작업만 막고 철거는 새 작업까지 막는다. 파일 잠금은 로컬 출력만 보호한다. 실제 Git 쓰기와 병합까지 같은 지자체의 배포·중단·철거를 직렬화하고 늦은 PR과 재시도, 기존 자동 동기화의 재생성을 막는 별도 통제가 필요하다. 차단·진행 작업 정리·보존 검증 전에는 철거 완료를 회신하지 않는다. 이벤트 발행과 자원 삭제는 수행하지 않는다.
 - [시험일 종료와 복원](../README.md#시험일별-종료와-복원) 시 배포 요청과 동기화를 먼저 멈춘다. 기존 복제본·확장·버전과 미처리 이벤트를 기록하고 다음 날 실제 상태와 증빙을 재확인한 뒤 단계별로 재개한다.
 
+### Gateway 경로 ConfigMap 보존
+
+`gateway-routes` 개별 생성기의 `options.annotations`만 `argocd.argoproj.io/compare-options=IgnoreExtraneous`를 지정한다. 최초 출력을 포함해 `gateway-routes-<hash>`마다 적용한다. [Argo CD의 생성 리소스 비교 규칙](https://argo-cd.readthedocs.io/en/stable/user-guide/compare-options/)에 따라 이전 해시의 잔존 객체가 전체 동기화 판정에 주는 영향만 제외한다. 현재 설정의 내용·해시 참조와 실제 `Synced`·`Healthy` 검사를 유지한다. 다른 생성기·Secret·Deployment·Service에는 예외가 없다.
+
+1. 기동 승인 후 대상 클러스터·네임스페이스·Application과 소유권부터 확인한다. 현재 목표와 이전 ConfigMap의 이름, 비교 옵션, 내용 해시 및 연결된 실행 이력을 읽기 전용으로 대조한다. 구·신규 ReplicaSet과 실행 중이거나 종료 중인 Pod의 참조도 기록한다.
+2. 기존에 생성된 이전 객체에는 옵션이 소급되지 않는다. 옵션 없는 이전 객체가 남았으면 동기화 성공이나 철거 완료를 선언하지 않는다. 다른 앱과 공유하지 않는지, 보존·감사·복구 요건을 충족하는지 확인하고 담당자 승인 후 해당 객체의 메타데이터 보완 여부만 별도로 검토한다. 일괄 예외나 자동 삭제를 사용하지 않는다.
+3. A → B → A에서 매번 새 Pod의 ConfigMap 참조와 실제 조회를 확인한다. B는 다른 이름이어야 하고 같은 A는 원래 이름을 참조해야 한다. 차이가 남거나 상태가 저하되면 보류한다. 로컬 시험은 Kustomize 실제 출력과 잔존 객체의 모의 비교까지 수행한다. Argo CD의 실제 비교·상태와 Pod 교체는 승인 후 별도로 실측한다.
+
+### 첫 신규 Pod가 멈춘 경우
+
+관측 단위마다 `query=complete`로 조회 완료를 입증한다. 조회 타임아웃과 롤아웃 기한 초과를 구분한다. 현재 revision·대상·전체 동기화, 새 ReplicaSet UID, Pod UID·소유자·노드와 이미지, 실제 Pod 수 및 Ready 합계가 일치해야 한다. 조회 실패, 진행 중, 이전 소유자 혼입, 중복·누락·모순은 종료 코드 2다.
+
+기존 두 Pod가 정상이어도 `maxUnavailable=0`, `maxSurge=1`에서는 첫 신규 Pod가 계속 NotReady면 두 번째가 생기지 않을 수 있다. `terminal=true`, `rollout=timeout`, `health=Degraded`, `desired=1`, `ready=0`이고 대상 digest와 워커가 맞는 신규 Pod 하나가 응답하지 않으면 확정 실패로 처리한다. Gateway는 이때만 두 신규 응답 대신 `smoke.gatewayUnavailable`에 `reason=first-pod-not-ready`와 같은 `infra`, `replicaSetUid`, `podUid`를 기록한다. 웹·서울·대전 관측은 유지한다. 단순 누락이나 이전 Gateway의 정상 응답으로 대체할 수 없다.
+
+종료 코드 3은 유효한 증빙·실패 이력과 마지막 정상 버전·승인·스키마 호환성·중단 및 철거 검사까지 통과한 복구 후보에만 적용한다. 정상 배포와 복구 완료는 계속 새 Pod 두 개의 Ready와 응답을 요구한다. 복구 중 같은 장애가 나면 추가 자동 복구를 중단한다.
+
+### 두 Gateway의 이력 조회 확인
+
+[철거 전 조회 전환과 검증](../docs/deployment-decision.md#철거-전-조회-전환과-검증) 및 [원복 순서](../docs/deployment-decision.md#검증-실패와-조회-전환-원복)를 따른다. `route:001`과 `route:002`는 승인된 키의 문자열 번호와 배포·복구 목표의 `history` 주소에서 조회 방향을 결정한다. 각 신규 Gateway별로 `smoke.gateway-1.history`, `smoke.gateway-2.history`에 아래의 독립 요청들을 기록한다.
+
+| 요청 | 중앙 전환 | 지역 원복 |
+| --- | --- | --- |
+| 대상 번호 RT-GWY-06 | 410, 지역 서비스에 전달하지 않음 | 200, 해당 번호의 지역 Rental 상세 |
+| 대상 번호 RT-GWY-14 | 클라이언트가 별도 요청해 200, 중앙 Rental 상세 | 전환용 410·중앙 조회를 요구하지 않음 |
+| 다른 번호 RT-GWY-06 | 200, 기존 지역 Rental 상세 | 200, 기존 지역 Rental 상세 |
+
+요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. Gateway의 자동 재전송·리다이렉트를 가정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다. 경로 변경과 무관한 배포에 이력 조회 증빙을 요구하지 않는다.
+
+한 대만 전환되거나 원복되면 철거를 보류한다. 완전한 관측과 독립적인 실패 기록이 모두 있어야 복구 후보를 검토할 수 있다. 한쪽 증빙이 없거나 상충하면 자동 복구도 보류하고 원본과 서비스를 유지한다. 두 대 모두 지역 상세 조회를 회복하기 전에는 중앙 전환 기록을 무효화하지 않는다.
+
 ## 복구 모의 시험
 
 로컬 검사 환경에서 아래를 실행한다. `--lab`은 임시 디렉터리의 명시적 모의 입력만 받는다. 현재 작업 트리와 Git 인덱스는 바꾸지 않는다.
@@ -107,5 +137,7 @@ ops recheck --lab "$tmp/b" --input "$tmp/back"
 ops simulate --lab "$tmp/b" --input "$tmp/back" --out "$tmp/c"
 ops verify --lab "$tmp/c" --input "$tmp/c/observation.json"
 ```
+
+같은 절차를 매번 새 임시 경로에서 반복한다. 첫 신규 Pod 정지는 첫 번째 `simulate`에서 `--failure` 대신 `--stall`을 사용한다. `example --key route:001` 또는 `route:002`로 시작하면 `--failure`는 두 번째 Gateway만 전환에 실패한 경우를, `--stall`은 새 Gateway 한 대가 멈춘 경우를 재현한다. 복구 `simulate`에는 두 옵션을 모두 생략한다. 정상 전환 시험은 첫 번째 `simulate`부터 옵션을 생략하고 `judge`의 종료 코드 0과 복구 디렉터리 부재를 확인한 뒤 종료한다.
 
 `base:rental-regional`은 양쪽 지역의 종료 유예 시간, `route:001`은 서울 이력 조회 경로, `image:ai/average`와 `image:ai/models`는 각각 AI 이미지, `model:seoul`은 서울 모델만 바꾸는 연습이다. 모의 출력과 패치는 검토용이며 실제 배포 PR에 사용하지 않는다.

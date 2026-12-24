@@ -8,7 +8,7 @@ from pathlib import Path
 from catalog import AI, REGIONAL, TENANTS, UNITS, require
 from manifests import changed, decode, desired, materialize, render, resources
 from policy import (REVIEW, approved, canonical, fence, fingerprint, fresh, integer, parse,
-                    readiness, revision, string, DIGEST)
+                    readiness, revision, route, string, DIGEST)
 
 
 def targets(key):
@@ -183,21 +183,70 @@ def replay(main, candidate, auth, plan, patch, lab):
     return after
 
 
-def smoke(data, head):
+def history_smoke(rows, pod_uid, head, tenant, history):
+    """Bind each independent request to one new Gateway and the approved direction."""
+    regional = route(tenant, False)["history"]
+    central = route(tenant, True)["history"]
+    expected = {(other, "RT-GWY-06"): (200, route(other, False)["history"])
+                for other in TENANTS.values() if other != tenant}
+    if history == central:
+        expected[tenant, "RT-GWY-06"] = (410, None)
+        expected[tenant, "RT-GWY-14"] = (200, central)
+    else:
+        require(history == regional, "unknown history destination")
+        expected[tenant, "RT-GWY-06"] = (200, regional)
+
+    require(isinstance(rows, list) and len(rows) == len(expected), "missing Gateway history evidence")
+    actual = {}
+    destinations = {route(number, False)["history"] for number in TENANTS.values()} | {central}
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {"infra", "podUid", "route", "tenantId", "status", "servedBy"},
+                "incomplete history observation")
+        require(row["infra"] == head and row["podUid"] == pod_uid, "stale Gateway history evidence")
+        request = (row["tenantId"], row["route"])
+        require(request in expected and request not in actual, "wrong or duplicate history request")
+        status, server = row["status"], row["servedBy"]
+        require(integer(status, 100) <= 599 and
+                ((server is None and status >= 400) or server in destinations),
+                "incomplete history response")
+        actual[request] = (status, server)
+    return actual == expected
+
+
+def smoke(data, head, values):
     checks = data["smoke"]
-    required = {"gateway-1", "gateway-2", "web", "seoul", "daejeon"}
+    gateway = data["units"].get("central/gateway")
+    # Called only after rollout has validated the entire ReplicaSet and terminal evidence.
+    stalled = gateway is not None and gateway["replicaSet"]["desired"] == 1
+    required = {"web", "seoul", "daejeon"}
+    if stalled:
+        reason = checks.get("gatewayUnavailable")
+        require(reason == dict(reason="first-pod-not-ready", infra=head,
+                               replicaSetUid=gateway["replicaSet"]["uid"], podUid=gateway["pods"][0]["uid"]),
+                "missing evidence for unavailable Gateway probes")
+        required.add("gatewayUnavailable")
+    else:
+        required.update(("gateway-1", "gateway-2"))
     require(set(checks) == required, "incomplete smoke observations")
     ids = set()
-    ok = True
-    for name, result in checks.items():
-        require(result["infra"] == head and result["podUid"]
+    ok = not stalled
+    for name in required - {"gatewayUnavailable"}:
+        result = checks[name]
+        require(result["infra"] == head and isinstance(result["podUid"], str) and result["podUid"].strip()
                 and type(result["ok"]) is bool, "unknown response provenance")
         if name.startswith("gateway-"):
             ids.add(result["podUid"])
             require(result["tenantMismatch"] == 403 and result["stripCount"] == 1
                     and result["deviceInternal"] is True, "Gateway contract unknown")
+            if data["key"].startswith("route:"):
+                tenant = data["key"].split(":")[1]
+                ok &= history_smoke(result.get("history"), result["podUid"], head, tenant,
+                                    values[data["key"]]["history"])
         ok &= result["ok"]
-    require(len(ids) == 2, "both Gateways must answer")
+    if not stalled:
+        require(len(ids) == 2, "both Gateways must answer")
+        if gateway is not None:
+            require(ids == {p["uid"] for p in gateway["pods"]}, "wrong Gateway samples")
     return ok
 
 
@@ -205,7 +254,8 @@ def rollout(uid, observed, values, restores, head):
     u = UNITS[uid]
     expected = values["image:" + uid]
     require(observed["revision"] == head and observed["target"] == uid
-            and observed["mode"] == "full" and observed["terminal"] is True,
+            and observed["mode"] == "full" and observed["terminal"] is True
+            and observed.get("query") == "complete",
             "incorrect revision, selective sync or rollout still running")
     valid = {"sync": ("Synced", "OutOfSync"), "health": ("Healthy", "Degraded"),
              "rollout": ("success", "failed", "timeout")}
@@ -225,17 +275,30 @@ def rollout(uid, observed, values, restores, head):
     else:
         require(migration is None, "unexpected migration")
     rs = observed["replicaSet"]
-    require(rs["uid"] and rs["revision"] == head and integer(rs["desired"]) == 2, "unknown ReplicaSet")
+    desired_count = integer(rs["desired"], 1)
+    require(isinstance(rs["uid"], str) and rs["uid"].strip() and rs["revision"] == head
+            and desired_count in (1, 2), "unknown ReplicaSet")
     pods = observed["pods"]
-    require(isinstance(pods, list) and len({p["uid"] for p in pods}) == len(pods), "bad Pod sample")
-    good &= integer(rs["ready"]) == 2 and len(pods) == 2
+    require(isinstance(pods, list) and len(pods) == desired_count
+            and len({p["uid"] for p in pods}) == len(pods), "bad Pod sample")
     for p in pods:
         string(p["imageID"], DIGEST, "runtime image")
-        require(p["uid"] and p["owner"] and p["node"] and p["role"] and type(p["ready"]) is bool
-                and type(p["responding"]) is bool, "incomplete Pod evidence")
-        good &= (p["owner"] == rs["uid"] and p["role"] == u.role and p["ready"]
-                 and p["responding"] and p["imageID"] == expected["digest"])
-    return bool(good)
+        require(all(isinstance(p[k], str) and p[k].strip() for k in ("uid", "node", "role"))
+                and type(p["ready"]) is bool and type(p["responding"]) is bool, "incomplete Pod evidence")
+        require(p["owner"] == rs["uid"], "Pod outside new ReplicaSet")
+    ready = integer(rs["ready"])
+    require(ready == sum(p["ready"] for p in pods), "inconsistent Ready count")
+
+    # With two old pods and maxSurge=1 the second new pod may never be created.
+    # One pod can only prove this terminal failure, never success.
+    if desired_count == 1:
+        pod = pods[0]
+        require(observed["rollout"] == "timeout" and observed["health"] == "Degraded"
+                and ready == 0 and not pod["responding"] and pod["role"] == u.role
+                and pod["imageID"] == expected["digest"], "unconfirmed first Pod timeout")
+        return False
+    return good and ready == 2 and all(
+        p["role"] == u.role and p["responding"] and p["imageID"] == expected["digest"] for p in pods)
 
 
 def judge(main, candidate, auth, data, lab=False, verify=False):
@@ -262,7 +325,7 @@ def judge(main, candidate, auth, data, lab=False, verify=False):
     units = targets(key)
     context(auth, head, units, verify)
     require(set(data["units"]) == set(units), "incomplete observations")
-    ok = smoke(data, head)
+    ok = True
     for uid in units:
         if uid in UNITS:
             approved(auth, "image:" + uid, values["image:" + uid], lab)
@@ -272,12 +335,10 @@ def judge(main, candidate, auth, data, lab=False, verify=False):
                 require(uid in restores and ready["compatibleWith"] == fingerprint(values[key])
                         and ready["checkedSchema"] == ready["currentSchema"] and ready["currentSchema"],
                         "recovery did not preserve the verified schema")
-            if uid == "central/gateway":
-                checked = {data["smoke"][name]["podUid"] for name in ("gateway-1", "gateway-2")}
-                require(checked == {p["uid"] for p in observed["pods"]}, "wrong Gateway samples")
             ok &= rollout(uid, observed, values, restores, head)
         else:
             require(lab and data["units"][uid]["observed"] == values[key], "model evidence missing")
+    ok &= smoke(data, head, values)
     if ok:
         require(entry["result"] == "healthy" and entry["verified"] is True, "unconfirmed result")
         return {"status": "verified", "infra": head, "key": key}, None

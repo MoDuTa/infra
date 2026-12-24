@@ -166,7 +166,7 @@ def calculate(args):
     if args.command == "simulate":
         require(lab, "simulation only")
         import rehearsal
-        updated, data = rehearsal.advance(auth, plan, after, args.failure)
+        updated, data = rehearsal.advance(auth, plan, after, args.failure, args.stall)
         return {"simulation": updated["head"]}, lab_files(after, updated, data=data)
     return {"status": "revalidated", "units": plan["units"], "delta": fingerprint(delta(main, after))}, {}
 
@@ -196,8 +196,12 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--enable", action="store_true")
-    parser.add_argument("--failure", action="store_true")
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument("--failure", action="store_true")
+    scenario.add_argument("--stall", action="store_true", help="simulate a first-Pod rollout deadline")
     args = parser.parse_args()
+    if (args.failure or args.stall) and args.command != "simulate":
+        parser.error("failure scenarios require simulate")
     if args.command in {"prepare", "judge", "recover", "recheck", "simulate", "verify"} and not args.input:
         parser.error("--input is required")
     try:

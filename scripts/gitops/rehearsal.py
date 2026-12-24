@@ -3,7 +3,7 @@
 import copy
 import time
 
-from catalog import MODEL_KEYS, REGIONAL, TENANTS, UNITS
+from catalog import MODEL_KEYS, REGIONAL, TENANTS, UNITS, require
 from manifests import decode, desired
 from policy import ACCOUNT, REGION, fingerprint, route
 from release import targets
@@ -89,8 +89,29 @@ def state(key=RENTAL):
     return files, auth, req
 
 
-def sample(files, key, head, failure):
+def history_samples(tenant, history, head, pod_uid, failed):
+    # The client probes the central endpoint independently of the regional response.
+    def response(number, endpoint, status, server):
+        return dict(tenantId=number, route=endpoint, podUid=pod_uid, infra=head,
+                    status=status, servedBy=server)
+
+    rows = []
+    for number in TENANTS.values():
+        regional = route(number, False)["history"]
+        if number == tenant and history == route(tenant, True)["history"]:
+            rows.append(response(number, "RT-GWY-06", 200 if failed else 410, regional if failed else None))
+            rows.append(response(number, "RT-GWY-14", 200, history))
+        elif number == tenant and failed:
+            rows.append(response(number, "RT-GWY-06", 410, None))
+        else:
+            rows.append(response(number, "RT-GWY-06", 200, regional))
+    return rows
+
+
+def sample(files, key, head, failure, stall=False):
     values, restores = decode(files, True)
+    require(not stall or (not failure and len(targets(key)) == 1 and targets(key)[0] in UNITS),
+            "stall requires one workload")
     now = int(time.time())
     smoke = {name: dict(infra=head, podUid=name + "-uid", ok=True)
              for name in ("gateway-1", "gateway-2", "web", "seoul", "daejeon")}
@@ -111,20 +132,32 @@ def sample(files, key, head, failure):
                      role=unit.role, ready=True, responding=True, imageID=digest) for i in range(2)]
         if uid == "central/gateway":
             for index, pod in enumerate(pods, 1):
-                smoke["gateway-" + str(index)]["podUid"] = pod["uid"]
-        if failure:
+                result = smoke["gateway-" + str(index)]
+                result["podUid"] = pod["uid"]
+                if key.startswith("route:"):
+                    result["history"] = history_samples(key.split(":")[1], values[key]["history"],
+                                                        head, pod["uid"], failure and index == 2)
+        if failure and not key.startswith("route:"):
             pods[1]["imageID"] = "sha256:" + fingerprint("bad-image")
         migration = None
         if unit.db and uid not in restores:
             migration = dict(result="success", jobUid="job-" + rs, revision=head, digest=digest,
                              beforeRollout=True, archived=True)
+        if stall:
+            pods = pods[:1]
+            pods[0].update(ready=False, responding=False)
+            if uid == "central/gateway":
+                del smoke["gateway-1"], smoke["gateway-2"]
+                smoke["gatewayUnavailable"] = dict(reason="first-pod-not-ready", infra=head,
+                                                   replicaSetUid=rs, podUid=pods[0]["uid"])
         data["units"][uid] = dict(revision=head, target=uid, mode="full", terminal=True, sync="Synced",
-                                  health="Healthy", rollout="success", pods=pods, migration=migration,
-                                  replicaSet=dict(uid=rs, revision=head, desired=2, ready=2))
+                                  query="complete", health="Degraded" if stall else "Healthy",
+                                  rollout="timeout" if stall else "success", pods=pods, migration=migration,
+                                  replicaSet=dict(uid=rs, revision=head, desired=len(pods), ready=0 if stall else 2))
     return data
 
 
-def advance(auth, plan, after, failure):
+def advance(auth, plan, after, failure, stall=False):
     auth = copy.deepcopy(auth)
     head = fingerprint([auth["head"], plan["id"]])[:40]
     auth.update(head=head, tree=fingerprint(after))
@@ -133,10 +166,10 @@ def advance(auth, plan, after, failure):
         gate.update(revision=head)
     key = plan["key"]
     events = auth["history"][key]
-    events.append(record(key, plan["next"], head, len(events) + 1, not failure, plan["operation"]))
+    events.append(record(key, plan["next"], head, len(events) + 1, not (failure or stall), plan["operation"]))
     if plan["operation"] == "restore":
         events[-1].update(fromFailure=plan["head"], approvedHistory=plan["approvedHistory"])
-    data = sample(after, key, head, failure)
+    data = sample(after, key, head, failure, stall)
     data["lease"] = fingerprint(auth["lifecycle"])
     auth["observations"][head] = fingerprint(data)
     return auth, data

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -12,7 +13,7 @@ from pathlib import Path
 import yaml
 from jsonschema import Draft4Validator
 
-from catalog import (AI, REGIONAL, RELEASES, ROLES, ROOT, ROUTES, TENANTS, UNITS, application,
+from catalog import (AI, COMPARE, REGIONAL, RELEASES, ROLES, ROOT, ROUTES, TENANTS, UNITS, application,
                      dump, kustomization, project, require, service, source, workload)
 from policy import REVIEW, canonical, encode, parse, regular, shape
 
@@ -224,6 +225,11 @@ def check_unit(u, items, values, restores):
     require(set(docs) == expected and len(items) == len(docs), "wrong resource inventory")
     for doc in items:
         require(doc["metadata"]["namespace"] == u.namespace, "wrong namespace")
+        annotations = doc["metadata"].get("annotations", {})
+        if u.key == "gateway" and doc["kind"] == "ConfigMap":
+            require(annotations.get(COMPARE) == "IgnoreExtraneous", "missing route retention policy")
+        else:
+            require(COMPARE not in annotations, "compare exception outside the route ConfigMap")
     svc = docs["Service"]
     require(svc["metadata"]["name"] == u.name and svc["spec"] == service(u)["spec"], "bad Service")
     if not release:
@@ -236,7 +242,7 @@ def check_unit(u, items, values, restores):
         config = docs["ConfigMap"]
         mounted = next(v["configMap"]["name"] for v in spec["volumes"] if v["name"] == "routes")
         expected_routes = {k.split(":")[1]: v for k, v in values.items() if k.startswith("route:")}
-        require(mounted == config["metadata"]["name"] and mounted.startswith("gateway-routes-")
+        require(mounted == config["metadata"]["name"] and re.fullmatch(r"gateway-routes-[a-z0-9]{10}", mounted)
                 and parse(config["data"]["routes.yaml"]) == expected_routes,
                 "Gateway must mount the rendered, versioned routes")
     for kind in ("Job", "Deployment"):

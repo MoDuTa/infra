@@ -9,8 +9,8 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import cli
-from catalog import ROOT
-from policy import encode, read
+from catalog import ROOT, ROUTES
+from policy import encode, fingerprint, read
 
 
 class Commands(unittest.TestCase):
@@ -88,3 +88,54 @@ class Commands(unittest.TestCase):
         grant = lab / "authority.json"
         grant.write_text(encode(dict(read(grant), expires=1)))
         self.cmd(2, "recheck", "--lab", lab, "--input", self.change)
+
+    def exercise_rollout(self, key, uid):
+        with TemporaryDirectory(dir=self.root) as temp:
+            folder = Path(temp)
+            start, change = folder / "start", folder / "deploy"
+            self.cmd(0, "example", "--key", key, "--out", start)
+            self.cmd(0, "prepare", "--lab", start, "--input", start / "request.json", "--out", change)
+            success, stalled = folder / "healthy", folder / "deadline"
+            for dest, flags in ((success, []), (stalled, ["--stall"])):
+                self.cmd(0, "simulate", "--lab", start, "--input", change, "--out", dest, *flags)
+            back = folder / "restore"
+            passed = self.cmd(0, "judge", "--lab", success, "--input", success / "observation.json", "--out", back)
+            self.assertIn("verified", passed)
+            self.assertFalse(back.exists())
+            report = stalled / "observation.json"
+            self.cmd(3, "judge", "--lab", stalled, "--input", report, "--out", back)
+            self.assertEqual(read(back / "summary.json")["units"], [uid])
+            self.cmd(0, "recheck", "--lab", stalled, "--input", back)
+
+            # Issue a complete simulation fingerprint for a still-running rollout.
+            pending = folder / "pending"
+            data = read(report)
+            data["units"][uid]["terminal"] = False
+            grant = stalled / "authority.json"
+            auth = read(grant)
+            self.assertEqual(auth["environment"], "simulation")
+            auth["observations"][data["infra"]] = fingerprint(data)
+            report.write_text(encode(data))
+            grant.write_text(encode(auth))
+            for command in ("judge", "recover"):
+                self.cmd(2, command, "--lab", stalled, "--input", report, "--out", pending)
+                self.assertFalse(pending.exists())
+
+    def test_rental_deadline_and_progress(self):
+        self.exercise_rollout("image:seoul/rental-regional", "seoul/rental-regional")
+
+    def test_gateway_deadline_and_progress(self):
+        self.exercise_rollout("route:001", "central/gateway")
+
+    def test_history_failure_and_regional_recovery(self):
+        a, change, failed = self.root / "regional", self.root / "switch", self.root / "partial"
+        back, fixed = self.root / "revert", self.root / "restored"
+        self.cmd(0, "example", "--key", "route:002", "--out", a)
+        self.cmd(0, "prepare", "--lab", a, "--input", a / "request.json", "--out", change)
+        self.cmd(0, "simulate", "--lab", a, "--input", change, "--failure", "--out", failed)
+        self.cmd(3, "judge", "--lab", failed, "--input", failed / "observation.json", "--out", back)
+        self.assertEqual(read(back / "summary.json")["files"], [ROUTES])
+        self.cmd(0, "recheck", "--lab", failed, "--input", back)
+        self.cmd(0, "simulate", "--lab", failed, "--input", back, "--out", fixed)
+        self.cmd(0, "verify", "--lab", fixed, "--input", fixed / "observation.json")
+        self.assertEqual((a / "main" / ROUTES).read_bytes(), (fixed / "main" / ROUTES).read_bytes())

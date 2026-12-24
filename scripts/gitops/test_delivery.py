@@ -281,7 +281,17 @@ class Delivery(unittest.TestCase):
             self.unit["pods"][1]["imageID"] = self.r["next"]["digest"]
             self.unit["pods"][1][field] = value
             with self.subTest(field=field):
-                self.assertEqual(self.decide()[0]["status"], "failed")
+                if field == "owner":
+                    with self.assertRaisesRegex(ValueError, "outside new ReplicaSet"):
+                        self.decide()
+                    continue
+                if field == "ready":
+                    with self.assertRaisesRegex(ValueError, "inconsistent Ready count"):
+                        self.decide()
+                    self.unit["replicaSet"]["ready"] = 1
+                verdict, recovery = self.decide()
+                self.assertEqual(verdict["status"], "failed")
+                self.assertIsNotNone(recovery)
 
     def test_migration_failure_timeout(self):
         for outcome in ("failed", "timeout"):

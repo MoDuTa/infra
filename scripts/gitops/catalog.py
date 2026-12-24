@@ -15,6 +15,7 @@ TENANTS = {"seoul": "001", "daejeon": "002"}
 ROLES = ("central", *TENANTS)
 KIND = "kustomize.config.k8s.io/v1beta1"
 ARGO = "argoproj.io/v1alpha1"
+COMPARE = "argocd.argoproj.io/compare-options"
 ROUTES = "kubernetes/common/gateway/routes.yaml"
 RELEASES = "argocd/releases.json"
 AI = "kubernetes/ai/versions.json"
@@ -226,5 +227,6 @@ def source(u, release):
     if patches:
         k["patches"] = patches
     if u.key == "gateway":
-        k["configMapGenerator"] = [dict(name="gateway-routes", files=["routes.yaml"])]
+        k["configMapGenerator"] = [dict(name="gateway-routes", files=["routes.yaml"],
+                                        options=dict(annotations={COMPARE: "IgnoreExtraneous"}))]
     return k
