@@ -40,7 +40,7 @@ def record(key, value, head, seq, healthy, action):
                 evidence=fingerprint([key, head, value]))
 
 
-def state(key=RENTAL):
+def state(key=RENTAL, initial=False):
     now = int(time.time())
     head = fingerprint("simulated-infra-revision-a")[:40]
     keys = [f"image:{uid}" for uid in [*UNITS, "ai/average", "ai/models"]]
@@ -61,7 +61,8 @@ def state(key=RENTAL):
         if k.startswith("model:"):
             models.extend(binding["values"])
         bindings[k] = binding
-    files = desired(values)
+    require(not initial or key in {"image:" + uid for uid in UNITS}, "start with a service image")
+    files = desired({} if initial else values)
     prepared = {}
     for uid, unit in UNITS.items():
         prepared[uid] = dict(namespace=unit.namespace, role=unit.role, serviceAccount=unit.name + "-app",
@@ -84,12 +85,15 @@ def state(key=RENTAL):
                                    state="ACTIVE", stops=[], teardowns=[], inFlight=[])
                            for t in TENANTS.values()},
                 initialRoutes={k: route(k, False) for k in TENANTS.values()},
-                history={key: [record(key, values[key], head, 1, True, "deploy")]})
-    req = dict(head=head, key=key, lease=fingerprint(auth["lifecycle"]), current=values[key], next=options(key)[1])
+                startup=dict(phase="STARTING" if initial else "FULL", revision=head,
+                             firstFull=None if initial else head, operating=[] if initial else sorted(UNITS)),
+                history={} if initial else {k: [record(k, v, head, 1, True, "deploy")] for k, v in values.items()})
+    req = dict(head=head, key=key, lease=fingerprint(auth["lifecycle"]),
+               current=None if initial else values[key], next=options(key)[1])
     return files, auth, req
 
 
-def history_samples(tenant, history, head, pod_uid, failed):
+def history_samples(values, head, pod_uid, failed_tenant):
     # The client probes the central endpoint independently of the regional response.
     def response(number, endpoint, status, server):
         return dict(tenantId=number, route=endpoint, podUid=pod_uid, infra=head,
@@ -97,26 +101,38 @@ def history_samples(tenant, history, head, pod_uid, failed):
 
     rows = []
     for number in TENANTS.values():
-        regional = route(number, False)["history"]
-        if number == tenant and history == route(tenant, True)["history"]:
+        regional = f"http://rental.region-{number}:8080"
+        if values["route:" + number]["history"] == "http://rental.central:8080":
+            failed = number == failed_tenant
             rows.append(response(number, "RT-GWY-06", 200 if failed else 410, regional if failed else None))
-            rows.append(response(number, "RT-GWY-14", 200, history))
-        elif number == tenant and failed:
+            rows.append(response(number, "RT-GWY-14", 200, "http://rental.central:8080"))
+        elif number == failed_tenant:
             rows.append(response(number, "RT-GWY-06", 410, None))
         else:
             rows.append(response(number, "RT-GWY-06", 200, regional))
     return rows
 
 
-def sample(files, key, head, failure, stall=False):
+def sample(files, key, head, failure, stage, removed, stall=False):
     values, restores = decode(files, True)
     require(not stall or (not failure and len(targets(key)) == 1 and targets(key)[0] in UNITS),
             "stall requires one workload")
     now = int(time.time())
-    smoke = {name: dict(infra=head, podUid=name + "-uid", ok=True)
-             for name in ("gateway-1", "gateway-2", "web", "seoul", "daejeon")}
-    for name in ("gateway-1", "gateway-2"):
-        smoke[name].update(tenantMismatch=403, stripCount=1, deviceInternal=True)
+    checks = set()
+    if stage["phase"] == "FULL":
+        checks.update({"web", "seoul", "daejeon"} - removed)
+    else:
+        for uid in stage["operating"]:
+            role, service = uid.split("/")
+            if service == "rental-regional":
+                checks.add(role)
+            elif service != "gateway":
+                checks.add("web" if service == "admin-web" else uid)
+    smoke = {name: dict(infra=head, podUid=name + "-uid", ok=True) for name in checks}
+    if "image:central/gateway" in values:
+        for name in ("gateway-1", "gateway-2"):
+            smoke[name] = dict(infra=head, podUid=name + "-uid", ok=True, tenantMismatch=403,
+                               stripCount=1, deviceInternal=True)
     data = dict(infra=head, issued=now, expires=now + 3600, key=key, value=values[key],
                 units={}, smoke=smoke)
     for uid in targets(key):
@@ -130,13 +146,16 @@ def sample(files, key, head, failure, stall=False):
         rs = fingerprint([head, uid])[:12]
         pods = [dict(uid=rs + str(i), owner=rs, node="worker-" + unit.role,
                      role=unit.role, ready=True, responding=True, imageID=digest) for i in range(2)]
+        if unit.key != "gateway" and stage["phase"] == "STARTING":
+            name = {"rental-regional": unit.role, "admin-web": "web"}.get(unit.key, uid)
+            smoke[name]["podUid"] = pods[0]["uid"]
         if uid == "central/gateway":
             for index, pod in enumerate(pods, 1):
                 result = smoke["gateway-" + str(index)]
                 result["podUid"] = pod["uid"]
-                if key.startswith("route:"):
-                    result["history"] = history_samples(key.split(":")[1], values[key]["history"],
-                                                        head, pod["uid"], failure and index == 2)
+                if key.startswith("route:") or removed:
+                    failed = key.split(":")[1] if failure and index == 2 else None
+                    result["history"] = history_samples(values, head, pod["uid"], failed)
         if failure and not key.startswith("route:"):
             pods[1]["imageID"] = "sha256:" + fingerprint("bad-image")
         migration = None
@@ -165,11 +184,19 @@ def advance(auth, plan, after, failure, stall=False):
     for gate in auth["lifecycle"].values():
         gate.update(revision=head)
     key = plan["key"]
-    events = auth["history"][key]
+    events = auth["history"].setdefault(key, [])
     events.append(record(key, plan["next"], head, len(events) + 1, not (failure or stall), plan["operation"]))
     if plan["operation"] == "restore":
         events[-1].update(fromFailure=plan["head"], approvedHistory=plan["approvedHistory"])
-    data = sample(after, key, head, failure, stall)
+    removed = {r for r, t in TENANTS.items() if auth["lifecycle"][t]["state"] == "RETIRED"}
+    stage = auth["startup"]
+    stage["revision"] = head
+    if key.startswith("image:") and key[6:] in UNITS and key[6:] not in stage["operating"]:
+        stage["operating"] = sorted([*stage["operating"], key[6:]])
+    total = sum(unit.role not in removed for unit in UNITS.values())
+    if stage["firstFull"] is None and len(stage["operating"]) == total:
+        stage.update(phase="FULL", firstFull=head)
+    data = sample(after, key, head, failure, stage, removed, stall)
     data["lease"] = fingerprint(auth["lifecycle"])
     auth["observations"][head] = fingerprint(data)
     return auth, data

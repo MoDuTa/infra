@@ -25,10 +25,14 @@ class Admission(unittest.TestCase):
         return propose(self.f, self.f, self.a, self.r, True)
 
     def test_initial_deployment(self):
-        self.f = desired({})
-        self.a["tree"] = fingerprint(self.f)
-        self.r["current"] = None
-        plan, _, files = self.prepare()
+        self.f, self.a, self.r = state(initial=True)
+        self.assertEqual(self.f, desired({}))
+        self.assertEqual(self.a["history"], {})
+        plan, patch, files = self.prepare()
+        self.assertEqual(replay(self.f, self.f, self.a, plan, patch, True), files)
+        auth, data = advance(self.a, plan, files, False)
+        self.assertEqual(set(data["smoke"]), {"seoul"})
+        self.assertEqual(judge(files, files, auth, data, True)[0]["status"], "verified")
         self.assertEqual(plan["units"], [UNIT])
         self.assertEqual(plan["peak"], 277)
         self.assertEqual(len(render(files, True)[UNIT]), 3)
@@ -37,10 +41,9 @@ class Admission(unittest.TestCase):
             self.prepare()
 
     def test_initial_gateway_needs_approved_routes(self):
-        f, a, r = state("image:central/gateway")
-        f = desired({})
-        a["tree"] = fingerprint(f)
-        r["current"] = None
+        f, a, r = state("image:central/gateway", initial=True)
+        self.assertEqual(f, desired({}))
+        self.assertIsNone(r["current"])
         plan, _, _ = propose(f, f, a, r, True)
         self.assertIn(ROUTES, plan["files"])
         a["initialRoutes"]["002"] = a["initialRoutes"]["001"]

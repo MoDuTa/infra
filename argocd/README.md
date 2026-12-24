@@ -46,6 +46,14 @@ python3 scripts/alb_schema.py --fetch
 4. `register --unit seoul/rental-regional`처럼 한 단위의 프로젝트와 자동 동기화가 꺼진 Application부터 검토한다. 서비스 네임스페이스와 ServiceAccount·Secret을 선행 준비한다. 관리자 웹과 Gateway는 **네임스페이스 준비 및 readiness gate 라벨 → Service만 전체 동기화 → Ingress → TargetGroupBinding → Pod** 순서다. `elbv2.k8s.aws/pod-readiness-gate-inject=enabled`와 webhook을 확인한다. 기존 테스트 fixture와 Helm 차트, Controller와 Ingress를 업무 Application에 넣지 않는다.
 5. 등록 기록, 접근 권한, 실제 이미지, 가용 용량과 아래 승인 절차를 확인한 뒤 `register --unit … --enable`로 같은 Application의 자동 동기화 검토본을 만든다. [자동 동기화](https://argo-cd.readthedocs.io/en/stable/user-guide/auto_sync/)는 승인된 `main`의 변경에만 허용한다. 등록과 권한 설정은 플랫폼 담당자가 별도로 수행한다. 로컬 도구는 파일만 출력한다.
 
+### 최초 기동과 전체 운영
+
+외부 검증자가 `startup`에 단계 `phase`, 현행 인프라 SHA `revision`, 기동 대상이 반영된 단위 ID 목록 `operating`(정렬·중복 없음), 최초 전체 운영 SHA `firstFull`을 발급한다. `prepare`에는 현재 기준을, `judge`와 `verify`에는 새 revision의 기준을 공급한다. 발급자는 전체 운영 진입 기록을 영속 보존한다. `bootstrap`은 등록 권한이며 응답 검사 범위를 정하지 않는다.
+
+- `STARTING`은 `firstFull=null`인 최초 기동 기간이다. 빈 출시·이력·목록에서 서울 Rental 하나를 기동하면 새 Pod의 `seoul` 응답이 필요하다. 웹을 추가하면 `seoul`과 `web`이 모두 필요하다. 대전 Rental은 `daejeon`, 그 밖의 업무 서비스는 `seoul/bike`처럼 단위 ID를 쓴다. Gateway가 기동되면 두 대 모두 검사한다.
+- `FULL`은 철거 완료 지역을 제외한 모든 단위가 갖춰진 단계다. `firstFull`을 기록하고 이후 부분 기동으로 강등하지 않는다. 웹, 운영 지역별 Rental, Gateway 두 대의 응답을 유지한다. 관리 대상 이미지와 각 단위의 최신 출시 이력, 승인 목록이 일치해야 한다. 철거 기록으로 제외한 단위는 다시 기동하지 않는다.
+- 단계나 이력의 누락·충돌, 기동 대상이나 기존 서비스의 증빙 누락은 종료 코드 2다. 첫 기동 실패에는 이전 정상 버전이 없어 복구 패치를 생성하지 않는다.
+
 ## 발행 확인과 승격
 
 [백엔드](https://github.com/MoDuTa/backend/pull/57), [관리자 웹](https://github.com/MoDuTa/admin-web/pull/11), [AI](https://github.com/MoDuTa/ai-backend/pull/80)의 11차 구현은 각자 빌드·발행을 담당한다. 현재 세 저장소의 승인 계정과 대상 매핑이 비어 있으므로 실제 이미지를 선택할 수 없다. [인프라 승인 절차](../terraform/modules/github-oidc-ecr/README.md)를 먼저 따른다.
@@ -55,7 +63,14 @@ python3 scripts/alb_schema.py --fetch
 3. [CLI](../scripts/gitops/cli.py)의 운영 입력은 로컬에서 갱신한 `origin/main`, `origin/develop`과 검증 주체가 독립 공급하는 `/etc/moduta/gitops/authority.json`이다. macOS에서는 실제 경로 `/private/etc/moduta/gitops/authority.json`을 쓴다. 파일과 상위 경로는 root 소유이고 그룹·기타 쓰기와 심볼릭 링크가 없어야 한다. 요청자가 경로나 인증 데이터를 지정하지 않는다. 신뢰하는 최신 도구 사본에서 실행한다. **외부 증빙 발급자와 쓰기 직렬화가 준비되지 않으면 운영을 시작하지 않는다.** 해시만으로 발급자를 인증할 수 없다.
 4. `prepare --input 요청.json --out 저장소밖새경로`가 전체 트리 일치, 발행·이력·준비 상태·연결 예산을 확인하고 파일 단위 패치를 생성한다. 요청은 `key, head, current, next, lease` 다섯 키만 받는다. `head`는 인프라 main 전체 SHA, `current`는 현재 값(최초는 null), `next`는 발행 기록 또는 변경 값, `lease`는 현재 수명 주기 표의 해시다. 출력은 `summary.json`, `change.patch`, `PR.md`다. 임시 사본에 `git apply --check`와 재적용, 전체 렌더링까지 수행한다.
 5. 독립 검토자가 먼저 [승인표](approval.json)만 별도 PR로 반영한다. 공개 필드는 `environment, region, account, tenants, issued, expires, approved, publications, availableModels, key, next, delta, rollback`으로 제한한다. `delta`는 파일별 이전·이후 텍스트 쌍의 해시다. `rollback`은 null 또는 직전 정상값 `next`와 검토한 역방향 해시 `delta`다. `summary.json`의 `rollbackDelta`와 대조한다. 최초 배포에 정상 이력이 없으면 자동 복구를 승인할 수 없다. 승인 입력과 요청을 한 PR에서 바꾸지 않는다.
-6. 별도 승인 반영 뒤 두 브랜치를 갱신하고 새 SHA와 증빙으로 요청을 다시 준비한다. `recheck --input 패치디렉터리`가 승인된 차이와 저장소·실행·수명 주기를 다시 대조한다. 이 단계가 성공한 패치만 작업 PR로 검토한다. 작업 브랜치에서 `develop`으로 Squash Merge 후 별도 `develop → main` 전체 diff를 검토하고 Merge Commit으로 반영한다. 매 병합 직전 보호된 실행자가 최신 참조·독립 승인·만료·작업 잠금을 재확인한다. PR 코드가 자체 검증을 통과한 것만으로 운영 권한을 주지 않는다. 미배포 변경이 있으면 먼저 담당자가 분리한다.
+6. 별도 승인 반영 뒤 두 브랜치를 갱신하고 새 SHA와 증빙으로 다시 준비한다. 배포와 복구 모두 아래 순서로 진행한다. 보호된 실행자는 매 병합 직전 원격 참조를 갱신하고 실제 병합까지 동일한 쓰기 잠금을 유지한다. PR 자체 검사만으로 운영 권한을 부여하지 않는다.
+
+| 시점 | 명령 | 통과 조건 |
+| --- | --- | --- |
+| 작업 PR 준비와 `develop` 병합 직전 | `prepare --input 요청.json --out 패치디렉터리` 후 `recheck --input 패치디렉터리` | `origin/main`과 `origin/develop`의 전체 트리가 같다. 사전 승인과 패치 대조까지 성공하면 작업 PR을 Squash Merge한다. |
+| `develop → main` 병합 직전 | `recheck --final --input 패치디렉터리` | 최신 `main`에만 승인 패치를 한 번 적용한 예상 트리가 최신 `develop` 전체와 일치한다. 전체 diff와 검사한 두 SHA를 확인한 뒤 Merge Commit으로 반영한다. |
+
+최종 검사는 저장소 밖에서 요청과 패치를 재구성해 렌더링한다. `summary.json`, `change.patch`, 파일별 차이, 직전 정상값·복구 승인, 발행 증빙, 만료·회수, 작업 번호·잠금을 대조한다. GitOps 경로 밖의 변경과 파일 추가·삭제, 실행 비트, 심볼릭 링크도 검사한다. 커밋 SHA가 서로 달라도 트리는 같을 수 있다. 판정 직전 참조나 증빙이 바뀌면 중단한다. `develop`에 다시 적용하거나 사전 검사·`--lab`으로 대체하지 않는다. 관련 없는 변경은 먼저 분리한다.
 
 ### 증빙 형식
 
@@ -79,13 +94,19 @@ python3 scripts/alb_schema.py --fetch
 
 ## 판정과 복구
 
-`judge`는 승인된 인프라 SHA, 전체 동기화 종료, `Synced`와 `Healthy`, 해당 Job과 새 ReplicaSet의 소유 관계, 두 새 Pod의 실제 digest·배치·Ready·응답을 요구한다. 두 Gateway의 서로 다른 Pod UID와 웹·서울·대전 응답도 확인한다. 운영 수집자는 기존 Pod 응답을 배제하고 실제 컨테이너 이미지 ID를 승인 매니페스트 digest로 대조한 뒤 기록한다. 관측 누락·진행 중·불명확한 실패는 수동 확인으로 넘긴다.
+`judge`는 승인된 인프라 SHA, 전체 동기화 종료, `Synced`와 `Healthy`, 해당 Job과 새 ReplicaSet의 소유 관계, 두 새 Pod의 실제 digest·배치·Ready·응답을 요구한다. [기동 단계](#최초-기동과-전체-운영)에 맞춰 운영 중인 서비스의 응답을 확인하고 Gateway는 서로 다른 Pod UID 두 개를 대조한다. 운영 수집자는 기존 Pod 응답을 배제하고 실제 컨테이너 이미지 ID를 승인 매니페스트 digest로 대조한 뒤 기록한다. 관측 누락·진행 중·불명확한 실패는 수동 확인으로 넘긴다.
 
 - 종료 코드 0은 요청한 단계의 성공이다. 2는 입력, 승인 또는 안전 조건 미충족이다. 3은 검증된 실패에 대한 복구 후보를 준비했다는 뜻이다. `--out`을 지정할 때만 새 디렉터리에 결과를 쓴다.
 - `judge` 또는 `recover`는 같은 키의 최근 실패와 앞선 마지막 검증 성공을 연결한다. 정상 버전의 현재 가용성·승인, 현재 DB 스키마와의 호환성이 확인돼야 한다. DB 복구에는 구버전 Job을 렌더링에서 제외한다. 이미 실행한 SQL을 되감지 않는다. 최초 배포 실패, 호환 불가, 승인 철회, 이력 불명, 복구 실패는 담당자가 개입한다.
 - [복구 절차](../README.md#장애가-발생하면)에 따라 같은 검토·병합 과정을 거쳐 이전 정상값을 새 커밋으로 반영한다. `verify`로 새 revision과 실패·정상 이력의 연결, 전체 건강 상태를 다시 본다. 재귀 복구, 단독 `kubectl rollout undo`, 과거 커밋 강제 이동은 금지한다.
 - [중단과 철거](../docs/deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)는 영속 기록으로 관리한다. 현재 `tenantId/jobId`와 revision, 중단 대상, 철거 이력, 실행 중 작업을 시작 시점과 출력 직전에 대조한다. 중단은 해당 작업만 막고 철거는 새 작업까지 막는다. 파일 잠금은 로컬 출력만 보호한다. 실제 Git 쓰기와 병합까지 같은 지자체의 배포·중단·철거를 직렬화하고 늦은 PR과 재시도, 기존 자동 동기화의 재생성을 막는 별도 통제가 필요하다. 차단·진행 작업 정리·보존 검증 전에는 철거 완료를 회신하지 않는다. 이벤트 발행과 자원 삭제는 수행하지 않는다.
 - [시험일 종료와 복원](../README.md#시험일별-종료와-복원) 시 배포 요청과 동기화를 먼저 멈춘다. 기존 복제본·확장·버전과 미처리 이벤트를 기록하고 다음 날 실제 상태와 증빙을 재확인한 뒤 단계별로 재개한다.
+
+### 철거 완료 후 배포와 복구
+
+직접 변경하는 지자체는 `ACTIVE`이고 철거 기록이 없어야 한다. 지역 이미지·overlay, 양쪽에 영향을 주는 공통 base, 해당 번호의 경로 변경에 같은 규칙을 적용한다. 과거 승인이나 복구로 지역을 되살릴 수 없다. 중단, 진행 중인 철거, 구 작업 번호, 현재 revision 불일치나 모순된 기록은 보류한다.
+
+영향 확인만 필요한 지역은 독립 기록이 `RETIRED`이고 `teardowns`의 마지막 철거 작업이 현재 `jobId`와 같으며 진행 작업이 없을 때만 완료로 인정한다. 기록은 삭제하지 않는다. 서울 철거 후 중앙 웹·결제와 대전 Bike는 서울 Pod 없이 배포·복구할 수 있다. Gateway 이미지 교체·복구와 다른 지역의 경로 변경에는 철거 번호의 중앙 경로 승인과 두 Gateway의 지역 410·중앙 200 증빙이 필수다. 이 경우 첫 Pod 정체만으로 복구 후보를 만들지 않는다.
 
 ### Gateway 경로 ConfigMap 보존
 
@@ -99,7 +120,7 @@ python3 scripts/alb_schema.py --fetch
 
 관측 단위마다 `query=complete`로 조회 완료를 입증한다. 조회 타임아웃과 롤아웃 기한 초과를 구분한다. 현재 revision·대상·전체 동기화, 새 ReplicaSet UID, Pod UID·소유자·노드와 이미지, 실제 Pod 수 및 Ready 합계가 일치해야 한다. 조회 실패, 진행 중, 이전 소유자 혼입, 중복·누락·모순은 종료 코드 2다.
 
-기존 두 Pod가 정상이어도 `maxUnavailable=0`, `maxSurge=1`에서는 첫 신규 Pod가 계속 NotReady면 두 번째가 생기지 않을 수 있다. `terminal=true`, `rollout=timeout`, `health=Degraded`, `desired=1`, `ready=0`이고 대상 digest와 워커가 맞는 신규 Pod 하나가 응답하지 않으면 확정 실패로 처리한다. Gateway는 이때만 두 신규 응답 대신 `smoke.gatewayUnavailable`에 `reason=first-pod-not-ready`와 같은 `infra`, `replicaSetUid`, `podUid`를 기록한다. 웹·서울·대전 관측은 유지한다. 단순 누락이나 이전 Gateway의 정상 응답으로 대체할 수 없다.
+기존 두 Pod가 정상이어도 `maxUnavailable=0`, `maxSurge=1`에서는 첫 신규 Pod가 계속 NotReady면 두 번째가 생기지 않을 수 있다. `terminal=true`, `rollout=timeout`, `health=Degraded`, `desired=1`, `ready=0`이고 대상 digest와 워커가 맞는 신규 Pod 하나가 응답하지 않으면 확정 실패로 처리한다. Gateway는 이때만 두 신규 응답 대신 `smoke.gatewayUnavailable`에 `reason=first-pod-not-ready`와 같은 `infra`, `replicaSetUid`, `podUid`를 기록한다. 해당 기동 단계의 나머지 관측은 유지한다. 단순 누락이나 이전 Gateway의 정상 응답으로 대체할 수 없다.
 
 종료 코드 3은 유효한 증빙·실패 이력과 마지막 정상 버전·승인·스키마 호환성·중단 및 철거 검사까지 통과한 복구 후보에만 적용한다. 정상 배포와 복구 완료는 계속 새 Pod 두 개의 Ready와 응답을 요구한다. 복구 중 같은 장애가 나면 추가 자동 복구를 중단한다.
 
@@ -109,11 +130,12 @@ python3 scripts/alb_schema.py --fetch
 
 | 요청 | 중앙 전환 | 지역 원복 |
 | --- | --- | --- |
-| 대상 번호 RT-GWY-06 | 410, 지역 서비스에 전달하지 않음 | 200, 해당 번호의 지역 Rental 상세 |
-| 대상 번호 RT-GWY-14 | 클라이언트가 별도 요청해 200, 중앙 Rental 상세 | 전환용 410·중앙 조회를 요구하지 않음 |
-| 다른 번호 RT-GWY-06 | 200, 기존 지역 Rental 상세 | 200, 기존 지역 Rental 상세 |
+| 각 번호 RT-GWY-06 | 410, 지역 서비스에 전달하지 않음 | 200, 해당 번호의 지역 Rental 상세 |
+| 각 번호 RT-GWY-14 | 클라이언트가 별도 요청해 200, 중앙 Rental 상세 | 전환용 410·중앙 조회를 요구하지 않음 |
 
-요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. Gateway의 자동 재전송·리다이렉트를 가정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다. 경로 변경과 무관한 배포에 이력 조회 증빙을 요구하지 않는다.
+서울(`001`) 전환 후 대전(`002`)도 전환하면 각 Gateway에서 두 번호 모두 지역 410과 별도 중앙 200을 확인한다. 대전만 원복한 뒤에는 대전 지역 200과 서울 지역 410·중앙 200을 함께 확인한다. 번호는 앞자리 0을 포함한 문자열로 유지한다.
+
+요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. 자동 재전송·리다이렉트와 다른 서비스의 응답은 성공으로 인정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다. 경로 변경과 무관한 배포에 이력 조회 증빙을 요구하지 않는다.
 
 한 대만 전환되거나 원복되면 철거를 보류한다. 완전한 관측과 독립적인 실패 기록이 모두 있어야 복구 후보를 검토할 수 있다. 한쪽 증빙이 없거나 상충하면 자동 복구도 보류하고 원본과 서비스를 유지한다. 두 대 모두 지역 상세 조회를 회복하기 전에는 중앙 전환 기록을 무효화하지 않는다.
 
@@ -137,6 +159,8 @@ ops recheck --lab "$tmp/b" --input "$tmp/back"
 ops simulate --lab "$tmp/b" --input "$tmp/back" --out "$tmp/c"
 ops verify --lab "$tmp/c" --input "$tmp/c/observation.json"
 ```
+
+최초 기동 연습은 새 임시 경로에서 `example --initial --key image:seoul/rental-regional`로 시작한다. 위 `register --enable` 예시는 건너뛰고 `prepare → recheck → simulate → judge`를 실행한다. `simulate`에서 `--failure`를 빼면 서울 응답만으로 `verified`가 되고, 실패를 주입하면 코드 2와 복구 디렉터리 부재를 확인한다.
 
 같은 절차를 매번 새 임시 경로에서 반복한다. 첫 신규 Pod 정지는 첫 번째 `simulate`에서 `--failure` 대신 `--stall`을 사용한다. `example --key route:001` 또는 `route:002`로 시작하면 `--failure`는 두 번째 Gateway만 전환에 실패한 경우를, `--stall`은 새 Gateway 한 대가 멈춘 경우를 재현한다. 복구 `simulate`에는 두 옵션을 모두 생략한다. 정상 전환 시험은 첫 번째 `simulate`부터 옵션을 생략하고 `judge`의 종료 코드 0과 복구 디렉터리 부재를 확인한 뒤 종료한다.
 

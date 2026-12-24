@@ -12,10 +12,10 @@ import yaml
 from jsonschema import ValidationError
 
 from catalog import ROOT, TENANTS, UNITS, dump, require
-from compare import compare, delta, snapshot, validate_pr
-from manifests import decode, materialize, platform, render, resources, validate_argo
-from policy import approved, canonical, encode, fence, fingerprint, fresh, read, regular
-from release import context, judge, leased, propose, replay
+from compare import compare, delta, permit, resolve, snapshot, validate_pr
+from manifests import changed, decode, materialize, platform, render, resources, validate_argo
+from policy import REVIEW, approved, canonical, encode, fence, fingerprint, fresh, parse, read, regular
+from release import context, history_for, judge, leased, propose, replay
 
 AUTHORITY = Path("/private/etc" if sys.platform == "darwin" else "/etc") / "moduta/gitops/authority.json"
 MARKER = "moduta-offline-rehearsal-v1"
@@ -124,6 +124,55 @@ def registration(files, auth, uid, enable, lab):
     return result
 
 
+def bundle_inputs(path):
+    return read(path / "summary.json"), regular(path / "change.patch").read_bytes().decode()
+
+
+def final_review(path):
+    # develop already contains the patch. Rebuild it once on the pinned main, in isolation.
+    plan, patch = bundle_inputs(path)
+    auth = authority()
+    stamp = fingerprint(auth)
+    head, tree, main = snapshot("origin/main")
+    tip, other, candidate = snapshot("origin/develop")
+    require(auth["environment"] == "demo" and auth["head"] == head, "wrong authority or HEAD")
+    after = replay(main, main, auth, plan, patch, False)
+    whole = changed(tree, other)
+    require(candidate == after and whole == plan["files"], "develop differs from the approved Git tree")
+    compare(main, after, main, whole)
+
+    grant = parse(main[REVIEW])
+    key = plan["key"]
+    if plan["operation"] == "deploy":
+        rollback = None
+        if plan["current"] is not None:
+            last = history_for(auth, key)[-1]
+            require(last["verified"] and last["value"] == plan["current"], "unverified rollback baseline")
+            rollback = dict(next=plan["current"], delta=plan["rollbackDelta"])
+        else:
+            require(not auth["history"].get(key), "unexpected previous release")
+        require(grant["next"] == plan["next"] and grant["rollback"] == rollback, "wrong rollback approval")
+    else:
+        require(grant["next"] == plan["current"] and
+                grant["rollback"] == dict(next=plan["next"], delta=plan["delta"]), "wrong recovery approval")
+
+    # Re-read the trusted issuer and the local refs after rendering. Never reapply to develop.
+    current = authority()
+    require(fingerprint(current) == stamp and bundle_inputs(path) == (plan, patch), "approval, lease or input changed")
+    permit(grant, False)
+    for value in (plan["current"], plan["next"]):
+        if value is not None:
+            approved(current, key, value, False)
+    values, _ = decode(after)
+    for uid in plan["units"]:
+        image = "image:" + uid
+        approved(current, image, values[image], False)
+        approved(grant, image, values[image], False)
+    require(resolve("origin/main") == head and resolve("origin/develop") == tip, "Git refs moved")
+    return {"status": "revalidated", "main": head, "develop": tip, "delta": plan["delta"],
+            "units": plan["units"]}, {}
+
+
 def calculate(args):
     lab = bool(args.lab)
     if args.command == "validate":
@@ -132,9 +181,12 @@ def calculate(args):
         return {"status": "checked"}, {}
     if args.command == "example":
         import rehearsal
-        files, auth, request = rehearsal.state(args.key)
+        files, auth, request = rehearsal.state(args.key, args.initial)
         render(files, True)
         return {"status": "simulation", "key": args.key}, lab_files(files, auth, request)
+    if args.final:
+        require(args.command == "recheck" and not lab, "final review requires protected Git refs")
+        return final_review(args.input)
     main, candidate, auth = inputs(args.lab)
     require(main == candidate, "pending changes in candidate")
     if args.command == "platform":
@@ -157,9 +209,7 @@ def calculate(args):
     if args.command == "prepare":
         plan, patch, after = propose(main, candidate, auth, read(args.input), lab)
         return plan, preview(plan, patch)
-    path = Path(args.input)
-    plan = read(path / "summary.json")
-    patch = regular(path / "change.patch").read_text()
+    plan, patch = bundle_inputs(args.input)
     after = replay(main, candidate, auth, plan, patch, lab)
     if not lab:
         compare(main, after, main, plan["files"])
@@ -196,10 +246,16 @@ def main():
     parser.add_argument("--input", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--enable", action="store_true")
+    parser.add_argument("--initial", action="store_true", help="start a rehearsal without releases")
+    parser.add_argument("--final", action="store_true", help="check develop after the approved squash merge")
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument("--failure", action="store_true")
     scenario.add_argument("--stall", action="store_true", help="simulate a first-Pod rollout deadline")
     args = parser.parse_args()
+    if args.initial and args.command != "example":
+        parser.error("--initial requires example")
+    if args.final and args.command != "recheck":
+        parser.error("--final requires recheck")
     if (args.failure or args.stall) and args.command != "simulate":
         parser.error("failure scenarios require simulate")
     if args.command in {"prepare", "judge", "recover", "recheck", "simulate", "verify"} and not args.input:

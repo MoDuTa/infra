@@ -165,7 +165,7 @@ def approved(auth, key, value, lab):
         require(fingerprint(value) in auth["availableModels"], "model unavailable")
 
 
-def fence(auth, revision_id, units):
+def fence(auth, revision_id, units, observers=()):
     require(auth["head"] == revision(revision_id) and auth["serializedThroughMerge"] is True,
             "stale HEAD or missing write fence")
     for unit in units:
@@ -174,11 +174,18 @@ def fence(auth, revision_id, units):
             tenant = TENANTS[role]
             gate = auth["lifecycle"][tenant]
             string(gate["jobId"], r"[a-zA-Z0-9_-]{1,128}", "job ID")
+            for log in (gate["stops"], gate["teardowns"]):
+                require(isinstance(log, list), "missing lifecycle log")
+                for job in log:
+                    string(job, r"[a-zA-Z0-9_-]{1,128}", "recorded job ID")
             require(gate["tenantId"] == tenant and gate["jobId"] == gate["currentJobId"]
-                    and gate["revision"] == revision_id and gate["state"] == "ACTIVE"
-                    and isinstance(gate["stops"], list) and all(isinstance(j, str) for j in gate["stops"])
-                    and gate["jobId"] not in gate["stops"] and gate["teardowns"] == []
-                    and gate["inFlight"] == [], "stale job, suspended or retired tenant")
+                    and gate["revision"] == revision_id and gate["jobId"] not in gate["stops"]
+                    and gate["inFlight"] == [], "stale job or suspended tenant")
+            if tenant in observers and gate["state"] == "RETIRED":
+                require(gate["teardowns"] and gate["teardowns"][-1] == gate["jobId"],
+                        "missing completed teardown")
+            else:
+                require(gate["state"] == "ACTIVE" and not gate["teardowns"], "inactive or retired tenant")
 
 
 def readiness(auth, units, restore=False):

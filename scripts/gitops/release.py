@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from catalog import AI, REGIONAL, TENANTS, UNITS, require
+from catalog import AI, REGIONAL, ROOT, TENANTS, UNITS, require
 from manifests import changed, decode, desired, materialize, render, resources
 from policy import (REVIEW, approved, canonical, fence, fingerprint, fresh, integer, parse,
                     readiness, revision, route, string, DIGEST)
@@ -21,21 +21,40 @@ def targets(key):
     return [target if kind == "image" else "model/" + target]
 
 
-def leased(units):
+def leased(units, observe_all=False):
     roles = {uid.split("/")[0] for uid in units}
-    if any(uid.startswith(("central/", "ai/", "model/")) for uid in units):
+    if observe_all or any(uid.startswith(("central/", "ai/", "model/")) for uid in units):
         roles.update(TENANTS)
     return [r + "/guard" for r in sorted(roles)]
 
 
-def context(auth, head, units, restoring=False):
+def context(auth, head, units, restoring=False, key=None):
     fresh(auth)
-    fence(auth, head, leased(units))
+    observers = set()
+    if key and all(uid in UNITS for uid in units):
+        # Smoke coverage also depends on the other region. Never exempt a direct target.
+        direct = {TENANTS[UNITS[uid].role] for uid in units if UNITS[uid].role in TENANTS}
+        if key.startswith("route:"):
+            direct.add(key.split(":")[1])
+        observers = set(TENANTS.values()) - direct
+    fence(auth, head, leased(units, observe_all=bool(observers)), observers)
     return readiness(auth, units, restoring)
 
 
+def retired(auth):
+    return {role for role, number in TENANTS.items() if auth["lifecycle"][number]["state"] == "RETIRED"}
+
+
+def gateway_routes(auth, values, lab):
+    for role, number in TENANTS.items():
+        key = "route:" + number
+        approved(auth, key, values[key], lab)
+        if role in retired(auth):
+            require(values[key] == route(number, True), "retired regional route")
+
+
 def history_for(auth, key):
-    history = auth["history"][key]
+    history = auth["history"].get(key)
     require(isinstance(history, list) and history, "no verified history")
     ids = set()
     for seq, event in enumerate(history, 1):
@@ -47,6 +66,32 @@ def history_for(auth, key):
                 event["evidence"] == fingerprint([key, sha, event["value"]]), "invalid history evidence")
         ids.add(sha)
     return history
+
+
+def operating(auth, values, key):
+    """Match the independently issued phase and roster to releases and controller history."""
+    stage = auth.get("startup")
+    require(isinstance(stage, dict) and set(stage) == {"phase", "revision", "operating", "firstFull"},
+            "missing or ambiguous startup approval")
+    removed = retired(auth)
+    eligible = {uid for uid, unit in UNITS.items() if unit.role not in removed}
+    running = {uid for uid in eligible if "image:" + uid in values}
+    recorded = {uid for uid in eligible if "image:" + uid in auth["history"]}
+    require(stage["revision"] == auth["head"] and stage["operating"] == sorted(running)
+            and running == recorded, "uncertain service inventory")
+    for uid in running:
+        image = "image:" + uid
+        last = history_for(auth, image)[-1]
+        require(last["value"] == values[image] and
+                (last["verified"] or (key == image and last["revision"] == auth["head"])),
+                "unconfirmed service history")
+    if stage["phase"] == "FULL":
+        revision(stage["firstFull"])
+        require(running == eligible, "incomplete full deployment")
+    else:
+        require(stage["phase"] == "STARTING" and stage["firstFull"] is None
+                and running < eligible, "invalid startup or downgrade")
+    return running
 
 
 def previous(auth, head, key, current, lab, verifying=False):
@@ -79,7 +124,9 @@ def git_patch(old, new):
 def applied(files, patch):
     # Only internally generated patches enter git, in a fresh non-repository directory.
     with tempfile.TemporaryDirectory() as folder:
-        root = Path(folder)
+        root = Path(folder).resolve()
+        require(ROOT not in root.parents and not any((p / ".git").exists() for p in root.parents),
+                "patch replay requires temporary storage outside a checkout")
         materialize(root, files)
         for flags in (["--check"], []):
             subprocess.run(["git", "apply", "--whitespace=error", *flags, "-"], cwd=root,
@@ -109,7 +156,8 @@ def propose(main, candidate, auth, request, lab=False, restore=False):
     old = values.get(key)
     require(old == request["current"] and auth["tree"] == fingerprint(main), "stale baseline")
     units = targets(key)
-    peak = context(auth, head, units, restore)
+    peak = context(auth, head, units, restore, key)
+    operating(auth, values, key)
     if key.startswith("image:") and units[0] in UNITS and old is None:
         require(auth["prepared"][units[0]]["registeredDisabled"] is True, "register disabled first")
     if key == "image:central/gateway" and old is None:
@@ -146,6 +194,8 @@ def propose(main, candidate, auth, request, lab=False, restore=False):
                         and ready["checkedSchema"] == ready["currentSchema"] and ready["currentSchema"],
                         "compatibility proof for this version is missing")
     values[key] = new
+    if "central/gateway" in units:
+        gateway_routes(auth, values, lab)
     for uid in units:
         if uid in UNITS:
             approved(auth, "image:" + uid, values["image:" + uid], lab)
@@ -183,22 +233,23 @@ def replay(main, candidate, auth, plan, patch, lab):
     return after
 
 
-def history_smoke(rows, pod_uid, head, tenant, history):
-    """Bind each independent request to one new Gateway and the approved direction."""
-    regional = route(tenant, False)["history"]
-    central = route(tenant, True)["history"]
-    expected = {(other, "RT-GWY-06"): (200, route(other, False)["history"])
-                for other in TENANTS.values() if other != tenant}
-    if history == central:
-        expected[tenant, "RT-GWY-06"] = (410, None)
-        expected[tenant, "RT-GWY-14"] = (200, central)
-    else:
-        require(history == regional, "unknown history destination")
-        expected[tenant, "RT-GWY-06"] = (200, regional)
+def history_smoke(rows, pod_uid, head, values, removed):
+    """Bind both probes to this Pod and each tenant's own approved direction."""
+    expected, destinations = {}, set()
+    for number in TENANTS.values():
+        regional = route(number, False)["history"]
+        central = route(number, True)["history"]
+        destinations.update((regional, central))
+        history = values["route:" + number]["history"]
+        if history == central:
+            expected[number, "RT-GWY-06"] = (410, None)
+            expected[number, "RT-GWY-14"] = (200, central)
+        else:
+            require(history == regional, "unknown history destination")
+            expected[number, "RT-GWY-06"] = (200, regional)
 
     require(isinstance(rows, list) and len(rows) == len(expected), "missing Gateway history evidence")
     actual = {}
-    destinations = {route(number, False)["history"] for number in TENANTS.values()} | {central}
     for row in rows:
         require(isinstance(row, dict) and set(row) == {"infra", "podUid", "route", "tenantId", "status", "servedBy"},
                 "incomplete history observation")
@@ -210,22 +261,37 @@ def history_smoke(rows, pod_uid, head, tenant, history):
                 ((server is None and status >= 400) or server in destinations),
                 "incomplete history response")
         actual[request] = (status, server)
+    for role in removed:
+        number = TENANTS[role]
+        require(actual[number, "RT-GWY-06"] == (410, None)
+                and actual[number, "RT-GWY-14"] == (200, route(number, True)["history"]),
+                "retired route not confirmed")
     return actual == expected
 
 
-def smoke(data, head, values):
+def smoke(data, head, values, auth, running):
     checks = data["smoke"]
     gateway = data["units"].get("central/gateway")
     # Called only after rollout has validated the entire ReplicaSet and terminal evidence.
     stalled = gateway is not None and gateway["replicaSet"]["desired"] == 1
-    required = {"web", "seoul", "daejeon"}
+    removed = retired(auth)
+    starting = {}
+    if auth["startup"]["phase"] == "FULL":
+        required = {"web", "seoul", "daejeon"} - removed
+    else:
+        names = {"central/admin-web": "web", **{r + "/rental-regional": r for r in TENANTS}}
+        starting = {names.get(uid, uid): uid for uid in running if uid != "central/gateway"}
+        required = set(starting)
+    needs_history = data["key"].startswith("route:") or (
+        data["key"] == "image:central/gateway" and bool(removed))
     if stalled:
+        require(not removed, "cannot confirm retired routes without both Gateways")
         reason = checks.get("gatewayUnavailable")
         require(reason == dict(reason="first-pod-not-ready", infra=head,
                                replicaSetUid=gateway["replicaSet"]["uid"], podUid=gateway["pods"][0]["uid"]),
                 "missing evidence for unavailable Gateway probes")
         required.add("gatewayUnavailable")
-    else:
+    elif "central/gateway" in running:
         required.update(("gateway-1", "gateway-2"))
     require(set(checks) == required, "incomplete smoke observations")
     ids = set()
@@ -234,16 +300,17 @@ def smoke(data, head, values):
         result = checks[name]
         require(result["infra"] == head and isinstance(result["podUid"], str) and result["podUid"].strip()
                 and type(result["ok"]) is bool, "unknown response provenance")
+        if name in starting and starting[name] in data["units"]:
+            pods = data["units"][starting[name]]["pods"]
+            require(result["podUid"] in {p["uid"] for p in pods}, "wrong startup Pod")
         if name.startswith("gateway-"):
             ids.add(result["podUid"])
             require(result["tenantMismatch"] == 403 and result["stripCount"] == 1
                     and result["deviceInternal"] is True, "Gateway contract unknown")
-            if data["key"].startswith("route:"):
-                tenant = data["key"].split(":")[1]
-                ok &= history_smoke(result.get("history"), result["podUid"], head, tenant,
-                                    values[data["key"]]["history"])
+            if needs_history:
+                ok &= history_smoke(result.get("history"), result["podUid"], head, values, removed)
         ok &= result["ok"]
-    if not stalled:
+    if "central/gateway" in running and not stalled:
         require(len(ids) == 2, "both Gateways must answer")
         if gateway is not None:
             require(ids == {p["uid"] for p in gateway["pods"]}, "wrong Gateway samples")
@@ -323,7 +390,10 @@ def judge(main, candidate, auth, data, lab=False, verify=False):
     fresh(data)
     approved(auth, key, values[key], lab)
     units = targets(key)
-    context(auth, head, units, verify)
+    context(auth, head, units, verify, key)
+    running = operating(auth, values, key)
+    if "central/gateway" in units:
+        gateway_routes(auth, values, lab)
     require(set(data["units"]) == set(units), "incomplete observations")
     ok = True
     for uid in units:
@@ -338,7 +408,7 @@ def judge(main, candidate, auth, data, lab=False, verify=False):
             ok &= rollout(uid, observed, values, restores, head)
         else:
             require(lab and data["units"][uid]["observed"] == values[key], "model evidence missing")
-    ok &= smoke(data, head, values)
+    ok &= smoke(data, head, values, auth, running)
     if ok:
         require(entry["result"] == "healthy" and entry["verified"] is True, "unconfirmed result")
         return {"status": "verified", "infra": head, "key": key}, None

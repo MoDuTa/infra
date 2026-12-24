@@ -1,5 +1,6 @@
 """Examine both parents and the entire candidate tree, independent of changed-file filters."""
 
+import io
 import os
 import subprocess
 
@@ -9,27 +10,43 @@ from policy import REVIEW, approved, canonical, fingerprint, fresh, parse, revis
 from release import impact
 
 
-def git(*args):
-    return subprocess.check_output(["git", *args], cwd=ROOT, timeout=60)
+def git(*args, data=None):
+    return subprocess.check_output(["git", *args], input=data, cwd=ROOT, timeout=60)
+
+
+def resolve(ref):
+    if ref in ("origin/main", "origin/develop"):
+        ref = "refs/remotes/" + ref
+    return revision(git("rev-parse", "--verify", ref + "^{commit}").decode().strip())
 
 
 def snapshot(ref):
-    commit = revision(git("rev-parse", "--verify", ref + "^{commit}").decode().strip())
-    entries = git("ls-tree", "-r", "-z", commit).split(b"\0")
-    tree, files = {}, {}
+    commit = resolve(ref)
+    entries = git("ls-tree", "-r", "-t", "-l", "-z", commit).split(b"\0")
+    tree, files, blobs = {}, {}, {}
     for entry in entries:
         if not entry:
             continue
         meta, raw = entry.split(b"\t", 1)
         name = raw.decode()
-        tree[name] = meta.decode()
-        if name == "argocd/README.md" or not name.startswith(tuple(d + "/" for d in FOLDERS)):
+        mode, kind, oid, size = meta.decode().split()
+        # Keep empty directories too. A directory's object ID includes all child changes.
+        tree[name] = (mode, kind, None if kind == "tree" else oid)
+        if kind == "tree" or name == "argocd/README.md" or not name.startswith(tuple(d + "/" for d in FOLDERS)):
             continue
-        mode, kind, oid = meta.decode().split()
         require(mode == "100644" and kind == "blob" and ".." not in name.split("/"),
                 "unexpected GitOps path mode")
-        require(int(git("cat-file", "-s", oid)) <= 4_000_000, "large input")
-        files[name] = git("cat-file", "blob", oid).decode()
+        require(int(size) <= 4_000_000, "large input")
+        blobs[name] = (oid, int(size))
+    if blobs:
+        # Pin all reads to the object IDs above, without an index or a checkout.
+        query = "".join(oid + "\n" for oid, _ in blobs.values())
+        stream = io.BytesIO(git("cat-file", "--batch", data=query.encode()))
+        for name, (oid, size) in blobs.items():
+            require(stream.readline() == f"{oid} blob {size}\n".encode(), "unexpected Git object")
+            files[name] = stream.read(size).decode()
+            require(stream.read(1) == b"\n", "incomplete Git object")
+        require(not stream.read(1), "unexpected Git output")
     return commit, tree, files
 
 
