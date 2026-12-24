@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: moduta-seoul
+  namespace: argocd
+spec:
+  sourceRepos:
+  - https://github.com/MoDuTa/infra.git
+  destinations:
+  - server: https://kubernetes.default.svc
+    namespace: region-001
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+  - group: apps
+    kind: Deployment
+  - group: ''
+    kind: Service
+  - group: batch
+    kind: Job

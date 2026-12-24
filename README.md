@@ -6,10 +6,10 @@
 
 | 상태 | 범위 |
 | --- | --- |
-| 현재 구현 | [Terraform 모듈과 로컬 검사](terraform/README.md), [GitHub OIDC 발행 권한 모듈](https://github.com/MoDuTa/infra/pull/18)(기본 비활성, 승인 키 없음), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [인프라 CI](.github/workflows/infra-ci.yml), [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
+| 현재 구현 | [서비스별 Kustomize와 Argo CD 배포·복구 검사](argocd/README.md), [Terraform 모듈과 로컬 검사](terraform/README.md), [GitHub OIDC 발행 권한 모듈](https://github.com/MoDuTa/infra/pull/18)(기본 비활성, 승인 키 없음), [AWS Load Balancer Controller](kubernetes/controller/README.md)와 [공유 내부 ALB용 Ingress](kubernetes/ingress/README.md)의 Kustomize 구성, GitHub Actions의 [인프라 CI](.github/workflows/infra-ci.yml), [PR 제목·대상 검사](.github/workflows/pr-rules.yml)와 [관리자 웹 Helm 차트 검증](.github/workflows/admin-web-helm.yml) |
 | 확정된 배포 설계 | 서울·대전이 서울 리전의 EKS 하나를 공유합니다. [서비스 배포 목록](docs/service-inventory.md)의 백엔드 이미지 **19종**을 중앙 12개, 서울 7개, 대전 7개로 나눠 **26개 배포 단위**로 관리합니다. 내부 ALB에서 웹과 API를 구분하고 Gateway에서 중앙·지역 경로를 선택합니다. [배포 방식 결정 기록](docs/deployment-decision.md)에 주소·권한·지역 추가와 철거 기준을 정리했습니다. |
 | 협의 중 | 배포 중단 요청·응답 형식과 현재 작업 대조 방법, NetworkPolicy 적용 시점, WAF 차단 임계치와 세부 탐지 조건, 시험 사이 자원 보존과 장애 시 단독 복구 절차 |
-| 구현 예정 | CloudFront·WAF·VPC Origin, 애플리케이션 Kustomize, ECR 이미지 발행, S3 모델 배포, Argo CD와 EKS 연동 및 배포 후 검증 |
+| 구현 예정 | CloudFront·WAF·VPC Origin, 승인 계정 ECR 발행, S3 모델 배포, Argo CD 설치와 EKS 실측·응답 수집 |
 
 서울 리전의 [시험 계획](#비용-관리)은 **8일간 72시간**입니다. 월 730시간 유지하는 공통 자원을 포함한 공개 견적은 **세전 267.78 USD**입니다. 교육기관 AWS 사용 승인은 2027년 1월 12일 코드 동결과 별도로 관리합니다.
 
@@ -17,11 +17,11 @@
 
 ## 처음 시작하기
 
-`develop` 또는 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 아래 두 스크립트를 독립적으로 실행합니다. PR 대상을 `develop`이나 `main`으로 바꾸면 새 커밋 없이도 새 병합 기준으로 검증합니다.
+`develop` 또는 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 세 스크립트를 독립적으로 실행합니다. PR 대상을 `develop`이나 `main`으로 바꾸면 새 커밋 없이도 새 병합 기준으로 검증합니다.
 
-같은 PR의 새 커밋이나 대상 변경은 이전 검증을 대체합니다. 제목·본문만 수정하면 두 검사를 생략하고 실행 중이거나 대기 중인 검증을 유지합니다. PR의 **Checks**에서 실제 검증 결과를 확인하세요.
+같은 PR의 새 커밋이나 대상 변경은 이전 검증을 대체합니다. 제목·본문만 수정하면 세 검사를 생략하고 실행 중이거나 대기 중인 검증을 유지합니다. PR의 **Checks**에서 실제 검증 결과를 확인하세요.
 
-[Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
+[Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. [GitOps 검사 준비](argocd/README.md#로컬-검사)를 마친 뒤 `./scripts/check-gitops.sh`로 전체 서비스의 변경 범위와 복구 절차를 검사합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
 
 ```sh
 helm lint --strict charts/admin-web
@@ -156,8 +156,8 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 | `terraform/bootstrap/`, `terraform/environments/{sandbox,demo}/` | 상태 저장소 준비, 환경별 모듈 연결 및 계정 분리 |
 | `terraform/modules/` | 네트워크, 권한, EKS, Controller 연동, 데이터 저장소, Kafka 전용 EC2와 이미지·모델 저장소 |
 | `kubernetes/controller/`, `kubernetes/ingress/` | Controller 설치 설정과 내부 ALB의 API·웹 경로 규칙 |
-| `kubernetes/common/` | 중앙 서비스·Next.js·Spring Cloud Gateway 배포와 Service 구성 예정 |
-| `kubernetes/base/{rental,station}/` | 지역별로 재사용할 Deployment와 Service 기본값 |
+| `kubernetes/common/` | 중앙 서비스·Next.js·Spring Cloud Gateway 배포와 Service 구성 |
+| `kubernetes/base/{rental-regional,station}/` | 지역별로 재사용할 Deployment와 Service 기본값 |
 | `kubernetes/overlays/{seoul,daejeon}/` | 지역별 서비스 선택, 네임스페이스, 워커 조건과 이미지 태그 |
 | `kubernetes/ai/`, `kubernetes/monitoring/` | 모델 버전 경로와 수집 지표·대시보드 |
 | `argocd/apps/`, `scripts/` | Git 경로와 배포 대상 연결, 배포 후 응답 확인 |
@@ -166,7 +166,7 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 
 ## 지자체별 배포
 
-애플리케이션 배포 설정은 중앙 공용 `kubernetes/common/`과 지역 공통 `kubernetes/base/`로 나눌 계획입니다. 서울과 대전은 같은 지역 이미지를 쓰되 각자 버전을 선택합니다. Kustomize 폴더 `overlays/seoul/`과 `overlays/daejeon/`에는 각각 `region-001`과 `region-002` 네임스페이스를 지정합니다. 번호는 예시이며 적용 전에 실제 등록 번호와 대조합니다.
+애플리케이션 배포 설정은 중앙 공용 `kubernetes/common/`과 지역 공통 `kubernetes/base/`로 나눕니다. 서울과 대전은 같은 지역 이미지를 쓰되 각자 버전을 선택합니다. Kustomize 폴더 `overlays/seoul/`과 `overlays/daejeon/`에는 각각 `region-001`과 `region-002` 네임스페이스를 지정합니다. 번호는 예시이며 적용 전에 실제 등록 번호와 대조합니다.
 
 ### 지자체 추가와 철거
 
@@ -186,27 +186,14 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 
 ### 서울만 변경하기
 
-서울 Rental만 갱신할 때는 `kubernetes/overlays/seoul/kustomization.yaml`에서 지역 이미지의 `newTag`만 변경합니다. 다음은 배포 설정 예시입니다.
+[서울 Rental](kubernetes/overlays/seoul/rental-regional/kustomization.yaml)만 갱신할 때는 `image:seoul/rental-regional`을 선택합니다. [발행 기록](argocd/releases.json)과 이 경로의 이미지를 함께 검토합니다. 발행 저장소, 대상, 전체 커밋 SHA와 digest를 대조한 뒤 승인된 URI에 `:SHA@sha256:…`를 붙입니다. 같은 [공통 설정](kubernetes/base/rental-regional/)을 쓰는 대전은 기존 버전을 유지합니다.
 
-```yaml
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: region-001
-resources:
-  - ../../base/rental
-images:
-  - name: moduta/rental-regional
-    newTag: "0123456789abcdef0123456789abcdef01234567"
-patches:
-  - path: patch-node.yaml
-```
-
-이미지 이름과 40자리 커밋 SHA는 형식 예시입니다. 실제 ECR 발행 승인과 배포 이력은 별도로 확인합니다. 발행 단계에서는 전체 커밋 SHA를 검증하고 `latest`를 거부할 예정입니다. 대전도 `../../base/rental`을 참조하지만 대전의 태그는 유지합니다.
+기본 경로는 Service만 포함합니다. [Argo CD 등록과 승격](argocd/README.md)은 별도 승인 후 진행합니다. 로컬에서는 [복구 모의 시험](argocd/README.md#복구-모의-시험)으로 실패한 서울 버전만 복원하고 대전·중앙이 유지되는지 확인할 수 있습니다.
 
 | 변경 | PR에서 확인할 범위 |
 | --- | --- |
-| 서울 Rental 태그 | 서울 Rental 이미지만 바뀌고 대전·중앙의 최종 YAML과 이미지가 동일한지 비교합니다. |
-| 공통 `base/rental/deployment.yaml`의 상태 검사 주기 | 기본값을 쓰는 모든 지역에 반영되고 지역별 재정의 값은 유지되는지 확인합니다. |
+| 서울 Rental 이미지 | 서울 Rental 이미지만 바뀌고 대전·중앙의 최종 YAML과 이미지가 동일한지 비교합니다. |
+| 공통 `base/rental-regional/runtime/pods.yaml`의 종료 유예 시간 | 기본값을 쓰는 모든 지역에 반영되고 지역별 재정의 값은 유지되는지 확인합니다. |
 | 신규 지자체 | 지역 7종과 DB·권한, overlay, Argo CD Application, 워커 용량, 중앙 구독과 두 Gateway의 경로를 [추가 절차](#지자체-추가와-철거)에 따라 확인합니다. |
 
 ## 서버와 AI 모델 배포
@@ -215,7 +202,7 @@ patches:
 
 서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 `github_ecr_publisher`의 기본값이 `null`이어서 비활성 상태입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)에서 허용한 키 중 실제로 요청한 키로 제한합니다. 현재 승인표가 비어 있어 이 역할로 발행할 수 있는 서비스는 없습니다. AI 역할은 추론 서버 이미지용입니다. 배포 대상 19종의 선정과 ECR 발행 승인은 별개입니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
 
-아래 Docker 빌드·ECR 발행과 Argo CD 배포 자동화는 후속 작업입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
+세 서비스 저장소의 Docker 빌드와 ECR 발행 절차 및 인프라의 승격·복구 패치 생성을 구현했습니다. 아래는 승인 후의 흐름입니다. 현재 발행 승인과 운영 Application 등록은 비어 있습니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
 
 ```mermaid
 flowchart TD
@@ -223,7 +210,7 @@ flowchart TD
     CI --> ECR["ECR · 커밋 SHA 태그"]
     LOCAL["로컬 모델 학습 · 검증"] --> UP["GitHub Actions<br/>검증 모델 업로드"]
     UP --> S3["S3 · 버전별 모델 경로"]
-    ECR -->|"이미지 태그 변경"| PR["infra 작업 PR"]
+    ECR -->|"발행 검증과 변경 승인"| PR["infra 작업 PR"]
     S3 -->|"모델 경로 변경"| PR
     PR -->|"Squash Merge"| DEV["infra/develop"]
     DEV -->|"별도 승인 PR · Merge Commit"| PROD["infra/main"]
@@ -231,8 +218,8 @@ flowchart TD
     ARGO -->|"승인된 설정 동기화"| EKS["EKS"]
 ```
 
-1. **서버 코드 변경** — 서비스 저장소의 `main` 병합 후 GitHub Actions가 검사와 Docker 이미지 빌드를 수행합니다. 성공한 커밋의 SHA를 태그로 ECR에 발행하고 대상 서비스의 태그만 바꾸는 인프라 PR을 엽니다. 시민·기사 앱 자체의 배포는 각 앱 저장소에서 담당합니다.
-2. **모델만 변경** — AI팀이 로컬에서 학습·검증하고 MLflow로 실험을 기록합니다. 검증된 모델만 S3에 올립니다. 예를 들어 `kubernetes/ai/`에서 서울 모델 경로를 `models/seoul/v3/`로 바꾸면 이미지 재빌드 없이 서울 예측 서비스만 갱신합니다. 대전 모델과 공용 추천 모델, 학습 데이터와 실험 기록은 변경 대상에서 제외합니다. [배포 경로별 렌더링 비교](docs/infra-v3.md#코드-동결-전-로컬-검증)로 서울 모델 경로가 실제로 바뀌는지 확인합니다.
+1. **서버 코드 변경** — 서비스 저장소의 `main` 병합 후 GitHub Actions가 검사와 Docker 이미지 빌드를 수행합니다. 발행이 승인된 경우 전체 SHA를 태그로 사용합니다. ECR의 digest와 전체 요청 성공을 확인하고 별도 승인된 서비스의 인프라 변경을 PR로 검토합니다. 시민·기사 앱 자체의 배포는 각 앱 저장소에서 담당합니다.
+2. **모델만 변경(계획)** — AI팀이 로컬에서 학습·검증하고 MLflow로 실험을 기록합니다. 검증된 모델만 S3에 올립니다. 예를 들어 `kubernetes/ai/`에서 서울 모델 경로를 `models/seoul/v3/`로 바꾸면 이미지 재빌드 없이 서울 예측 서비스만 갱신합니다. 대전 모델과 공용 추천 모델, 학습 데이터와 실험 기록은 변경 대상에서 제외합니다. [배포 경로별 렌더링 비교](docs/infra-v3.md#코드-동결-전-로컬-검증)로 서울 모델 경로가 실제로 바뀌는지 확인합니다.
 3. **배포 승인** — `infra/develop`에서 만든 작업 브랜치를 작성자 외 1명 이상 승인, 필수 검사 통과, 리뷰 대화 해결 후 Squash Merge합니다. 별도 `develop → main` PR에서 **전체 diff**를 확인하고 Merge Commit으로 반영합니다.
 4. **실행** — Argo CD가 `infra/main`의 설정을 EKS에 동기화합니다. 워커가 ECR에서 지정한 이미지를 받고, AI 서비스는 지정된 S3 모델을 읽습니다. Terraform 자원 변경은 해당 계정에서 실행 계획과 적용 결과를 별도로 검토합니다.
 
@@ -242,10 +229,10 @@ flowchart TD
 
 - [ ] Argo CD가 승인된 `infra/main` 커밋과 일치하고 동기화 상태가 `Synced`, 리소스 상태가 `Healthy`입니다.
 - [ ] 대상 Deployment의 롤아웃이 끝나고 **새 버전**의 Pod가 목표 수만큼 `Ready`입니다. 지정된 워커에서 실행되고 분산 시험에서는 두 AZ에 배치됩니다.
-- [ ] 실제 실행 이미지가 승인한 태그와 일치합니다. 모델 교체 시에는 서비스가 읽은 S3 모델 버전과 예측·추천 결과를 별도로 확인합니다.
+- [ ] 실제 실행 이미지의 digest가 승인한 전체 SHA 태그의 digest와 일치합니다. 모델 교체 시에는 서비스가 읽은 S3 모델 버전과 예측·추천 결과를 별도로 확인합니다.
 - [ ] 관리자 웹과 중앙·지역 API가 정상 응답하고 변경하지 않은 지역의 이미지와 모델 버전은 유지됩니다.
 
-기존 Pod가 응답하면 API 호출만으로 새 버전의 장애를 놓칠 수 있습니다. 롤아웃과 버전을 먼저 확인한 후 구현 예정인 `scripts/smoke-test.sh`로 실제 요청을 검사합니다.
+기존 Pod가 응답하면 API 호출만으로 새 버전의 장애를 놓칠 수 있습니다. [판정 도구](argocd/README.md#판정과-복구)는 새 ReplicaSet과 각 Pod의 digest·응답, 두 Gateway와 양쪽 지역의 관측 결과를 함께 확인합니다. 실제 응답 수집과 장애 주입은 승인 후 진행합니다.
 
 ### 통합·부하 시험
 
@@ -270,7 +257,7 @@ flowchart TD
 
 | 원인 | 복구 PR에 담을 변경 | 복구 후 확인 |
 | --- | --- | --- |
-| 특정 지역 이미지 | 해당 overlay의 이미지 태그만 직전 정상 SHA로 복원 | 해당 지역 롤아웃·API와 다른 지역 버전 |
+| 특정 지역 이미지 | 해당 overlay와 발행 기록을 직전 정상 SHA·digest로 복원하고 구버전 Flyway 실행 차단 | 해당 지역 롤아웃·API와 다른 지역 버전 |
 | 공통 YAML | 원인이 된 `base/` 변경 복원 | 이를 참조하는 모든 지역의 최종 YAML과 서비스 |
 | 공유 ALB | [Controller·Ingress 구성](kubernetes/ingress/README.md#승인-후-기동과-복구)의 잘못된 설정만 복원하고 그룹과 Ingress를 유지 | 기존 ALB 식별자와 리스너, 두 대상 그룹의 상태와 실제 응답 |
 | Gateway 경로 | `common/gateway/routes.yaml`에서 문제 경로만 복원 | 중앙·서울·대전 API의 수신 서비스와 웹 응답 |
@@ -280,10 +267,10 @@ flowchart TD
 
 #### 대전 변경이 대기 중일 때 서울만 복구하는 예시
 
-[PR 규칙](.github/workflows/pr-rules.yml)은 `develop → main` 배포만 허용합니다. 아래는 운영 전에 합의하고 시험할 절차안입니다.
+[PR 규칙](.github/workflows/pr-rules.yml)은 `develop → main` 배포만 허용합니다. 아래는 운영 전에 합의하고 시험할 절차안입니다. 미배포 변경이 섞여 있으면 도구가 자동으로 제외하거나 되돌리지 않고 중단합니다.
 
 1. 전체 diff에 대전의 미배포 변경이 섞여 있으면 병합을 멈추고 대전 변경 커밋과 서울의 직전 정상 이미지 태그를 기록합니다.
-2. `develop`에서 만든 작업 브랜치에서 대전 변경을 임시로 되돌리고 서울 Rental 태그를 복원합니다. 검토된 작업 PR을 `develop`에 반영합니다.
+2. 담당자와 대전 변경을 먼저 분리해 `develop`과 `main`의 전체 트리가 일치하도록 합니다. 서울 Rental의 복구 패치만 새 작업 PR로 검토하여 `develop`에 반영합니다.
 3. `develop → main` PR의 전체 diff와 렌더링 결과에 서울 Rental의 복구만 남았는지 확인하고 승인 후 배포합니다. 서울 정상화와 대전·중앙 버전 유지를 확인합니다.
 4. 기록한 대전 변경을 별도 작업 PR로 `develop`에 다시 반영합니다. 대전 배포는 별도로 승인합니다.
 

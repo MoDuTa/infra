@@ -1,0 +1,22 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: daejeon-station
+  namespace: argocd
+spec:
+  project: moduta-daejeon
+  source:
+    repoURL: https://github.com/MoDuTa/infra.git
+    targetRevision: main
+    path: kubernetes/overlays/daejeon/station
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: region-002
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+      allowEmpty: false
+    syncOptions:
+    - FailOnSharedResource=true

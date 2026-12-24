@@ -1,0 +1,150 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: rental
+spec:
+  replicas: 2
+  revisionHistoryLimit: 2
+  progressDeadlineSeconds: 420
+  minReadySeconds: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rental
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rental
+    spec:
+      serviceAccountName: rental-app
+      automountServiceAccountToken: false
+      nodeSelector:
+        moduta.io/role: regional
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 90
+      containers:
+      - name: rental
+        image: build.invalid/rental-regional
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        ports:
+        - name: http
+          containerPort: 8080
+        startupProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          timeoutSeconds: 2
+          periodSeconds: 5
+          failureThreshold: 36
+        livenessProbe:
+          httpGet:
+            path: /actuator/health/liveness
+            port: 8080
+          timeoutSeconds: 2
+          periodSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /actuator/health/readiness
+            port: 8080
+          timeoutSeconds: 2
+          periodSeconds: 5
+          failureThreshold: 3
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 5
+        env:
+        - name: MODUTA_SERVICE_PORT
+          value: '8080'
+        - name: SPRING_FLYWAY_ENABLED
+          value: 'false'
+        - name: SPRING_DATASOURCE_URL
+          valueFrom:
+            secretKeyRef:
+              name: rental-app
+              key: SPRING_DATASOURCE_URL
+        - name: SPRING_DATASOURCE_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: rental-app
+              key: SPRING_DATASOURCE_PASSWORD
+        - name: SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE
+          value: '5'
+        - name: MODUTA_INTERNAL_TOKEN_HASHES_DIR
+          value: /etc/moduta/hashes
+        envFrom:
+        - secretRef:
+            name: rental-runtime
+        volumeMounts:
+        - name: hashes
+          mountPath: /etc/moduta/hashes
+          readOnly: true
+      volumes:
+      - name: hashes
+        secret:
+          secretName: rental-hashes
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: rental-flyway
+  annotations:
+    argocd.argoproj.io/hook: PreSync
+    argocd.argoproj.io/hook-delete-policy: HookSucceeded
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      serviceAccountName: rental-flyway
+      automountServiceAccountToken: false
+      nodeSelector:
+        moduta.io/role: regional
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      terminationGracePeriodSeconds: 30
+      containers:
+      - name: flyway
+        image: build.invalid/rental-regional
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+        command:
+        - java
+        workingDir: /app
+        args:
+        - -cp
+        - BOOT-INF/classes:BOOT-INF/lib/*
+        - com.moduta.common.persistence.MigrationApplication
+        env:
+        - name: SPRING_FLYWAY_URL
+          valueFrom:
+            secretKeyRef:
+              name: rental-flyway
+              key: SPRING_FLYWAY_URL
+        - name: SPRING_FLYWAY_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: rental-flyway
+              key: SPRING_FLYWAY_PASSWORD
+      restartPolicy: Never
