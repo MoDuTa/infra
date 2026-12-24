@@ -7,7 +7,7 @@ from unittest.mock import patch
 import cli
 import compare
 import test_cli
-from ledger import failure_pin
+from ledger import attempt_key, check_open_failures, failure_pin, resolution
 from manifests import decode, desired, materialize
 from policy import REVIEW, encode, fingerprint, parse, read
 from rehearsal import RENTAL, advance
@@ -47,7 +47,7 @@ class ProtectedRefs(GitFixture):
             cmd(code, "validate")
         return branch
 
-    def pending(self, expired=True):
+    def short_approval(self):
         grant = parse(self.main[REVIEW])
         grant["expires"] = NOW + 5
         self.main = {**self.main, REVIEW: encode(grant)}
@@ -56,6 +56,9 @@ class ProtectedRefs(GitFixture):
         self.plan, self.diff, self.after = propose(self.main, self.main, self.auth, self.req)
         self.bundle = self.root / "pending"
         materialize(self.bundle, cli.preview(self.plan, self.diff))
+
+    def pending(self, expired=True):
+        self.short_approval()
         cmd(0, "recheck", "--input", self.bundle)
         self.ci(0, self.after)
         self.install("develop", self.after)
@@ -63,12 +66,36 @@ class ProtectedRefs(GitFixture):
         if expired:
             self.clock.return_value += 10
             self.final(2)
+        return self.authorize_cancel(expired)
+
+    def authorize_cancel(self, expired=True):
         pin = compare.cancellation(compare.snapshot("origin/main"), compare.snapshot("origin/develop"))
         self.auth["cancellation"] = dict(authorized=True, undeployed=True, pin=pin, issued=NOW,
                                          previouslyApproved=True, admittedAt=NOW,
                                          expires=NOW + 60, lease=fingerprint(self.auth["lifecycle"]),
                                          reason="expired" if expired else "revoked")
         return "MoDuTa-Cancel: " + fingerprint(pin)
+
+    def pending_restore(self):
+        self.short_approval()
+        report = self.fail_release()
+        self.bundle = self.root / "pending-restore"
+        cmd(3, "judge", "--input", report, "--out", self.bundle)
+        cmd(0, "recheck", "--input", self.bundle)
+        plan = read(self.bundle / "summary.json")
+        pending = cli.applied(self.after, (self.bundle / "change.patch").read_text())
+        self.ci(0, pending)
+        self.install("develop", pending)
+        self.final(0)
+        self.clock.return_value = NOW + 10
+        self.final(2)
+        trailer = self.authorize_cancel()
+        ticket = self.auth["cancellation"]
+        ticket["failedAttempt"] = plan["failedAttempt"]
+        self.assertEqual(ticket["pin"]["operation"], "restore")
+        self.assertEqual(ticket["pin"]["deploymentId"], plan["id"])
+        self.assertEqual(ticket["pin"]["delta"], plan["delta"])
+        return report, trailer, pending
 
     def fail_release(self):
         self.install("develop", self.after)
@@ -99,6 +126,33 @@ class ProtectedRefs(GitFixture):
 
 
 class Promotion(ProtectedRefs):
+    def test_expired_pending_restore_cancel_then_renew_and_verify(self):
+        report, trailer, pending = self.pending_restore()
+        failure = copy.deepcopy(self.auth["history"][WEB][-1])
+        ticket = self.auth["cancellation"]
+        for change in ({"consumed": [*self.auth["consumed"], ticket["pin"]["deploymentId"]]},
+                       {"cancellation": dict(ticket, failedAttempt=["wrong"])},
+                       {"cancellation": dict(ticket, undeployed=False)}):
+            with patch.object(cli, "authority", return_value={**self.auth, **change}):
+                cmd(2, "cancel")
+        cancel = self.root / "cancel"
+        cmd(0, "cancel", "--out", cancel)
+        self.assertEqual(cli.applied(pending, (cancel / "change.patch").read_text()), self.after)
+        self.ci(2, {**self.after, "docs/unrelated.md": "extra"}, trailer)
+        branch = self.ci(0, self.after, trailer)
+        cmd(0, "cancel", "--input", cancel, "--candidate", branch)
+        self.install("develop", self.after)
+        self.assertEqual(self.auth["history"][WEB][-1], failure)
+        grant = parse(self.after[REVIEW])
+        grant.update(issued=NOW + 10, expires=NOW + 600)
+        renewed = {**self.after, REVIEW: encode(grant)}
+        self.ci(0, renewed)
+        self.install("develop", renewed)
+        self.install("main", renewed)
+        self.auth["renewal"] = dict(pin=failure_pin(self.auth, failure), approvalOnly=True,
+                                    authorized=True, issued=NOW + 10, expires=NOW + 100)
+        self.recover_web(report)
+
     def test_missing_wrong_or_unrelated_inverse_rejected_at_all_three_gates(self):
         for field in ("empty", "next", "delta", "forward"):
             grant = parse(self.main[REVIEW])
@@ -167,6 +221,63 @@ class Promotion(ProtectedRefs):
         self.assertIn("verified", cmd(0, "judge", "--input", path))
         self.assertEqual(current["head"], sha)
         self.assertEqual(current["history"][WEB][0], failure)
+
+    def test_expired_first_approval_retry_keeps_original_attempt_and_rechecks_renewal(self):
+        self.short_approval()
+        plan, after = self.first_release()
+        applied = self.install("main", after, refresh=False)
+        self.auth, report = advance(self.auth, plan, after, False, stall=True, head=applied)
+        self.issuer.return_value = self.auth
+        path = self.root / "initial.json"
+        path.write_text(encode(report))
+        failed = self.auth["history"][WEB][-1]
+        ticket = dict(issued=NOW, expires=NOW + 120, reviewed=True, previousTerminated=True,
+                      pin=failure_pin(self.auth, failed), attempt=2)
+        self.auth["manualRetry"] = ticket
+        self.clock.return_value = NOW + 10
+        cmd(2, "retry", "--input", path)
+        grant = parse(after[REVIEW])
+        grant.update(issued=NOW + 10, expires=NOW + 600)
+        renewed = {**after, REVIEW: encode(grant)}
+        self.ci(0, renewed)
+        for files in ({**renewed, "docs/other-change": "extra"}, {**self.main, REVIEW: encode(grant)}, renewed):
+            self.install("develop", files)
+            head = self.install("main", files)
+            pin = failure_pin(self.auth, failed)
+            self.auth["manualRetry"] = dict(ticket, pin=pin)
+            self.auth["renewal"] = dict(pin=pin, approvalOnly=True, authorized=True,
+                                        issued=NOW + 10, expires=NOW + 60)
+            if files != renewed:
+                cmd(2, "retry", "--input", path)
+        self.assertNotEqual(applied, head)
+        for change in ({"manualRetry": ticket}, {"renewal": None},
+                       {"renewal": dict(self.auth["renewal"], authorized=False)},
+                       {"renewal": dict(self.auth["renewal"], expires=NOW + 10)}):
+            with patch.object(cli, "authority", return_value={**self.auth, **change}):
+                cmd(2, "retry", "--input", path)
+        revoked = copy.deepcopy(self.auth)
+        revoked["approved"][WEB]["values"] = []
+        with patch.object(cli, "authority", return_value=revoked):
+            cmd(2, "retry", "--input", path)
+        reviewed = parse(cmd(0, "retry", "--input", path))
+        self.assertEqual((reviewed["appliedRevision"], reviewed["approvalHead"]), (applied, head))
+        retry = manual_retry(renewed, self.auth, report)
+        current, result = advance(self.auth, retry, renewed, False)
+        self.assertEqual((current["head"], result["infra"], result["attempt"]), (head, applied, 2))
+        self.assertEqual(current["history"][WEB][0], failed)
+        self.assertEqual(current["observations"][applied], fingerprint(report))
+        self.assertEqual(current["observations"][applied + "/2"], fingerprint(result))
+        path.write_text(encode(result))
+        self.issuer.return_value = current
+        self.assertIn("verified", cmd(0, "judge", "--input", path))
+        success = current["history"][WEB][-1]
+        current.setdefault("resolutions", {})[attempt_key(failed)] = resolution(current, failed, success)
+        check_open_failures(current)
+        for field, value in (("authorized", False), ("expires", NOW + 10), ("pin", ticket["pin"])):
+            stale = copy.deepcopy(current)
+            stale["history"][WEB][-1]["renewal"][field] = value
+            with patch.object(cli, "authority", return_value=stale):
+                cmd(2, "judge", "--input", path)
 
     def test_expire_cancel_exact_change_then_new_approval_and_promotion(self):
         trailer = self.pending()
@@ -291,6 +402,14 @@ class Promotion(ProtectedRefs):
 
 class DatabaseCancellation(ProtectedRefs):
     service = RENTAL
+
+    def test_pending_restore_cancellation_restores_the_exact_flyway_job(self):
+        _, _, pending = self.pending_restore()
+        self.assertIn(RENTAL[6:], decode(pending)[1])
+        dest = self.root / "cancel"
+        cmd(0, "cancel", "--out", dest)
+        self.assertEqual(cli.applied(pending, (dest / "change.patch").read_text()), self.after)
+        self.assertNotIn(RENTAL[6:], decode(self.after)[1])
 
     def test_undeployed_database_change_keeps_original_job_on_cancellation(self):
         self.pending()

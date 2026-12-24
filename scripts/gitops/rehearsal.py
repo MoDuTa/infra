@@ -368,10 +368,13 @@ def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fr
     head = head or (plan["head"] if number > 1 else fingerprint([auth["head"], plan["id"]])[:40])
     presync = presync or {}
     auth.update(head=head, tree=fingerprint(after))
+    if number > 1:
+        # Retry the original applied revision under the current approval fence.
+        head = plan["retryOf"][1]
     if number == 1:
         auth["consumed"].append(plan["id"])
     for gate in auth["lifecycle"].values():
-        gate.update(revision=head)
+        gate.update(revision=auth["head"])
     key = plan["key"]
     events = auth["history"].setdefault(key, [])
     events.append(record(key, plan["next"], head, len(events) + 1, not (failure or stall or presync), plan["operation"]))
@@ -381,6 +384,8 @@ def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fr
                  delta=plan["delta"], rollbackDelta=plan["rollbackDelta"])
     if number > 1:
         event.update(retryOf=plan["retryOf"], permission=plan["permission"])
+        if "renewal" in plan:
+            event["renewal"] = plan["renewal"]
     if plan["operation"] == "restore":
         event.update(fromFailure=plan["failedAttempt"][1], failedAttempt=plan["failedAttempt"],
                      approvedHistory=plan["approvedHistory"])
@@ -388,7 +393,7 @@ def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fr
             events[-1]["failureEvidence"] = plan["failureEvidence"]
     removed = {r for r, t in TENANTS.items() if auth["lifecycle"][t]["state"] == "RETIRED"}
     stage = auth["startup"]
-    stage["revision"] = head
+    stage["revision"] = auth["head"]
     if key.startswith("image:") and key[6:] in UNITS and key[6:] not in stage["operating"]:
         stage["operating"] = sorted([*stage["operating"], key[6:]])
     total = sum(unit.role not in removed for unit in UNITS.values())

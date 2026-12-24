@@ -54,11 +54,12 @@ python3 scripts/alb_schema.py --fetch
 - `FULL`은 철거 완료 지역을 제외한 모든 단위가 갖춰진 단계다. `firstFull`을 기록하고 이후 부분 기동으로 강등하지 않는다. 웹, 운영 지역별 Rental, Gateway 두 대의 응답을 유지한다. 관리 대상 이미지와 각 단위의 최신 출시 이력, 승인 목록이 일치해야 한다. 철거 기록으로 제외한 단위는 다시 기동하지 않는다.
 - 단계나 이력의 누락·충돌, 기동 대상이나 기존 서비스의 증빙 누락은 종료 코드 2다. 첫 기동 실패에는 이전 정상 버전이 없어 복구 패치를 생성하지 않는다.
 
-#### 첫 기동 실패를 같은 SHA에서 다시 시도할 때
+#### 첫 기동 실패를 원래 적용 SHA에서 다시 시도할 때
 
-1. 검증자는 종료된 최초 실패와 Pod·Job·로그, 원인과 조치, 이전 실행이 더는 진행되지 않음을 확인한다. 적용 SHA·승인·전체 트리·작업 잠금이 그대로이고 이 단위에 성공 이력이 없는 동안만 허용한다. 자동 재시도는 켜지 않는다.
-2. 독립 발급자가 `manualRetry`에 [실패 식별 정보](../scripts/gitops/ledger.py)의 `failure_pin`, 다음 `attempt`, `reviewed=true`, `previousTerminated=true`, 발급·만료 시각을 기록한다. `retry --input 실패관측.json`은 원본 실패와 권한을 다시 대조해 다음 번호만 확인한다. 실제 동기화나 가짜 Git 변경을 만들지 않는다. 운영자가 승인된 전체 동기화를 한 번만 수행한다.
-3. 원래 `deploymentId`·SHA를 유지하고 시도만 증가시킨다. 첫 관측은 SHA, 이후는 `SHA/2`, `SHA/3`처럼 별도 보관한다. `retryOf`와 당시 승인 `permission`, 시각 `observedAt`을 이력에 남긴다. 새 Job UID와 해당 시도의 전체 관측으로 `judge`를 다시 실행한다. 성공하면 검증자가 종결 증빙을 발급한다. 반복 실패 시 새 승인 없이 재시도하지 않는다.
+1. 검증자는 종료된 최초 실패와 Pod·Job·로그, 원인과 조치, 이전 실행이 더는 진행되지 않음을 확인한다. 해당 단위에 성공 이력이 없고 최초 기동 중일 때만 허용한다. 자동 재시도는 켜지 않는다.
+2. 원래 승인이 만료됐다면 승인표만 별도로 갱신하고 `main`과 `develop`의 전체 트리가 일치하는지 확인한다. 원래 적용 SHA와 현재 승인 SHA가 다르면 아래 승인 갱신 절차에 따라 독립 발급자가 최신 실패에 대한 `renewal`을 발급한다. 실행 설정·이미지·작업 번호·스키마 변경이나 승인 철회가 있으면 중단한다.
+3. 독립 발급자가 `manualRetry`에 [실패 식별 정보](../scripts/gitops/ledger.py)의 `failure_pin`, 다음 `attempt`, `reviewed=true`, `previousTerminated=true`, 발급·만료 시각을 기록한다. 재승인 시 두 증빙은 같은 실패 관측과 최신 승인 SHA·트리·잠금에 묶는다. `retry --input 실패관측.json`은 원본 실패와 권한을 다시 대조해 다음 번호만 확인한다. 운영자가 원래 적용 SHA로 승인된 전체 동기화를 한 번만 수행한다.
+4. 원래 `deploymentId`·적용 SHA를 유지하고 시도만 증가시킨다. 첫 관측은 SHA, 이후는 `SHA/2`, `SHA/3`처럼 별도 보관한다. `retryOf`와 당시 승인 `permission`, 재승인한 경우 해당 `renewal`, 시각 `observedAt`과 승인 당시의 `tree`·`lease`를 이력에 남긴다. 새 Job UID와 해당 시도의 전체 관측으로 `judge`를 다시 실행한다. 성공하면 검증자가 종결 증빙을 발급한다. 반복 실패 시 최신 실패에 대한 새 승인 없이 재시도하지 않는다.
 
 ### 첫 경로와 공통 설정의 정상 이력
 
@@ -88,6 +89,10 @@ python3 scripts/alb_schema.py --fetch
 최종 검사는 저장소 밖에서 요청과 패치를 재구성해 렌더링한다. `summary.json`, `change.patch`, 파일별 차이, 직전 정상값·복구 승인, 발행 증빙, 만료·회수, 작업 번호·잠금을 대조한다. GitOps 경로 밖의 변경과 파일 추가·삭제, 실행 비트, 심볼릭 링크도 검사한다. 커밋 SHA가 서로 달라도 트리는 같을 수 있다. 판정 직전 참조나 증빙이 바뀌면 중단한다. `develop`에 다시 적용하거나 사전 검사·`--lab`으로 대체하지 않는다. 관련 없는 변경은 먼저 분리한다.
 
 ### 승격 전에 만료 또는 철회된 변경 취소
+
+일반 배포와 복구 모두 `develop`에만 반영된 미실행 변경을 대상으로 한다. `pin.operation`과 `pin.deploymentId`는 실제 요청을 가리킨다. 일반 배포는 `deploy`와 `delta`, 복구는 `restore`와 `rollback.delta`를 사용한다. 복구 취소 시 발급자는 `cancellation.failedAttempt`에 원래 실패한 배포의 [식별자](../scripts/gitops/ledger.py)인 `[deploymentId, 적용 SHA, attempt]`를 기록한다. 이미 소비되거나 실행된 복구 요청은 취소할 수 없다.
+
+복구 변경을 취소하면 실패한 배포의 `main` 트리로 `develop`만 되돌아간다. 이때 DB Job 파일도 원래대로 돌아오지만 동기화하거나 실행하지 않는다. 실패 기록은 미해결 상태로 보존한다. 승인표만 갱신하고 같은 실패 관측에 대한 `renewal`을 받아 복구 패치를 다시 준비한다. 복구 후 별도 `verify`와 종결 증빙이 필요하다.
 
 1. 정상 승인 당시의 심사 기록과 `develop` 반영 시각을 확보한다. 보호된 `main`과 현재 `develop`의 SHA·전체 트리 해시, 승인표 해시, 대상·단위·경로, 정방향과 정확한 역방향 해시를 [cancellation](../scripts/gitops/compare.py)으로 계산해 고정한다. 실행 후 복구와 달리 DB Job을 포함한 원래 파일을 모두 복원한다.
 2. 신뢰하는 운영 검증자가 실제 승격·동기화·실행·요청 소비가 없었음을 독립 기록에서 확인한다. 쓰기 잠금 아래 발급한 `cancellation`에 위 `pin`, `previouslyApproved=true`, 유효했던 `admittedAt`, `undeployed=true`, `authorized=true`, 작업 잠금 해시 `lease`, `issued`·`expires`, `reason`(`expired` 또는 `revoked`)을 담는다. 철회 시 유효 시간이 남아 있어도 기존 승격을 중단한다. 배포 여부가 불명확하면 취소하지 않는다.

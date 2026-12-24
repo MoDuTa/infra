@@ -14,6 +14,7 @@ from jsonschema import ValidationError
 
 from catalog import ROOT, TENANTS, UNITS, dump, require
 from compare import cancellation, check_cancellation_commit, compare, delta, permit, resolve, snapshot, validate_pr
+from ledger import identity
 from manifests import changed, decode, materialize, platform, render, resources, validate_argo
 from policy import REVIEW, approved, canonical, encode, fence, fingerprint, fresh, integer, parse, read, regular, revision, subscriber, subscription
 from release import applied, context, git_patch, history_for, judge, leased, manual_retry, propose, replay, require_destinations
@@ -219,7 +220,8 @@ def observation_review(args):
                 and grant["delta"] == plan["delta"], "wrong original approval")
         if subscriber(key[6:]):
             require(subscription(grant, key[6:]) == subscription(auth, key[6:]), "changed retry subscription")
-        result = {"status": "retry reviewed", "attempt": plan["attempt"], "id": plan["id"]}
+        result = {"status": "retry reviewed", "attempt": plan["attempt"], "id": plan["id"],
+                  "appliedRevision": entry["revision"], "approvalHead": head}
     else:
         result, recovery = judge(main, main, auth, data, verify=args.command == "verify",
                                  observe_only=tree != other)
@@ -234,6 +236,11 @@ def observation_review(args):
             and resolve("origin/main") == head and resolve("origin/develop") == tip, "observation inputs moved")
     fresh(auth)
     fresh(data)
+    if args.command == "retry":
+        permit(grant, False)
+        fresh(plan["permission"])
+        if "renewal" in plan:
+            fresh(plan["renewal"])
     return result, bundle
 
 
@@ -258,10 +265,15 @@ def cancel(args):
             and proof["previouslyApproved"] is True, "missing original admission")
     require(proof["reason"] == "revoked" or (proof["reason"] == "expired"
             and integer(public["expires"]) <= time.time()), "approval still valid")
-    old, _ = decode(main)
-    identity = fingerprint([head, pin["key"], "deploy", old.get(pin["key"]), public["next"]])
-    require(identity not in auth["consumed"] and tip not in auth["observations"]
-            and all(event["deploymentId"] != identity and event["revision"] != tip
+    if pin["operation"] == "restore":
+        failure = history_for(auth, pin["key"])[-1]
+        check_application(main, auth, failure)
+        require(failure["action"] == "deploy" and failure["result"] == "failed"
+                and failure["value"] == public["next"] and failure["delta"] == public["delta"]
+                and failure["rollbackDelta"] == pin["delta"] and proof["failedAttempt"] == identity(failure),
+                "wrong failure for pending restore")
+    require(pin["deploymentId"] not in auth["consumed"] and tip not in auth["observations"]
+            and all(event["deploymentId"] != pin["deploymentId"] and event["revision"] != tip
                     for history in auth["history"].values() for event in history), "already deployed")
     patch = git_patch(files, main)
     require(applied(files, patch) == main, "incomplete cancellation")

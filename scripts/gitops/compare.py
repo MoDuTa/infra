@@ -5,6 +5,7 @@ import os
 import subprocess
 
 from catalog import ROOT, UNITS, require
+from ledger import deployment_id
 from manifests import FOLDERS, changed, decode, render, resources
 from policy import REVIEW, approved, canonical, fingerprint, fresh, parse, revision, subscriber, subscription
 from release import impact, rollback_delta
@@ -82,27 +83,32 @@ def change_key(old, new, old_modes, modes):
     return key
 
 
-def forward_contract(before, after, grant, lab):
-    """Static checks shared by admission and the exact cancellation of a pending release."""
+def release_contract(before, after, grant, lab):
+    """Validate the admitted patch without granting permission to run it."""
     key = grant["key"]
     old, old_modes = decode(before, lab)
     new, modes = decode(after, lab)
     require(change_key(old, new, old_modes, modes) == key, "wrong change scope")
-    require(new[key] == grant["next"] and new[key] != old.get(key), "wrong forward release")
-    require(grant["delta"] == fingerprint(delta(before, after)), "wrong forward delta")
-    fallback = None
-    if key in old:
-        fallback = dict(next=old[key], delta=rollback_delta(before, after, key, lab))
-    require(grant["rollback"] == fallback, "wrong rollback approval")
+    restoring = new[key] != grant["next"]
+    scope = grant["rollback"] if restoring else grant
+    require(scope and scope["next"] == new[key] and new[key] != old.get(key)
+            and (not restoring or grant["next"] == old.get(key)), "unapproved forward or fallback version")
+    require(scope["delta"] == fingerprint(delta(before, after)), "wrong release delta")
+    if not restoring:
+        fallback = None
+        if key in old:
+            fallback = dict(next=old[key], delta=rollback_delta(before, after, key, lab))
+        require(grant["rollback"] == fallback, "wrong rollback approval")
     units = impact(before, after, key, lab)
     for uid in units:
         if uid in UNITS:
-            require(uid not in modes, "forward release cannot skip migration")
+            require((uid in modes) == (restoring and UNITS[uid].db), "incorrect migration mode")
             if subscriber(uid):
                 spec = grant["approved"]["image:" + uid]["subscription"]
                 require(spec["target"] == uid and spec["tenants"] == new["subscription:" + uid],
                         "unapproved subscription")
-    return units
+    return dict(units=units, operation="restore" if restoring else "deploy",
+                current=old.get(key), target=scope["next"], delta=scope["delta"])
 
 
 def cancellation(main_snapshot, develop_snapshot):
@@ -113,9 +119,11 @@ def cancellation(main_snapshot, develop_snapshot):
     grant = parse(main[REVIEW])
     paths = changed(tree, other)
     require(paths and paths == changed(main, pending), "unrelated pending changes")
-    units = forward_contract(main, pending, grant, False)
+    contract = release_contract(main, pending, grant, False)
+    request_id = deployment_id(head, grant["key"], contract["operation"], contract["current"], contract["target"])
     return dict(main=head, develop=tip, mainTree=fingerprint(tree), developTree=fingerprint(other),
-                approval=fingerprint(grant), key=grant["key"], units=units, delta=grant["delta"],
+                approval=fingerprint(grant), key=grant["key"], units=contract["units"], operation=contract["operation"],
+                delta=contract["delta"], deploymentId=request_id,
                 inverse=fingerprint(delta(pending, main)), files=paths)
 
 
@@ -146,31 +154,23 @@ def compare(before, after, main, whole_diff, lab=False):
             permit(grant, lab)
         return {"paths": len(actual), "promotion": "approval review only"}
     key = change_key(old, new, old_modes, modes)
-    expected = impact(before, after, key, lab)
     # A request cannot authorize itself. The permit must already exist on protected main.
     require(main and REVIEW in main and main == before, "main/develop must agree for promotion")
     grant = parse(main[REVIEW])
     require(grant and grant["key"] == key and key in new, "prior approval missing")
     permit(grant, lab)
-    restoring = grant["next"] != new[key]
-    if not restoring:
-        forward_contract(before, after, grant, lab)
-    scope = grant["rollback"] if restoring else grant
-    require(scope and scope["next"] == new[key] and (not restoring or grant["next"] == old.get(key)),
-            "unapproved forward or fallback version")
+    expected = release_contract(before, after, grant, lab)["units"]
     for uid in expected:
         if uid in UNITS:
             approved(grant, "image:" + uid, new["image:" + uid], lab)
             if subscriber(uid):
                 require(subscription(grant, uid) == new["subscription:" + uid], "unapproved subscription")
-            if UNITS[uid].db:
-                require((uid in modes) == restoring, "incorrect migration mode")
     for name in changed(old, new):
         if not name.startswith("subscription:"):
             approved(grant, name, new[name], lab)
     actual_delta = delta(main, after)
-    require(set(actual_delta) == set(whole_diff) and REVIEW not in actual_delta
-            and scope["delta"] == fingerprint(actual_delta), "unexpected full-tree release change")
+    require(set(actual_delta) == set(whole_diff) and REVIEW not in actual_delta,
+            "unexpected full-tree release change")
     return {"paths": len(actual), "changed": expected, "promotion": "reviewed diff only"}
 
 

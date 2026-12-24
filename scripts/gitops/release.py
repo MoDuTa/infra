@@ -7,8 +7,8 @@ import tempfile
 from pathlib import Path
 
 from catalog import AI, REGIONAL, ROOT, TENANTS, UNITS, require
-from ledger import (attempt_key, check_attempt, check_binding, check_open_failures, failure_pin,
-                    identity, observation, retry_authorized)
+from ledger import (attempt_key, check_attempt, check_binding, check_open_failures, check_renewal, failure_pin,
+                    deployment_id, identity, observation, retry_authorized)
 from manifests import changed, decode, desired, materialize, render, resources
 from policy import (REVIEW, approved, canonical, fence, fingerprint, fresh, integer, parse,
                     readiness, revision, route, shape, string, subscriber, subscription, DIGEST)
@@ -451,7 +451,7 @@ def propose(main, candidate, auth, request, lab=False, restore=False):
     require(actual == after, "patch did not reconstruct the expected tree")
     impact(main, actual, key, lab)
     operation = "restore" if restore else "deploy"
-    deploy_id = fingerprint([head, key, operation, old, new])
+    deploy_id = deployment_id(head, key, operation, old, new)
     require(deploy_id not in auth["consumed"], "duplicate request")
     result = dict(id=deploy_id, operation=operation, key=key, head=head, current=old, next=new,
                   approvedHistory=healthy["revision"] if restore else None, units=units,
@@ -765,7 +765,7 @@ def manual_retry(main, auth, data, lab=False):
     events = history_for(auth, key)
     failure = events[-1]
     require(key.startswith("image:") and key[6:] in UNITS
-            and auth["startup"]["phase"] == "STARTING" and failure["revision"] == auth["head"]
+            and auth["startup"]["phase"] == "STARTING"
             and not any(e["verified"] for e in events), "not an initial failure")
     check_open_failures(auth, key)
     require(judge(main, main, auth, data, lab, observe_only=True)[0]["status"] == "failed",
@@ -773,7 +773,14 @@ def manual_retry(main, auth, data, lab=False):
     ticket = auth["manualRetry"]
     fresh(ticket)
     number = failure["attempt"] + 1
-    retry_authorized(ticket, failure_pin(auth, failure), number)
-    return dict(id=failure["deploymentId"], head=auth["head"], key=key, attempt=number,
+    pin = failure_pin(auth, failure)
+    retry_authorized(ticket, pin, number)
+    plan = dict(id=failure["deploymentId"], head=auth["head"], key=key, attempt=number,
                 operation="deploy", next=failure["value"], delta=failure["delta"],
                 rollbackDelta=None, retryOf=identity(failure), permission=copy.deepcopy(ticket))
+    if failure["revision"] != auth["head"]:
+        renewal = auth.get("renewal")
+        check_renewal(renewal, pin)
+        fresh(renewal)
+        plan["renewal"] = copy.deepcopy(renewal)
+    return plan

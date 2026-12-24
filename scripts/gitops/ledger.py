@@ -10,6 +10,10 @@ def attempt_key(entry):
     return sha if number == 1 else f"{sha}/{number}"
 
 
+def deployment_id(head, key, operation, current, target):
+    return fingerprint([head, key, operation, current, target])
+
+
 def identity(entry):
     string(entry["deploymentId"], r"[a-f0-9]{64}", "deployment ID")
     return [entry["deploymentId"], entry["revision"], entry["attempt"]]
@@ -27,6 +31,12 @@ def retry_authorized(ticket, pin, number):
             "unapproved manual retry")
 
 
+def check_renewal(renewal, pin):
+    require(isinstance(renewal, dict) and renewal["pin"] == pin
+            and renewal["approvalOnly"] is True and renewal["authorized"] is True,
+            "missing approval renewal")
+
+
 def check_attempt(auth, events, index):
     event = events[index]
     identity(event)
@@ -38,15 +48,24 @@ def check_attempt(auth, events, index):
             "only initial failures may be retried")
     prior = events[index - 1]
     ticket = event["permission"]
-    pin = dict(key=prior["key"], applied=identity(prior), observation=observation(auth, prior),
-               runtime=prior["runtime"], constraints=prior["constraints"], head=prior["revision"],
-               tree=prior["tree"], lease=prior["lease"])
+    pin = attempt_pin(auth, prior, prior["revision"], prior["tree"], prior["lease"])
+    if "renewal" in event:
+        # The applied SHA stays fixed. Only the approval tree and its revision fence may change.
+        renewal = event["renewal"]
+        head = revision(renewal["pin"]["head"])
+        require(head != prior["revision"] and integer(renewal["issued"]) <= integer(event["observedAt"])
+                < integer(renewal["expires"]), "invalid retry renewal window")
+        pin.update(head=head, tree=event["tree"], lease=event["lease"])
+        check_renewal(renewal, pin)
+    else:
+        require("renewal" not in prior and event["lease"] == prior["lease"]
+                and event["tree"] == prior["tree"], "missing retry renewal")
     retry_authorized(ticket, pin, event["attempt"])
     require(integer(ticket["issued"]) <= integer(event["observedAt"]) < integer(ticket["expires"])
             and event["observedAt"] <= auth["issued"], "retry outside its approval window")
     require(event["attempt"] == prior["attempt"] + 1 and prior["action"] == "deploy"
             and all(event[k] == prior[k] for k in ("deploymentId", "revision", "key", "value", "runtime",
-                                                   "lease", "delta", "rollbackDelta", "constraints", "tree"))
+                                                   "delta", "rollbackDelta", "constraints"))
             and event["retryOf"] == identity(prior), "retry is not linked to its failed attempt")
 
 
@@ -63,23 +82,27 @@ def constraints(auth, units):
     return fingerprint([gates, schemas])
 
 
-def failure_pin(auth, event):
+def attempt_pin(auth, event, head, tree, lease):
     return dict(key=event["key"], applied=identity(event), observation=observation(auth, event),
-                runtime=event["runtime"], constraints=event["constraints"], head=auth["head"],
-                tree=auth["tree"], lease=fingerprint(auth["lifecycle"]))
+                runtime=event["runtime"], constraints=event["constraints"], head=head, tree=tree, lease=lease)
+
+
+def failure_pin(auth, event):
+    return attempt_pin(auth, event, auth["head"], auth["tree"], fingerprint(auth["lifecycle"]))
 
 
 def check_binding(files, auth, event, units):
     require(event["runtime"] == runtime(files) and event["constraints"] == constraints(auth, units),
             "applied configuration, observation job or schema changed")
-    if auth["head"] == event["revision"]:
+    approval_head = event["revision"]
+    if event["attempt"] > 1 and "renewal" in event:
+        approval_head = event["renewal"]["pin"]["head"]
+    if auth["head"] == approval_head:
         require(event["lease"] == fingerprint(auth["lifecycle"]) and event["tree"] == auth["tree"],
                 "wrong observation job")
         return
     renewal = auth.get("renewal")
-    require(isinstance(renewal, dict) and renewal["pin"] == failure_pin(auth, event)
-            and renewal["approvalOnly"] is True and renewal["authorized"] is True,
-            "missing approval renewal")
+    check_renewal(renewal, failure_pin(auth, event))
     fresh(renewal)
 
 
