@@ -59,7 +59,26 @@ python3 scripts/alb_schema.py --fetch
 1. 검증자는 종료된 최초 실패와 Pod·Job·로그, 원인과 조치, 이전 실행이 더는 진행되지 않음을 확인한다. 해당 단위에 성공 이력이 없고 최초 기동 중일 때만 허용한다. 자동 재시도는 켜지 않는다.
 2. 원래 승인이 만료됐다면 승인표만 별도로 갱신하고 `main`과 `develop`의 전체 트리가 일치하는지 확인한다. 원래 적용 SHA와 현재 승인 SHA가 다르면 아래 승인 갱신 절차에 따라 독립 발급자가 최신 실패에 대한 `renewal`을 발급한다. 실행 설정·이미지·작업 번호·스키마 변경이나 승인 철회가 있으면 중단한다.
 3. 독립 발급자가 `manualRetry`에 [실패 식별 정보](../scripts/gitops/ledger.py)의 `failure_pin`, 다음 `attempt`, `reviewed=true`, `previousTerminated=true`, 발급·만료 시각을 기록한다. 재승인 시 두 증빙은 같은 실패 관측과 최신 승인 SHA·트리·잠금에 묶는다. `retry --input 실패관측.json`은 원본 실패와 권한을 다시 대조해 다음 번호만 확인한다. 운영자가 원래 적용 SHA로 승인된 전체 동기화를 한 번만 수행한다.
-4. 원래 `deploymentId`·적용 SHA를 유지하고 시도만 증가시킨다. 첫 관측은 SHA, 이후는 `SHA/2`, `SHA/3`처럼 별도 보관한다. `retryOf`와 당시 승인 `permission`, 재승인한 경우 해당 `renewal`, 시각 `observedAt`과 승인 당시의 `tree`·`lease`를 이력에 남긴다. 새 Job UID와 해당 시도의 전체 관측으로 `judge`를 다시 실행한다. 성공하면 검증자가 종결 증빙을 발급한다. 반복 실패 시 최신 실패에 대한 새 승인 없이 재시도하지 않는다.
+4. 원래 `deploymentId`·적용 SHA를 유지하고 시도만 증가시킨다. 첫 관측은 SHA, 이후는 `SHA/2`, `SHA/3`처럼 별도 보관한다. `retryOf`와 당시 승인 `permission`, 재승인한 경우 해당 `renewal`, 시각 `observedAt`과 승인 당시의 `tree`·`lease`를 이력에 남긴다. 해당 시도의 전체 관측과 DB 단위의 새 Job UID로 `judge`를 다시 실행한다. 성공하면 검증자가 종결 증빙을 발급한다. 반복 실패 시 최신 실패에 대한 새 승인 없이 재시도하지 않는다.
+
+#### 최초 기동 시 기존 ReplicaSet 재개 판정
+
+최초 기동 중 Pod가 기한 안에 준비되지 않았더라도 그 ReplicaSet(RS)의 Pod가 나중에 정상화될 수 있다. 수동 재시도 승인 시점은 `STARTING`이어야 한다. 실행 후에는 외부 수집기가 남긴 실제 이력에 따라 다음처럼 구분한다.
+
+| 컨트롤러 단계 | 선택 조건 |
+| --- | --- |
+| `PreSync` | Flyway가 실패하거나 시간을 초과해 이번 Sync가 시작되지 않았다. 이번 RS·Pod는 없다. 이 기록을 건너뛰어 더 오래된 RS를 재개할 수 없다. |
+| `Rollout` | 실제 새 RS가 생성됐다. 최초 PreSync 실패 뒤 처음 RS가 생긴 경우도 포함한다. 기존 RS가 있었다면 새 UID와 증가한 세대·rollout revision이 필요하다. |
+| `Resumed` | 성공 이력이 없는 이미지의 승인된 수동 재시도다. 직전 실패가 관측한 RS를 그대로 사용하며 직전과 rollout revision이 같고 세대는 감소하지 않는다. `observedGeneration`은 현재 세대와 일치한다. 배포 동작은 `deploy`를 유지한다. |
+| `Reactivated` | 정상 기동 이후 다른 버전을 거쳐 예전 RS를 일반 배포에서 다시 활성화한다. 세대·rollout revision 진전과 새 Pod 관측이 필요하다. |
+| `Retained` · `Reused` | [기존 RS 복구](#기존-replicaset을-유지한-복구)에서 각각 PreSync 중단 뒤 정상 RS 유지와 롤아웃 실패 뒤 직전 정상 RS 재사용을 뜻한다. |
+
+1. **생성 이력과 관측 보존**　최초 기동 실패와 재개 시도마다 `controllers[단위 ID]`에 적용 SHA, 배포 ID, 시도 번호, 시각, 단계, Job, 구독, RS, Deployment 상태, Pod UID 목록 및 해당 시도의 관측 원본 `report`를 보관한다. 원본 해시를 독립적인 `observations`와 대조한다. 최초 생성 `Rollout`은 하나여야 하며 이후 연속된 재개마다 바로 앞 실패와 `retryOf`·승인·관측을 확인한다. UID, 생성 시각과 원래 revision, 대상·네임스페이스, Deployment 이름과 소유자 UID, 템플릿 해시, 이미지 digest가 일치해야 한다. 원본이 없으면 추정하지 말고 보류한다.
+2. **현재 응답 확인**　재개한 Pod와 각 응답 시도의 `sample`에 `[deploymentId, attempt, issued]`를 기록한다. 살아남은 Pod의 UID를 유지해도 이번에 관측한 사실을 확인해야 한다. 전체 동기화 종료, 정상 상태, 해당 RS 소속 두 Pod의 서로 다른 UID·역할·digest·Ready·응답과 필수 서비스의 응답을 모두 확인한다. Gateway는 두 Pod와 두 번호를 검사한다. 첫 Pod 정체, 이전 응답 재제출, 조회 누락은 정상으로 기록하지 않는다.
+3. **Job과 종료 확인**　DB 단위는 같은 RS여도 시도마다 새 UID의 Flyway PreSync Job이 먼저 성공해야 한다. 대상·네임스페이스·revision·digest와 실행 결과를 대조한다. 비DB 단위에는 Job을 허용하지 않는다. 실패가 반복되면 최신 실패에 새 승인을 받아야 한다. 성공 시에도 독립 검증자가 `resolution`을 등록할 때까지 다음 일반 배포를 보류한다. DB 복구 시 기존 Flyway 억제 규칙은 유지한다.
+4. **첫 정상 기준 확정**　마지막 단위 재개 성공 시에는 이미 `FULL`일 수 있다. 27개 실제 대상과 `firstFull`의 적용 SHA, `firstFullKey`의 시도 번호를 확인한다. 승인표가 갱신돼도 적용 SHA는 유지한다. 재개가 첫 성공이면 아래 기준 이력 발급과 이후 복구에서도 같은 증빙을 확인한다. 과거 승인은 당시 관측 시각으로, 현재 승인과 관측은 현재 유효기간으로 검사한다.
+
+[재개 거절 사례](../scripts/gitops/test_resumed.py)와 [27개 연속 기동](../scripts/gitops/test_sequences.py)은 로컬 모의 시험이다. 외부 증빙 수집기의 실제 연동, 클러스터의 Pod·RS 상태와 Flyway 실행, Gateway 실통신은 운영 승인 후 별도로 확인한다.
 
 ### 첫 경로와 공통 설정의 정상 이력
 

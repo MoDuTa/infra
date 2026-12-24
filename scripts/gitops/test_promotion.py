@@ -222,7 +222,7 @@ class Promotion(ProtectedRefs):
         self.assertEqual(current["head"], sha)
         self.assertEqual(current["history"][WEB][0], failure)
 
-    def test_expired_first_approval_retry_keeps_original_attempt_and_rechecks_renewal(self):
+    def review_renewed_retry(self):
         self.short_approval()
         plan, after = self.first_release()
         applied = self.install("main", after, refresh=False)
@@ -261,8 +261,15 @@ class Promotion(ProtectedRefs):
             cmd(2, "retry", "--input", path)
         reviewed = parse(cmd(0, "retry", "--input", path))
         self.assertEqual((reviewed["appliedRevision"], reviewed["approvalHead"]), (applied, head))
+        return applied, head, path, renewed, report, failed, ticket
+
+    def test_expired_first_approval_retry_keeps_original_attempt_and_rechecks_renewal(self):
+        applied, head, path, renewed, report, failed, ticket = self.review_renewed_retry()
         retry = manual_retry(renewed, self.auth, report)
-        current, result = advance(self.auth, retry, renewed, False)
+        current, result = advance(self.auth, retry, renewed, False, fresh_rs={WEB[6:]})
+        old, new = current["controllers"][WEB[6:]]
+        self.assertEqual(new["phase"], "Rollout")
+        self.assertNotEqual(old["replicaSet"]["uid"], new["replicaSet"]["uid"])
         self.assertEqual((current["head"], result["infra"], result["attempt"]), (head, applied, 2))
         self.assertEqual(current["history"][WEB][0], failed)
         self.assertEqual(current["observations"][applied], fingerprint(report))
@@ -278,6 +285,52 @@ class Promotion(ProtectedRefs):
             stale["history"][WEB][-1]["renewal"][field] = value
             with patch.object(cli, "authority", return_value=stale):
                 cmd(2, "judge", "--input", path)
+
+    def test_renewed_web_resumes_original_rollout_then_unlocks_the_next_service(self):
+        applied, head, path, renewed, report, failed, _ = self.review_renewed_retry()
+        retry = manual_retry(renewed, self.auth, report)
+        self.clock.return_value += 1
+        self.auth, result = advance(self.auth, retry, renewed, False, resume=True)
+        self.issuer.return_value = self.auth
+        old, new = self.auth["controllers"][WEB[6:]]
+        self.assertEqual((old["replicaSet"], old["status"]), (new["replicaSet"], new["status"]))
+        self.assertEqual((new["phase"], new["job"]), ("Resumed", None))
+        self.assertEqual((self.auth["head"], result["infra"]), (head, applied))
+        self.assertEqual(self.auth["history"][WEB][0], failed)
+        cmd(2, "judge", "--input", path)
+        path.write_text(encode(result))
+        self.assertIn("verified", cmd(0, "judge", "--input", path))
+        self.assertEqual(self.auth["observations"][applied], fingerprint(report))
+
+        # Only the external issuer may close the incident after judgment.
+        next_image = decode(self.main)[0][RENTAL]
+        request = dict(head=head, key=RENTAL, current=None, next=next_image,
+                       lease=fingerprint(self.auth["lifecycle"]))
+        path.write_text(encode(request))
+        cmd(2, "prepare", "--input", path)
+        success = self.auth["history"][WEB][-1]
+        self.auth.setdefault("resolutions", {})[attempt_key(failed)] = resolution(self.auth, failed, success)
+        draft = parse(cmd(0, "prepare", "--input", path))
+        grant = parse(renewed[REVIEW])
+        grant.update(key=RENTAL, next=next_image, delta=draft["delta"], rollback=None)
+        baseline = {**renewed, REVIEW: encode(grant)}
+        self.ci(0, baseline)
+        self.install("develop", baseline)
+        next_head = self.install("main", baseline)
+        request.update(head=next_head, lease=fingerprint(self.auth["lifecycle"]))
+        path.write_text(encode(request))
+        self.bundle = self.root / "next"
+        plan = parse(cmd(0, "prepare", "--input", path, "--out", self.bundle))
+        cmd(0, "recheck", "--input", self.bundle)
+        after = cli.applied(baseline, (self.bundle / "change.patch").read_text())
+        self.ci(0, after)
+        self.install("develop", after)
+        self.final(0)
+        sha = self.install("main", after, refresh=False)
+        live, result = advance(self.auth, plan, after, False, head=sha)
+        self.issuer.return_value = live
+        path.write_text(encode(result))
+        self.assertIn("verified", cmd(0, "judge", "--input", path))
 
     def test_expire_cancel_exact_change_then_new_approval_and_promotion(self):
         trailer = self.pending()

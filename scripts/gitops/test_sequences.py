@@ -11,7 +11,7 @@ from ledger import attempt_key, failure_pin, identity
 from manifests import decode, desired, materialize
 from policy import REVIEW, encode, fingerprint, parse, route
 from rehearsal import RENTAL, advance, confirm, history_samples, issue_baselines, options, state
-from release import judge, manual_retry, propose, replay
+from release import history_for, judge, manual_retry, propose, replay
 from test_final import GitObjects
 from test_flyway import template
 from test_operations import GATEWAY, PAYMENT, WEB, observe_again
@@ -29,7 +29,7 @@ def request(files, auth, key, value):
 
 class Sequences(GitObjects):
     def setUp(self):
-        self.enterContext(patch("time.time", return_value=NOW))
+        self.clock = self.enterContext(patch("time.time", return_value=NOW))
         super().setUp()
 
     def commit_files(self, files):
@@ -143,6 +143,89 @@ class Sequences(GitObjects):
             files, auth, report = self.deploy(files, auth, change, failure=True)
             files, auth, report = self.restore(files, auth, report)
             auth = self.verified(files, auth, report, True)
+
+    def test_every_unit_resumes_through_first_full_and_both_configuration_recoveries(self):
+        files, auth, _ = state(initial=True)
+        self.bind_head(files, auth)
+        order = [SEOUL, DAEJEON, *(u for u in UNITS if u not in (SEOUL, DAEJEON))]
+        reports = {}
+        for uid in order:
+            key = "image:" + uid
+            with self.subTest(uid=uid):
+                files, failed, first = self.deploy(files, auth, key, options(key)[0], stall=True)
+                self.assertEqual(failed["startup"]["phase"], "STARTING")
+                previous = failed["history"][key][-1]
+                self.clock.return_value += 1
+                now = self.clock.return_value
+                if uid == order[-1]:
+                    # The last unit crosses into FULL on the original SHA under a different approval HEAD.
+                    grant = parse(files[REVIEW])
+                    grant.update(issued=now, expires=now + 3600)
+                    files = {**files, REVIEW: encode(grant)}
+                    self.bind_head(files, failed)
+                    failed["renewal"] = dict(issued=now, expires=now + 30, authorized=True,
+                                             approvalOnly=True, pin=failure_pin(failed, previous))
+                failed["manualRetry"] = dict(issued=now, expires=now + 30, reviewed=True, previousTerminated=True,
+                                             pin=failure_pin(failed, previous), attempt=2)
+                retry = manual_retry(files, failed, first, True)
+                latest, report = advance(failed, retry, files, False, resume=True)
+                a, b = latest["controllers"][uid]
+                self.assertEqual((a["phase"], b["phase"]), ("Rollout", "Resumed"))
+                self.assertEqual(a, failed["controllers"][uid][0])
+                self.assertEqual(a["replicaSet"], b["replicaSet"])
+                self.assertEqual(a["status"], b["status"])
+                self.assertEqual(b["podUids"][0], a["podUids"][0])
+                if UNITS[uid].db:
+                    self.assertNotEqual(a["job"]["jobUid"], b["job"]["jobUid"])
+                    self.assertEqual((a["job"]["result"], b["job"]["result"]), ("success", "success"))
+                else:
+                    self.assertIsNone(b["job"])
+                self.assertEqual(latest["observations"][attempt_key(previous)], fingerprint(first))
+                auth = self.verified(files, latest, report)
+                reports[uid] = report
+        self.assertEqual((len(reports), len(auth["observations"]), len(auth["resolutions"])), (27, 54, 27))
+        self.assertEqual(auth["startup"]["phase"], "FULL")
+        last = order[-1]
+        applied = reports[last]["infra"]
+        self.assertNotEqual(auth["head"], applied)
+        self.assertEqual(auth["startup"]["firstFull"], applied)
+        self.assertEqual(auth["firstFullKey"], applied + "/2")
+        self.assertIn(last, reports[last]["smoke"])
+        for invalid in (dict(auth, firstFullKey=applied),
+                        dict(auth, startup=dict(auth["startup"], firstFull="1" * 40))):
+            with self.assertRaises(ValueError):
+                judge(files, files, invalid, reports[last], True)
+        # Historical retry permits have expired. The current authority and reports remain fresh.
+        self.clock.return_value += 60
+        with self.assertRaisesRegex(ValueError, "wrong final commissioning"):
+            issue_baselines(files, dict(auth, firstFullKey=applied), reports)
+        auth = issue_baselines(files, auth, reports)
+        self.assertEqual(len(auth["configurationProofs"]), 9)
+        for change in ("route:001", "base:rental-regional"):
+            forged = copy.deepcopy(auth)
+            proof = forged["history"][change][0]["origin"]
+            target = next(iter(proof["units"]))
+            control = forged["controllers"][target][-1]
+            control["status"]["rolloutRevision"] += 1
+            proof["units"][target]["controller"] = fingerprint(control)
+            forged["configurationProofs"][change] = fingerprint(proof)
+            with self.assertRaisesRegex(ValueError, "differs from observation"):
+                history_for(forged, change)
+            for receipt in auth["history"][change][0]["origin"]["units"].values():
+                self.assertEqual(receipt["applied"][-1], 2)
+            files, auth, report = self.deploy(files, auth, change, failure=True)
+            files, auth, report = self.restore(files, auth, report)
+            auth = self.verified(files, auth, report, True)
+            self.assertTrue(all(unit["migration"] is None for unit in report["units"].values()))
+
+        # Web has no route/base origin receipt. Its own recovery must still verify the preceding resume.
+        files, auth, report = self.deploy(files, auth, WEB, failure=True)
+        forged = copy.deepcopy(auth)
+        forged["controllers"][WEB[6:]][-2]["observedAt"] += 1
+        with self.assertRaisesRegex(ValueError, "unconfirmed retry observation"):
+            judge(files, files, forged, report, True)
+        files, auth, report = self.restore(files, auth, report)
+        self.verified(files, auth, report, True)
 
     def test_clean_start_to_first_configuration_failures(self):
         self.startup(False)

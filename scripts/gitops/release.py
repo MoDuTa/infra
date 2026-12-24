@@ -14,6 +14,9 @@ from policy import (REVIEW, approved, canonical, fence, fingerprint, fresh, inte
                     readiness, revision, route, shape, string, subscriber, subscription, DIGEST)
 
 
+SERVICE_PROBES = {"central/admin-web": "web", **{role + "/rental-regional": role for role in TENANTS}}
+
+
 def targets(key):
     kind, target = key.split(":", 1)
     if kind == "route":
@@ -93,7 +96,16 @@ def first_success(auth, uid):
     log = controller_log(auth, uid)
     for event, item in zip(events[:first["seq"]], log[:first["seq"]], strict=True):
         require(matches_event(item, event), "ambiguous commissioning attempt")
-    return first, log[first["seq"] - 1]
+    prefix = log[:first["seq"]]
+    control = prefix[-1]
+    if control["phase"] == "Resumed":
+        check_resumed(auth, uid, first, prefix)
+    else:
+        require(control["phase"] == "Rollout", "unverified initial workload")
+        if first["attempt"] > 1:
+            require(creation(auth, uid, prefix, control["replicaSet"]) == control,
+                    "retry did not create the claimed ReplicaSet")
+    return first, control
 
 
 def check_baseline(auth, key, event):
@@ -114,7 +126,7 @@ def check_baseline(auth, key, event):
         first, control = first_success(auth, uid)
         sha = first["revision"]
         require(first["verified"] and first["action"] == "deploy" and matches_event(control, first)
-                and control["phase"] == "Rollout" and control["observedAt"] <= proof["issued"]
+                and control["observedAt"] <= proof["issued"]
                 and source["applied"] == identity(first)
                 and source["revision"] == sha and source["controller"] == fingerprint(control)
                 and source["observation"] == auth["observations"].get(attempt_key(first))
@@ -238,15 +250,77 @@ def check_identity(uid, rs, docs, digest, issued, previous_subscription=None):
 
 
 def creation(auth, uid, log, rs):
-    matches = [item for item in log if item["phase"] == "Rollout" and item["replicaSet"] == rs
-               and item["revision"] == rs["revision"]]
-    require(len(matches) == 1, "unknown ReplicaSet creation")
+    matches = [item for item in log if item["phase"] == "Rollout" and item["replicaSet"]
+               and item["replicaSet"]["uid"] == rs["uid"]]
+    require(len(matches) == 1 and matches[0]["replicaSet"] == rs and matches[0]["revision"] == rs["revision"],
+            "unknown ReplicaSet creation")
     source = matches[0]
     events = history_for(auth, source["key"])
     require(any(matches_event(source, e) for e in events)
             and rs["createdAt"] <= source["observedAt"], "unknown ReplicaSet creation")
     observation(auth, source)
     return source
+
+
+def check_retry_report(auth, uid, event, item):
+    """Reconcile archived evidence at observation time, not against a later approval HEAD."""
+    report = item.get("report")
+    require(isinstance(report, dict) and fingerprint(report) == observation(auth, event)
+            and all(report[k] == event[k] for k in ("key", "value", "lease"))
+            and [report["deploymentId"], report["infra"], integer(report["attempt"], 1)] == identity(event)
+            and event["observedAt"] == item["observedAt"] == integer(report["issued"]) < integer(report["expires"])
+            and set(report["units"]) == {uid}, "unconfirmed retry observation")
+    observed = report["units"][uid]
+    rs = item["replicaSet"]
+    status = item["status"]
+    require(rs == {k: v for k, v in observed["replicaSet"].items() if k not in ("ready", "desired")}
+            and rs["owner"] == observed["deploymentUid"] and rs["revision"] == event["revision"]
+            and canonical(status) == canonical(observed["deployment"]) and status["failedReplicaSet"] is None
+            and integer(status["observedGeneration"], 1) == integer(status["generation"], 1)
+            and sorted(item["podUids"]) == sorted(p["uid"] for p in observed["pods"])
+            and item["job"] == observed["migration"], "retry controller differs from observation")
+    healthy = rollout(uid, observed, {event["key"]: event["value"]}, set(), event["revision"])
+    if item["phase"] == "Resumed":
+        sample = [event["deploymentId"], event["attempt"], item["observedAt"]]
+        checks = report["smoke"]
+        probes = [p for k, p in checks.items() if k != "gatewayUnavailable"]
+        require(all(canonical(p.get("sample")) == canonical(sample) for p in observed["pods"] + probes),
+                "stale retry response")
+        if event["verified"]:
+            names = ("gateway-1", "gateway-2") if uid == "central/gateway" else (SERVICE_PROBES.get(uid, uid),)
+            require(healthy and all(p.get("ok") is True and p["infra"] == event["revision"] for p in checks.values())
+                    and all(name in checks and checks[name]["podUid"] in item["podUids"] for name in names)
+                    and len({checks[name]["podUid"] for name in names}) == len(names),
+                    "unhealthy resumed workload")
+
+
+def check_resumed(auth, uid, entry, log):
+    """Accept only a continuous chain from one creation through adjacent failed startup attempts."""
+    key = "image:" + uid
+    events = history_for(auth, key)[:entry["seq"]]
+    require(entry["key"] == key and entry["action"] == "deploy" and entry == events[-1]
+            and len(events) == len(log) == entry["attempt"] > 1, "not an initial deployment retry")
+    rs = log[-1]["replicaSet"]
+    require(all(matches_event(item, event) for item, event in zip(log, events, strict=True))
+            and log[-2]["phase"] in ("Rollout", "Resumed") and log[-2]["replicaSet"] == rs,
+            "not the immediately preceding ReplicaSet")
+    source = creation(auth, uid, log, rs)
+    start = source["attempt"] - 1
+    require(start < len(log) - 1 and log[start] == source, "missing original startup rollout")
+    for index in range(start, len(log)):
+        item, event = log[index], events[index]
+        require(item["replicaSet"] == rs and item["subscription"] == source["subscription"]
+                and item["phase"] == ("Rollout" if index == start else "Resumed"),
+                "not the immediately preceding ReplicaSet")
+        check_retry_report(auth, uid, event, item)
+        if index == start:
+            continue
+        before, now = log[index - 1], item["status"]
+        require(events[index - 1]["result"] == "failed"
+                and before["observedAt"] <= event["permission"]["issued"]
+                and now["generation"] >= before["status"]["generation"]
+                and integer(now["rolloutRevision"], 1) == integer(before["status"]["rolloutRevision"], 1),
+                "invalid resumed rollout")
 
 
 def reactivated(auth, uid, event):
@@ -290,8 +364,12 @@ def recovery_evidence(auth, failed, good, values, rendered, verifying=False):
         require(attempt["phase"] in (("PreSync",) if stopped else ("Rollout", "Reactivated"))
                 and (attempt["replicaSet"] is None) == stopped, "conflicting rollout evidence")
         previous_event = good if prior["key"] == good["key"] else history_for(auth, prior["key"])[-1]
-        require(previous_event["verified"] and matches_event(prior, previous_event)
-                and prior["phase"] in ("Rollout", "Retained", "Reused", "Reactivated"), "unverified controller baseline")
+        require(previous_event["verified"] and matches_event(prior, previous_event), "unverified controller baseline")
+        if prior["phase"] == "Resumed":
+            check_resumed(auth, uid, previous_event, log[:-1])
+        else:
+            require(prior["phase"] in ("Rollout", "Retained", "Reused", "Reactivated"),
+                    "unverified controller baseline")
         rs = prior["replicaSet"]
         creation(auth, uid, log[:-1], rs)
         if not stopped:
@@ -527,9 +605,8 @@ def smoke(data, head, values, auth, running, failed_jobs, retained):
     starting = auth["startup"]["phase"] == "STARTING"
     if "central/gateway" in running:
         require_destinations(values, running, auth if gateway is not None else None)
-    names = {"central/admin-web": "web", **{role + "/rental-regional": role for role in TENANTS}}
-    probes = {names.get(uid, uid): uid for uid in running
-              if uid != "central/gateway" and (starting or uid in names or uid in retained)}
+    probes = {SERVICE_PROBES.get(uid, uid): uid for uid in running if uid != "central/gateway"
+              and (starting or uid in SERVICE_PROBES or uid in retained)}
     required = set(probes)
     job_evidence = {name for name, uid in probes.items() if uid in failed_jobs}
     central_image = data["key"] == "image:central/gateway" and any(
@@ -634,7 +711,8 @@ def rollout(uid, observed, values, restores, head, retained=None):
         p["role"] == u.role and p["responding"] and p["imageID"] == expected["digest"] for p in pods)
 
 
-def check_controller(auth, uid, entry, observed, docs, digest, issued, reused):
+def check_controller(auth, uid, entry, observed, docs, digest, issued, reused=False):
+    """Return the validated phase so a resumed service still requires a live probe at first FULL."""
     log = controller_log(auth, uid)
     current = log[-1]
     require(matches_event(current, entry) and current["observedAt"] == issued
@@ -647,18 +725,22 @@ def check_controller(auth, uid, entry, observed, docs, digest, issued, reused):
     if rs is None:
         require(current["phase"] == "PreSync" and current["replicaSet"] is None
                 and current["status"] is None, "new rollout not ruled out")
-        return
+        return "PreSync"
     identity = {k: v for k, v in rs.items() if k not in ("ready", "desired")}
     check_identity(uid, identity, docs, digest, issued)
-    phases = ("Retained", "Reused") if entry["action"] == "restore" else ("Reactivated",)
-    require(observed["deploymentUid"] == identity["owner"] and current["replicaSet"] == identity
-            and current["phase"] in (phases if reused else ("Rollout",)),
+    require(observed["deploymentUid"] == identity["owner"] and current["replicaSet"] == identity,
             "untrusted ReplicaSet")
     status = observed["deployment"]
     generation = integer(status["generation"], 1)
     number = integer(status["rolloutRevision"], 1)
     require(integer(status["observedGeneration"], 1) == generation
             and canonical(current["status"]) == canonical(status), "stale Deployment status")
+    if current["phase"] == "Resumed":
+        require(not reused and status["failedReplicaSet"] is None, "conflicting reuse evidence")
+        check_resumed(auth, uid, entry, log)
+        return "Resumed"
+    phases = ("Retained", "Reused") if entry["action"] == "restore" else ("Reactivated",)
+    require(current["phase"] in (phases if reused else ("Rollout",)), "untrusted ReplicaSet")
     last = next((p for p in reversed(log[:-1]) if p["replicaSet"] is not None), None)
     if last:
         before = last["status"]
@@ -683,6 +765,7 @@ def check_controller(auth, uid, entry, observed, docs, digest, issued, reused):
                 "failed ReplicaSet still active or serving")
     else:
         require(status["failedReplicaSet"] is None, "unexpected failed ReplicaSet")
+    return current["phase"]
 
 
 def judge(main, candidate, auth, data, lab=False, verify=False, observe_only=False):
@@ -714,6 +797,9 @@ def judge(main, candidate, auth, data, lab=False, verify=False, observe_only=Fal
     approved(auth, key, values[key], lab)
     context(auth, auth["head"], units, verify, key)
     running = operating(auth, values, key)
+    if entry["attempt"] > 1 and auth["startup"]["phase"] == "FULL":
+        require(running == set(UNITS) and entry["verified"] and auth["startup"]["firstFull"] == head
+                and auth["firstFullKey"] == attempt_key(entry), "not the final startup retry")
     if "central/gateway" in units:
         gateway_routes(auth, values, lab)
     require(set(data["units"]) == set(units), "incomplete observations")
@@ -737,8 +823,10 @@ def judge(main, candidate, auth, data, lab=False, verify=False, observe_only=Fal
                 if reused:
                     retained[uid] = reused
             ok &= rollout(uid, observed, values, restores, head, retained.get(uid))
-            check_controller(auth, uid, entry, observed, rendered[uid], values["image:" + uid]["digest"],
-                             data["issued"], uid in retained)
+            phase = check_controller(auth, uid, entry, observed, rendered[uid], values["image:" + uid]["digest"],
+                                     data["issued"], uid in retained)
+            if phase == "Resumed":
+                retained[uid] = observed["replicaSet"]
             # Only a validated, terminal PreSync failure can replace this unit's probe.
             job = observed["migration"]
             if job is not None and job["result"] in ("failed", "timeout"):

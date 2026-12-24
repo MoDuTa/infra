@@ -4,10 +4,12 @@ import copy
 import time
 
 from catalog import MODEL_KEYS, REGIONAL, TENANTS, UNITS, require
-from ledger import attempt_key, check_open_failures, constraints, identity, observation, resolution, runtime
+from ledger import (attempt_key, check_binding, check_open_failures, constraints, identity, observation,
+                    resolution, runtime)
 from manifests import decode, desired, render
 from policy import ACCOUNT, REGION, approved, fingerprint, fresh, route, subscriber
-from release import check_controller, first_success, history_for, judge, operating, require_destinations, rollout, targets
+from release import (SERVICE_PROBES, check_controller, first_success, history_for, judge, operating,
+                     require_destinations, rollout, targets)
 
 RENTAL = "image:seoul/rental-regional"
 
@@ -125,10 +127,11 @@ def _configuration_records(auth, values, rendered, gateways):
 def issue_baselines(files, auth, reports):
     """Offline issuer rehearsal only. Explicitly certify the first complete installation once."""
     require(auth["environment"] == "simulation" and auth["tree"] == fingerprint(files)
-            and auth["startup"]["firstFull"] == auth["head"] and auth["startup"]["phase"] == "FULL"
+            and auth["startup"]["phase"] == "FULL"
             and set(reports) == set(UNITS), "incomplete first installation")
     revisions = {report["infra"] for report in reports.values()}
-    require(len(revisions) == len(UNITS) and auth["head"] in revisions
+    completed = auth["startup"]["firstFull"]
+    require(len(revisions) == len(UNITS) and completed in revisions
             and set(auth["controllers"]) == set(UNITS), "ambiguous installation history")
     check_open_failures(auth)
     issued = copy.deepcopy(auth)
@@ -144,6 +147,12 @@ def issue_baselines(files, auth, reports):
                 and report["key"] == key and report["infra"] == sha and report["value"] == values[key]
                 and report["deploymentId"] == first["deploymentId"] and report["attempt"] == first["attempt"]
                 and observation(issued, first) == fingerprint(report), "missing initial observation")
+        if sha == completed:
+            require(issued["firstFullKey"] == attempt_key(first)
+                    and (sha == issued["head"] or (first["attempt"] > 1 and "renewal" in first
+                                                  and first["renewal"]["pin"]["head"] == issued["head"])),
+                    "wrong final commissioning attempt")
+            check_binding(files, issued, first, [uid])
         fresh(report)
         require(all(probe["infra"] == sha and probe["ok"] is True for probe in report["smoke"].values()),
                 "unhealthy initial smoke")
@@ -151,7 +160,7 @@ def issue_baselines(files, auth, reports):
         observed = report["units"][uid]
         require(rollout(uid, observed, values, restores, sha), "unhealthy initial rollout")
         check_controller(issued, uid, first, observed, rendered[uid], values[key]["digest"],
-                         report["issued"], False)
+                         report["issued"])
     results = reports["central/gateway"]["smoke"]
     gateways = {}
     for name in ("gateway-1", "gateway-2"):
@@ -244,7 +253,8 @@ def history_samples(values, head, pod_uid, failed_tenant):
     return rows
 
 
-def sample(files, key, head, failure, stage, removed, stall, presync, controllers, lab, restoring, fresh_rs, attempt):
+def sample(files, key, head, failure, stage, removed, stall, presync, controllers, lab, restoring,
+           fresh_rs, attempt, resume=False):
     values, restores = decode(files, lab)
     rendered = render(files, lab)
     require(not presync or (not failure and not stall and all(
@@ -252,17 +262,14 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
         for uid, result in presync.items())), "invalid PreSync scenario")
     require(not stall or (not failure and len(targets(key)) == 1 and targets(key)[0] in UNITS),
             "stall requires one workload")
+    require(not resume or (attempt > 1 and key.startswith("image:") and key[6:] in UNITS
+                           and not restoring and not fresh_rs and not presync), "invalid resume scenario")
     now = int(time.time())
     checks = set()
     if stage["phase"] == "FULL":
         checks.update({"web", "seoul", "daejeon"} - removed)
     else:
-        for uid in stage["operating"]:
-            role, service = uid.split("/")
-            if service == "rental-regional":
-                checks.add(role)
-            elif service != "gateway":
-                checks.add("web" if service == "admin-web" else uid)
+        checks.update(SERVICE_PROBES.get(uid, uid) for uid in stage["operating"] if uid != "central/gateway")
     smoke = {name: dict(infra=head, podUid=name + "-uid", ok=True) for name in checks}
     if "image:central/gateway" in values:
         require_destinations(values, stage["operating"])
@@ -281,7 +288,7 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
             continue
         unit = UNITS[uid]
         digest = values["image:" + uid]["digest"]
-        name = {"rental-regional": unit.role, "admin-web": "web"}.get(unit.key, uid)
+        name = SERVICE_PROBES.get(uid, uid)
         migration = None
         if unit.db and uid not in restores:
             migration = job(uid, head, digest, presync.get(uid, "success"))
@@ -303,7 +310,15 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
         number = last["status"]["rolloutRevision"] + 1 if last else 1
         drain = None
         reactivating = False
-        if not restoring and uid not in fresh_rs and attempt == 1:
+        if resume:
+            require(log and log[-1]["replicaSet"] is not None, "previous attempt has no ReplicaSet")
+            identity_rs = copy.deepcopy(log[-1]["replicaSet"])
+            generation = log[-1]["status"]["generation"]
+            number = log[-1]["status"]["rolloutRevision"]
+            if uid != "central/gateway":
+                smoke[name] = dict(infra=head, ok=True)
+                checks.add(name)
+        elif not restoring and uid not in fresh_rs and attempt == 1:
             for old in reversed(log):
                 rs = old["replicaSet"]
                 if old["phase"] == "Rollout" and rs["template"] == identity_rs["template"]:
@@ -362,7 +377,7 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
     return data
 
 
-def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fresh_rs=()):
+def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fresh_rs=(), resume=False):
     auth = copy.deepcopy(auth)
     number = plan.get("attempt", 1)
     head = head or (plan["head"] if number > 1 else fingerprint([auth["head"], plan["id"]])[:40])
@@ -401,15 +416,21 @@ def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fr
         auth["firstFullKey"] = attempt_key(event)
         stage.update(phase="FULL", firstFull=head)
     data = sample(after, key, head, failure, stage, removed, stall, presync, auth["controllers"],
-                  auth["environment"] == "simulation", plan["operation"] == "restore", fresh_rs, number)
+                  auth["environment"] == "simulation", plan["operation"] == "restore", fresh_rs, number, resume)
     event["observedAt"] = auth["issued"] = data["issued"]
+    data.update(lease=event["lease"], deploymentId=event["deploymentId"], attempt=number)
+    if resume:
+        # The same Pod may answer again. Collect fresh evidence for this particular attempt.
+        probes = [p for name, p in data["smoke"].items() if name != "gatewayUnavailable"]
+        for probe in data["units"][key[6:]]["pods"] + probes:
+            probe["sample"] = [event["deploymentId"], number, data["issued"]]
     values = decode(after, auth["environment"] == "simulation")[0]
     for uid, observed in data["units"].items():
         if uid in UNITS:
             rs = observed["replicaSet"]
             phase = "PreSync"
             if rs is not None:
-                phase = "Rollout"
+                phase = "Resumed" if resume else "Rollout"
                 if rs["revision"] != head:
                     phase = "Reactivated"
                     if plan["operation"] == "restore":
@@ -419,7 +440,8 @@ def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fr
             log.append(controller(events[-1], phase, observed["migration"], rs, data["issued"],
                                   observed.get("deployment"), [p["uid"] for p in observed["pods"]],
                                   values.get("subscription:" + uid)))
-    data.update(lease=event["lease"], deploymentId=event["deploymentId"], attempt=number)
+            if resume or (event["seq"] == number and not event["verified"] and key == "image:" + uid):
+                log[-1]["report"] = copy.deepcopy(data)
     slot = attempt_key(event)
     require(slot not in auth["observations"], "attempt already recorded")
     auth["observations"][slot] = fingerprint(data)
