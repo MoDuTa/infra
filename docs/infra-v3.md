@@ -160,7 +160,7 @@ GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 �
 
 | 필수 검사 등록 후보 | 검증 범위 | 제한 시간 |
 | --- | --- | --- |
-| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 14개 대상의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
+| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 13개 대상의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
 | `Kubernetes / ALB Validation` | kubectl 1.36.1과 내장 Kustomize 5.8.1로 Controller 3.8.0과 두 Ingress를 렌더링합니다. Kubernetes OpenAPI와 cert-manager 1.22.0 CRD, 권한·웹훅·라우팅을 검사합니다. | 10분 |
 | `GitOps / Validation` | 전체 Git 트리와 Application별 Kustomize 출력, Argo CD 3.6.7 CRD, 승인·승격·복구 회귀를 검사합니다. 필수 등록 여부는 별도 결정입니다. | 10분 |
 
