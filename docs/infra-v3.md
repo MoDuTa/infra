@@ -30,7 +30,8 @@ MoDuTa/infra/
 │       ├── kafka/
 │       ├── ecr/
 │       ├── github-oidc-ecr/
-│       └── s3/
+│       ├── s3/
+│       └── migration-s3/
 ├── kubernetes/
 │   ├── common/
 │   │   ├── admin-web/
@@ -85,6 +86,7 @@ MoDuTa/infra/
 | `kafka/` | [공유 Kafka 전용 EC2](../terraform/modules/kafka/) 1대를 EKS 밖의 첫 워크로드 사설 서브넷에 배치합니다. demo는 암호화 gp3 루트 30GiB에 OS·로그·메타데이터를 함께 보관합니다. 설치와 실제 연동은 승인 후 진행합니다. |
 | `ecr/` | [서비스별 Private ECR](../terraform/modules/ecr/)에 태그 불변성, AES256, 기본 푸시 검사와 선택형 미태그 정리를 설정합니다. SHA 검증은 발행 단계에서 담당합니다. |
 | [`github-oidc-ecr/`](../terraform/modules/github-oidc-ecr/) | 서울 demo에만 연결합니다. 기본 `null`이며 EKS와 독립적입니다. GitHub 공급자 하나를 생성하거나 재사용하고, 저장소별 main 역할에 [별도 승인표](../terraform/environments/demo/github-ecr-approvals/outputs.tf) 범위 안에서 요청한 ECR ARN만 연결합니다. |
+| `migration-s3/` | [이관 원본 전용 S3](../terraform/modules/migration-s3/)의 비공개 버킷과 지자체별 경로를 정의합니다. 환경 연결·IAM 권한 부여·자동 파기는 별도로 진행합니다. |
 | `s3/` | [모델 전용 S3](../terraform/modules/s3/)의 접근 차단·HTTPS·암호화·버전 관리와 모델별 URI를 구성합니다. 백엔드 버킷과 분리하며 Terraform으로 파일을 올리지 않습니다. |
 
 **승인 후 연결 순서** — demo 네트워크·권한과 EKS를 준비하고 cert-manager, Controller와 웹훅 TLS를 확인합니다. 대상 Service를 준비하고 두 Ingress에 같은 ALB 전용 SG와 두 워크로드 서브넷을 지정합니다. [등록 준비 조건](../kubernetes/ingress/README.md)에 따라 대상 그룹 연결을 확인한 뒤 애플리케이션 Pod를 시작합니다. Controller가 ALB·리스너·대상 그룹을 관리합니다. ALB의 수신은 기본 차단합니다. 후속 VPC Origin 연결 시 승인된 출발지에 한해 전용 SG를 변경합니다.
@@ -158,7 +160,7 @@ GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 �
 
 | 필수 검사 등록 후보 | 검증 범위 | 제한 시간 |
 | --- | --- | --- |
-| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 13개 대상의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
+| `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 주소 계산·노드 접근 정책과 모듈 11개·환경 2개의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
 | `Kubernetes / ALB Validation` | kubectl 1.36.1과 내장 Kustomize 5.8.1로 Controller 3.8.0과 두 Ingress를 렌더링합니다. Kubernetes OpenAPI와 cert-manager 1.22.0 CRD, 권한·웹훅·라우팅을 검사합니다. | 10분 |
 
 두 작업은 각각 Ubuntu 24.04 x64에서 Python 3.11을 사용하며 한쪽이 실패해도 다른 쪽은 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
