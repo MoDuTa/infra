@@ -54,6 +54,15 @@ python3 scripts/alb_schema.py --fetch
 - `FULL`은 철거 완료 지역을 제외한 모든 단위가 갖춰진 단계다. `firstFull`을 기록하고 이후 부분 기동으로 강등하지 않는다. 웹, 운영 지역별 Rental, Gateway 두 대의 응답을 유지한다. 관리 대상 이미지와 각 단위의 최신 출시 이력, 승인 목록이 일치해야 한다. 철거 기록으로 제외한 단위는 다시 기동하지 않는다.
 - 단계나 이력의 누락·충돌, 기동 대상이나 기존 서비스의 증빙 누락은 종료 코드 2다. 첫 기동 실패에는 이전 정상 버전이 없어 복구 패치를 생성하지 않는다.
 
+### 첫 경로와 공통 설정의 정상 이력
+
+1. 독립 운영 검증자는 기동 전 승인한 원본 `initialRoutes`와 `initialBases`를 보관한다. Gateway 최초 적용 때 두 Pod에서 번호별 실제 조회를 확인한다. 각 지역 서비스는 해당 이미지 적용 시점의 종료 유예 시간과 Job 성공을 기록한다. 기동 중에는 아직 검증 이력이 없는 설정을 바꿀 수 없다.
+2. 중앙 백엔드 12개, 서울·대전 각 7개, 관리자 웹 1개의 첫 정상 판정이 모두 끝나면 발급자가 최초 `FULL` 시점에 한 번 대조한다. 단위별 원본 이미지 승인, 실제 적용한 Git SHA, 렌더링한 템플릿, 정상 관측 해시, 컨트롤러와 발행 기록을 확인한다. 기동 도중 다른 버전이 섞이거나 최초 관측이 만료되면 중단한다. Git 기본값·요청자 입력·단계 표시만으로 이력을 만들지 않는다.
+3. 경로 2개와 지역 공통 설정 7개에 각각 `history`의 첫 기록으로 `action=baseline`, `seq=1`, `revision=firstFull`을 발급한다. `origin`에 키와 원본 값, 최초 전체 관측 해시, 발급·만료 시각, 대상별 실제 적용 SHA와 관측·컨트롤러·템플릿 해시를 담는다. 경로는 두 Gateway의 번호별 응답, 공통 설정은 서울과 대전 각각의 적용 초를 함께 묶는다. 발급자는 `configurationProofs[키]`에 원본 증빙 해시를 별도 보관한다. 이 절차로 추가 배포나 Job을 기록하지 않는다.
+4. 준비부터 최종 재검사와 복구 검증까지 매번 최초 이력·발급 근거와 유효 기간을 확인한다. 누락, 다른 대상의 증빙, 중복·재사용, 만료, 한쪽 지역 관측 부족은 코드 2로 보류한다. 발급자가 보존한 원본을 재검증한 뒤 다시 준비한다. 기존 이력에 새 최초 기록을 덧붙이지 않는다. 첫 이미지 실패에는 복구 대상이 없다. 검증한 설정을 처음 바꾸다가 실패했다면 최초 이력을 복구 대상으로 삼을 수 있다.
+
+[빈 상태부터 순차 기동하는 모의 시험](../scripts/gitops/test_startup_history.py)은 매번 준비·재검사·기동·판정 결과를 이어받아 `rehearsal.issue_baselines`를 명시적으로 호출한다. 첫 경로·공통 설정의 개별 변경과 순차 변경, 실패 후 별도 검증까지 확인한다. 이 발급 함수는 모의 환경에서만 작동한다.
+
 ## 발행 확인과 승격
 
 [백엔드](https://github.com/MoDuTa/backend/pull/57), [관리자 웹](https://github.com/MoDuTa/admin-web/pull/11), [AI](https://github.com/MoDuTa/ai-backend/pull/80)의 11차 구현은 각자 빌드·발행을 담당한다. 현재 세 저장소의 승인 계정과 대상 매핑이 비어 있으므로 실제 이미지를 선택할 수 없다. [인프라 승인 절차](../terraform/modules/github-oidc-ecr/README.md)를 먼저 따른다.
@@ -82,7 +91,7 @@ python3 scripts/alb_schema.py --fetch
 | 승인·발행 | `approved`의 키별 허용값 해시·저장소·모듈·목적지·ECR 키, `publications`의 값 해시별 실행·SHA·URI·digest·불변성·가용성·유효 기간 |
 | 운영 준비 | `prepared`의 단위별 네트워크·용량·계정·Secret·이전 등록, `db`의 실측 연결 예산, 보호·접근·전체 동기화·직렬화 보장, `inProgress`와 `consumed` |
 | 상태와 판정 | `lifecycle`의 지자체별 현재 작업·중단·철거 기록, `history`의 대상별 순서·버전·성공/실패·증빙, `observations`의 인프라 SHA별 관측 해시 |
-| DB 배포 실체 | `controllers[단위 ID]`에 전체 동기화 시도 순서대로 보관한 Job과 ReplicaSet 기록. 이미지 변경과 공통 base 변경을 같은 단위의 이력에 이어서 기록한다. |
+| 단위별 배포 실체 | `controllers[단위 ID]`에 전체 동기화 시도별 Job, Deployment 상태, ReplicaSet과 Pod UID, 해당 시 구독 목록을 기록한다. 이미지·경로·공통 설정 변경을 단위별 시간순으로 보관한다. |
 
 모든 해시는 UTF-8 JSON을 키 정렬, 공백 없는 구분자, 비ASCII 문자 그대로 직렬화한 뒤 SHA-256으로 구한다. `tree`는 관리 경로의 파일명→본문 표를 사용한다. 전체 Git 트리 동등성도 별도로 확인한다. 값 복제·임의 편집으로 운영 증빙을 만들지 않는다.
 
@@ -97,7 +106,7 @@ python3 scripts/alb_schema.py --fetch
 
 `judge`의 정상 판정에는 승인된 인프라 SHA, 전체 동기화 종료, `Synced`와 `Healthy`, 필요한 Job의 성공, 새 ReplicaSet 소속 두 Pod의 실제 digest·배치·Ready·응답이 필요하다. [기동 단계](#최초-기동과-전체-운영)에 맞춰 운영 중인 서비스의 응답을 확인하고 Gateway는 서로 다른 Pod UID 두 개를 대조한다. 운영 수집자는 실제 컨테이너 이미지 ID를 승인 매니페스트 digest로 대조한 뒤 기록한다. 관측 누락·진행 중·불명확한 실패는 수동 확인으로 넘긴다.
 
-`STARTING`과 `FULL` 모두 배포·복구로 교체한 서비스의 응답 `podUid`를 해당 단위의 새 ReplicaSet 소속 Pod UID와 대조한다. `web`은 `central/admin-web`, `seoul`은 `seoul/rental-regional`, `daejeon`은 `daejeon/rental-regional`에 대응한다. 구버전·타 서비스·출처 불명의 응답은 보류한다. 변경하지 않은 운영 서비스의 필수 응답은 유지하되 새 ReplicaSet을 요구하지 않는다. `FULL`에서 별도 응답 키가 없는 서비스의 롤아웃 검사도 유지한다.
+`STARTING`과 `FULL` 모두 배포·복구로 교체한 서비스의 응답 `podUid`를 해당 단위의 현재 검증 대상 ReplicaSet 소속 Pod UID와 대조한다. `web`은 `central/admin-web`, `seoul`은 `seoul/rental-regional`, `daejeon`은 `daejeon/rental-regional`에 대응한다. 구버전·타 서비스·출처 불명의 응답은 보류한다. 변경하지 않은 운영 서비스의 필수 응답은 유지하되 새 ReplicaSet을 요구하지 않는다. `FULL`에서 별도 응답 키가 없는 서비스의 롤아웃 검사도 유지한다.
 
 - 종료 코드 0은 요청한 단계의 성공이다. 2는 입력, 승인 또는 안전 조건 미충족이다. 3은 검증된 실패에 대한 복구 후보를 준비했다는 뜻이다. `--out`을 지정할 때만 새 디렉터리에 결과를 쓴다.
 - `judge` 또는 `recover`는 같은 키의 최근 실패와 앞선 마지막 검증 성공을 연결한다. 정상 버전의 현재 가용성·승인, 현재 DB 스키마와의 호환성이 확인돼야 한다. DB 복구에는 구버전 Job을 렌더링에서 제외한다. 이미 실행한 SQL을 되감지 않는다. 최초 배포 실패, 호환 불가, 승인 철회, 이력 불명, 복구 실패는 담당자가 개입한다.
@@ -118,21 +127,33 @@ DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모�
 
 ### 기존 ReplicaSet을 유지한 복구
 
-서울 Rental v1이 정상이고 v2가 PreSync에서 중단되면 v1 복구 커밋에서는 Job이 빠지고 Deployment의 `.spec.template`이 v1과 같다. 이때 기존 ReplicaSet(RS)이 계속 동작할 수 있다. 다음 절차는 `STARTING`과 `FULL`에 모두 적용한다.
+서울 Rental v1의 두 Pod가 계속 응답하는 상태에서 v2 Flyway가 성공해도 첫 v2 Pod가 Ready에 이르지 못할 수 있다. v1으로 복구하면 Kubernetes는 같은 Pod 템플릿의 기존 RS를 다시 선택하고 rollout revision을 올릴 수 있다. 복구 커밋마다 새 RS가 생긴다는 가정은 성립하지 않는다. 다음 기준을 `STARTING`과 `FULL`에서 단위별로 적용한다.
 
-1. **실패와 기존 RS를 분리해 보관한다.** 운영 수집자가 Argo CD 전체 동기화 이력, 보관한 Job, Kubernetes의 Deployment → RS → Pod 소유 참조를 읽어 보호된 외부 기록을 발급한다. `history.evidence`는 키·SHA·출시 값의 해시이므로 RS 실체를 별도로 확인한다. `controllers`의 각 항목에 `key`, `revision`, `evidence`, `observedAt`(관측 `issued`와 같은 Unix 초), `phase`, `job`, `replicaSet`을 기록한다. Job이 없는 복구의 `job`은 null이다. 이력 누락·역순·불명확한 출처는 보류한다. 요청자가 제출한 UID나 재사용 표식으로 대체할 수 없다.
-2. **직전 정상 실체를 확인한다.** `Rollout` 때 RS의 `uid`, `createdAt`(Unix 초), 생성 시 인프라 Git SHA인 `revision`, `target`, `namespace`, `deployment`, 소유 Deployment UID인 `owner`, 승인 `digest`와 `template`을 보존한다. `template`은 실제 Kustomize로 렌더링한 Deployment `.spec.template`의 JSON 해시다. 수집 시 클러스터가 부여한 필드와 해시 라벨을 구분하고 실제 소유·템플릿 일치를 확인한다. Kubernetes의 숫자형 rollout revision을 Git SHA로 쓰지 않는다. 수시로 변하는 `desired`와 `ready`는 현재 관측에서 대조한다.
-3. **DB와 복구 후보를 재확인한다.** 부분 적용 가능성이 있으므로 담당자가 DB 상태와 로그를 확인한다. 비어 있지 않은 `currentSchema`가 `checkedSchema`와 같고 직전 승인 버전이 호환돼야 한다. `failureEvidence`에 실패 관측 해시, 단위별 직전 정상·실패 기록과 스키마, 지자체 작업 ID를 묶어 후보와 복구 이력에 남긴다. `recheck`와 `recheck --final`에서 승인·가용성·잠금·증빙을 다시 확인한다. 미해결 DB 실패를 일반 버전 변경으로 우회하지 않는다.
-4. **복구 커밋에서 새로 관측한다.** 직전 시도가 해당 단위에서 Sync 전에 멈췄고 새 RS가 없다는 독립 기록이 있을 때만 `verify`에서 `Retained`를 허용한다. 현재 `infra`와 단위 `revision`은 복구 Git SHA다. RS는 최초 생성 이력과 직전 정상 실체, 복구 목표 템플릿·digest가 모두 같고 `deploymentUid`가 `owner`와 일치해야 한다. Flyway 성공 뒤 실제 롤아웃이 실패한 경우와 공통 base에서 정상 진행한 다른 단위에는 신규 RS와 현재 SHA 검사를 적용한다.
-5. **현재 응답으로 완료를 판정한다.** 전체 동기화 종료, `Synced`·`Healthy`, 현재 RS 소속의 서로 다른 Pod 두 개와 워커·Ready·실행 digest·개별 응답을 확인한다. 이번 서비스 응답의 `infra`와 `podUid`를 복구 SHA 및 현재 두 Pod와 대조한다. 중간에 Pod가 교체돼도 확인할 수 있다. 유지된 중앙 DB 서비스는 `FULL`에서도 `central/payment`처럼 단위 ID로 서비스 응답을 추가한다. 과거 관측 재사용, 타 서비스 혼입, 복구 Job 재등장이나 복구 실패는 수동 확인으로 넘긴다.
+| 복구 방식 | 직전 시도와 현재 판정 |
+| --- | --- |
+| `Retained` | 해당 DB 단위의 PreSync가 실패·시간 초과로 끝나 Sync가 시작되지 않았다. 동일한 정상 RS와 숫자형 rollout revision을 유지하며 세대가 뒤로 가지 않는다. |
+| `Reused` | 실제 롤아웃 이후 직전 정상 RS를 다시 사용한다. 실패 시도보다 Deployment 세대와 rollout revision이 모두 진전해야 한다. |
+| `Rollout` | 새 RS의 생성 Git SHA가 복구 SHA이고 UID는 해당 단위의 기존 이력에 없다. 세대와 rollout revision도 진전해야 한다. 구독 등으로 정상 버전과 목표 템플릿이 달라지면 이 방식만 허용한다. |
 
-`verify`가 코드 0으로 끝나야 복구 완료다. 타임스탬프 주입, 강제 재시작·Pod 삭제, Flyway `repair`·`clean`을 수행하지 않는다. 다음 승인 이미지의 정상 배포에서는 PreSync Job 한 개와 신규 RS 검사를 다시 적용한다. [회귀 시험](../scripts/gitops/test_flyway.py)은 실제 렌더링과 합성 관측을 쓴다. 수집기 연동, 실제 Job 종료와 RS 유지, 서비스 응답은 운영 승인 후 별도로 실측한다.
+1. **외부 수집자가 매 시도마다 확인한다.** Argo CD 전체 동기화 결과, 보관한 Job, Deployment → RS → Pod의 소유 관계를 읽고 `controllers`에 `key, revision, evidence, observedAt, phase, job, replicaSet, status, podUids, subscription`을 보관한다. `observedAt`은 해당 관측의 `issued`와 같은 Unix 초다. Job이 없으면 null이다. PreSync 중단은 새 RS와 상태가 null이고 새 Pod가 없어야 한다. 이력 누락·역순·중복 Job은 보류한다.
+2. **현재 소유 관계와 최초 생성 기록을 구분한다.** 관측의 `infra`와 단위 `revision`은 복구 Git SHA다. RS의 `revision`은 최초 생성 Git SHA다. RS의 UID·생성 시각·대상·네임스페이스·Deployment 이름과 소유 UID, 승인 digest와 템플릿을 대조한다. 소유 UID는 관측의 `deploymentUid`와 일치해야 한다. 클러스터가 붙인 기본값과 해시 라벨을 구분해 실제 템플릿을 Kustomize의 Deployment `.spec.template`과 대조하고 정규화한 해시를 기록한다. 재사용은 같은 서비스의 최초 생성 이력과 직전 검증 성공 기록이 모두 일치할 때만 허용한다.
+3. **DB 호환성을 지역별로 확인한다.** 복구 후 최종 이미지를 먼저 정한다. `prepared[단위 ID].compatibleWith`는 해당 `image:<단위 ID>` 승인 값의 해시여야 한다. 종료 유예 시간 90초나 공통 설정 전체의 해시는 사용할 수 없다. 서울·대전의 이미지가 같아도 지역별 계정과 스키마를 각각 확인하고 비어 있지 않은 `currentSchema`와 `checkedSchema`를 대조한다. 한쪽은 PreSync에서 중단되고 다른 쪽은 롤아웃을 마칠 수 있다. 각 단위의 복구 방식을 따로 판정한다. 실패 관측, 직전 정상·실패 기록, 복구 이미지와 스키마·구독, 지자체 작업 번호를 `failureEvidence`에 묶어 재검사한다. 미해결 DB 실패를 일반 변경으로 우회하지 않는다.
+4. **복구 시점에 다시 관측한다.** 관측 `deployment`와 독립 기록 `status`에서 `generation`과 `observedGeneration`이 같아야 한다. `rolloutRevision`은 양의 정수다. 롤아웃을 시도했다면 복구 SHA에서 `failedReplicaSet`을 다시 조회한다. 실패 RS의 UID와 소유자, 조회 완료, 목표·실제·Ready 수 모두 0, 잔여 Pod와 트래픽을 받는 대상 모두 없음을 확인한다. 실패 Pod UID는 현재 응답 집합과 겹칠 수 없다. 조회 실패나 일부 조회는 보류한다.
+5. **실제 응답을 확인한다.** 전체 동기화 종료, `Synced`·`Healthy`, 현재 RS 소속의 서로 다른 두 Pod와 배치·Ready·실행 digest·개별 응답을 대조한다. 기존 RS를 쓸 때는 `FULL`에서도 Bike나 결제처럼 별도 응답 키가 없던 대상에 단위 ID로 응답을 추가한다. Pod가 교체돼도 현재 소유권과 응답을 새로 확인해야 한다. 웹과 Gateway 이미지·경로 원복에도 같은 원칙을 적용한다. Gateway는 ConfigMap 참조와 두 Pod의 이력 조회도 대조한다.
+
+별도 `verify`가 코드 0으로 끝나야 복구 완료다. 강제 재시작용 값 추가, Pod 삭제, Flyway `repair`·`clean`을 수행하지 않는다. 다음 정상 이미지 배포는 다시 PreSync Job과 신규 RS를 확인한다. [Flyway 시험](../scripts/gitops/test_flyway.py)과 [복구 시험](../scripts/gitops/test_recovery.py)은 새 RS라고 신고하면서 과거 UID만 끼워 넣는 경우와 독립 증빙을 갖춘 재사용을 분리한다. 실제 수집기·클러스터 동작은 운영 승인 후 확인한다.
 
 ### 철거 완료 후 배포와 복구
 
 직접 변경하는 지자체는 `ACTIVE`이고 철거 기록이 없어야 한다. 지역 이미지·overlay, 양쪽에 영향을 주는 공통 base, 해당 번호의 경로 변경에 같은 규칙을 적용한다. 과거 승인이나 복구로 지역을 되살릴 수 없다. 중단, 진행 중인 철거, 구 작업 번호, 현재 revision 불일치나 모순된 기록은 보류한다.
 
 영향 확인만 필요한 지역은 독립 기록이 `RETIRED`이고 `teardowns`의 마지막 철거 작업이 현재 `jobId`와 같으며 진행 작업이 없을 때만 완료로 인정한다. 기록은 삭제하지 않는다. 서울 철거 후 중앙 웹·결제와 대전 Bike는 서울 Pod 없이 배포·복구할 수 있다. Gateway 이미지 교체·복구와 다른 지역의 경로 변경에는 철거 번호의 중앙 경로 승인과 두 Gateway의 지역 410·중앙 200 증빙이 필수다. 이 경우 첫 Pod 정체만으로 복구 후보를 만들지 않는다.
+
+#### 중앙 소비자 구독 승인
+
+- 중앙 소비자 7종은 각각 보호된 승인표와 외부 승인 기록의 `approved["image:central/<서비스>"].subscription`을 사용한다. `target`은 단위 ID, `tenants`는 중복 없이 정렬한 3자리 문자열 목록이며 `issued`·`expires`를 확인한다. 두 승인과 실제 목록이 일치해야 한다. 외부 수명 주기 기록과 대조해 현재 활성 번호만 모두 허용한다. 누락·만료·타 서비스용 승인·빈 목록이면 해당 변경을 보류한다.
+- 이력 조회를 중앙으로 전환해도 철거 전에는 구독을 유지한다. 서울 철거 후에는 `["002"]`, 대전 철거 후에는 `["001"]`만 허용한다. 과거 경로와 철거 이력은 보존한다. 이전 이미지로 돌아가도 **현재 승인한 번호**를 사용한다. 이전 템플릿과 다르면 기존 RS를 사용할 수 없다.
+- 한 서비스의 승인된 이미지 변경과 함께 [출시 기록](releases.json)의 해당 `tenants`와 그 서비스의 `MODUTA_TENANTS`만 바꾼다. 정방향과 복구 패치를 모두 검토한다. 구독만 바꾸거나 다른 서비스까지 일괄 갱신하는 패치는 지원하지 않는다. 철거 작업자는 해당 소비자의 기존 구독 중지와 서비스별 갱신을 별도로 완료해야 한다. 이 검사가 실행 중인 Pod를 정리하지는 않는다. [양방향 철거 시험](../scripts/gitops/test_subscriptions.py)에서 변경 범위와 원복을 확인한다.
 
 ### Gateway 경로 ConfigMap 보존
 
@@ -152,9 +173,9 @@ DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모�
 
 ### 두 Gateway의 이력 조회 확인
 
-경로 변경·원복은 항상 두 대에서 검사한다. `image:central/gateway` 배포·복구도 승인된 목표 경로 중 한 번호라도 중앙으로 전환됐다면 철거 전부터 두 신규 Pod의 이력 조회 증빙이 필요하다. 모두 지역 경로인 일반 이미지 교체나 다른 서비스의 배포에는 이력 조회 항목을 추가하지 않는다.
+Gateway 최초 기동·복구, 경로 변경·원복, 중앙으로 전환한 번호가 있는 Gateway 이미지 교체에는 두 대의 이력 조회 증빙이 필요하다. 철거 후에는 다른 서비스의 배포·복구에서도 운영 중인 두 Gateway를 확인한다.
 
-[철거 전 조회 전환과 검증](../docs/deployment-decision.md#철거-전-조회-전환과-검증) 및 [원복 순서](../docs/deployment-decision.md#검증-실패와-조회-전환-원복)를 따른다. `route:001`과 `route:002`는 승인된 키의 문자열 번호와 배포·복구 목표의 `history` 주소에서 조회 방향을 결정한다. 각 신규 Gateway별로 `smoke.gateway-1.history`, `smoke.gateway-2.history`에 아래의 독립 요청들을 기록한다.
+[철거 전 조회 전환과 검증](../docs/deployment-decision.md#철거-전-조회-전환과-검증) 및 [원복 순서](../docs/deployment-decision.md#검증-실패와-조회-전환-원복)를 따른다. `route:001`과 `route:002`는 승인된 키의 문자열 번호와 배포·복구 목표의 `history` 주소에서 조회 방향을 결정한다. 각 Gateway별로 `smoke.gateway-1.history`, `smoke.gateway-2.history`에 아래의 독립 요청들을 기록한다.
 
 | 요청 | 중앙 전환 | 지역 원복 |
 | --- | --- | --- |
@@ -163,7 +184,7 @@ DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모�
 
 서울(`001`) 전환 후 대전(`002`)도 전환하면 각 Gateway에서 두 번호 모두 지역 410과 별도 중앙 200을 확인한다. 대전만 원복한 뒤에는 대전 지역 200과 서울 지역 410·중앙 200을 함께 확인한다. 번호는 앞자리 0을 포함한 문자열로 유지한다.
 
-요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. 자동 재전송·리다이렉트와 다른 서비스의 응답은 성공으로 인정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다. 경로 변경과 무관한 배포에 이력 조회 증빙을 요구하지 않는다.
+요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. 자동 재전송·리다이렉트와 다른 서비스의 응답은 성공으로 인정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다.
 
 한 대만 전환되거나 원복되면 철거를 보류한다. 완전한 관측과 독립적인 실패 기록이 모두 있어야 복구 후보를 검토할 수 있다. 한쪽 증빙이 없거나 상충하면 자동 복구도 보류하고 원본과 서비스를 유지한다. 두 대 모두 지역 상세 조회를 회복하기 전에는 중앙 전환 기록을 무효화하지 않는다.
 

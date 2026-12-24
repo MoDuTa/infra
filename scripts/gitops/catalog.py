@@ -131,7 +131,7 @@ def secret(name, source):
     return dict(name=name, valueFrom=dict(secretKeyRef=dict(name=source, key=name)))
 
 
-def pod(u, job=False):
+def pod(u, job=False, subscriptions=None):
     web = u.key == "admin-web"
     name = u.name + ("-flyway" if job else "-app")
     container = dict(name="flyway" if job else u.name, image=u.image,
@@ -162,7 +162,9 @@ def pod(u, job=False):
     if not web:
         values = [env("MODUTA_SERVICE_PORT", "8080"), env("SPRING_FLYWAY_ENABLED", "false")]
         if u.key in SUBSCRIBERS:
-            values.append(env("MODUTA_TENANTS", ",".join(TENANTS.values())))
+            # Disabled sources retain their original inert, unreferenced template.
+            numbers = TENANTS.values() if subscriptions is None else subscriptions
+            values.append(env("MODUTA_TENANTS", ",".join(numbers)))
         if u.db:
             values += [secret("SPRING_DATASOURCE_URL", name),
                        secret("SPRING_DATASOURCE_PASSWORD", name),
@@ -180,8 +182,8 @@ def pod(u, job=False):
     return spec
 
 
-def workload(u, grace=90):
-    spec = pod(u)
+def workload(u, grace=90, subscriptions=None):
+    spec = pod(u, subscriptions=subscriptions)
     spec["terminationGracePeriodSeconds"] = grace
     deployment = dict(apiVersion="apps/v1", kind="Deployment", metadata=dict(name=u.name),
                       spec=dict(replicas=2, revisionHistoryLimit=2, progressDeadlineSeconds=420,

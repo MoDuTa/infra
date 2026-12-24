@@ -32,16 +32,15 @@ def move(files, auth, key, value, failure=False):
     return after, updated, data
 
 
-def retired(key):
+def retired(key, role="seoul"):
     files, auth, req = state(key)
-    values = decode(files, True)[0]
-    values["route:001"] = route("001", True)
-    auth["history"]["route:001"] = [record("route:001", route("001", True), auth["head"], 1, True, "deploy")]
-    files = desired(values)
-    auth["tree"] = fingerprint(files)
-    auth["startup"]["operating"] = [u for u in auth["startup"]["operating"] if not u.startswith("seoul/")]
-    auth["lifecycle"]["001"].update(state="RETIRED", teardowns=["A"])
-    req.update(lease=fingerprint(auth["lifecycle"]), current=values[key])
+    number = {"seoul": "001", "daejeon": "002"}[role]
+    files, auth, data = move(files, auth, "route:" + number, route(number, True))
+    if judge(files, files, auth, data, True)[0]["status"] != "verified":
+        raise AssertionError("history handover failed")
+    auth["startup"]["operating"] = [u for u in auth["startup"]["operating"] if not u.startswith(role + "/")]
+    auth["lifecycle"][number].update(state="RETIRED", teardowns=["A"])
+    req.update(head=auth["head"], lease=fingerprint(auth["lifecycle"]), current=decode(files, True)[0][key])
     return files, auth, req
 
 

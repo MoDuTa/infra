@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from catalog import CENTRAL, MODEL_KEYS, REGIONAL, TENANTS, UNITS, require
+from catalog import CENTRAL, MODEL_KEYS, REGIONAL, SUBSCRIBERS, TENANTS, UNITS, require
 
 SHA = r"[a-f0-9]{40}"
 DIGEST = r"sha256:[a-f0-9]{64}"
@@ -115,10 +115,32 @@ def model(value):
     require(value["path"].endswith("/" + value["version"] + "/"), "model version mismatch")
 
 
+def subscriber(uid):
+    return uid in UNITS and UNITS[uid].role == "central" and UNITS[uid].key in SUBSCRIBERS
+
+
+def subscription(auth, uid):
+    """Read one service's prior grant. Never derive approval from a manifest or request."""
+    grant = auth["approved"]["image:" + uid].get("subscription")
+    require(isinstance(grant, dict) and set(grant) == {"target", "tenants", "issued", "expires"}
+            and grant["target"] == uid, "missing or misdirected subscription grant")
+    fresh(grant)
+    numbers = grant["tenants"]
+    shape("subscription:" + uid, numbers, False)
+    if "lifecycle" in auth:
+        active = sorted(n for n in TENANTS.values() if auth["lifecycle"][n]["state"] == "ACTIVE")
+        require(numbers == active, "stale or incomplete subscription")
+    return numbers
+
+
 def shape(key, value, lab):
     scope, target = key.split(":", 1)
     if scope == "image":
         receipt(target, value, lab)
+    elif scope == "subscription":
+        require(subscriber(target) and isinstance(value, list) and value
+                and all(n in TENANTS.values() for n in value) and value == sorted(set(value)),
+                "invalid subscription")
     elif scope == "route":
         require(target in TENANTS.values() and value in (route(target, False), route(target, True)),
                 "unapproved Gateway address")

@@ -15,7 +15,7 @@ from jsonschema import Draft4Validator
 
 from catalog import (AI, COMPARE, REGIONAL, RELEASES, ROLES, ROOT, ROUTES, TENANTS, UNITS, application,
                      dump, kustomization, project, require, service, source, workload)
-from policy import REVIEW, canonical, encode, parse, regular, shape
+from policy import REVIEW, canonical, encode, parse, regular, shape, subscriber
 
 sys.path.insert(0, str(ROOT / "scripts"))
 from alb_schema import validators, validate_documents  # noqa: E402
@@ -127,8 +127,8 @@ STATIC = contracts()
 
 
 @lru_cache(maxsize=128)
-def pod_text(u, grace):
-    return "---\n".join(dump(x) for x in workload(u, grace))
+def pod_text(u, grace, subscriptions=None):
+    return "---\n".join(dump(x) for x in workload(u, grace, subscriptions))
 
 
 @lru_cache(maxsize=128)
@@ -144,17 +144,23 @@ def desired(values, restores=(), review=None):
         if kind == "image" and target in UNITS:
             mode = "restore" if target in restores else "deploy"
             images[target] = dict(value, mode=mode)
+            if subscriber(target):
+                numbers = values.get("subscription:" + target)
+                shape("subscription:" + target, numbers, False)
+                images[target]["tenants"] = numbers
         elif kind == "route":
             routes[target] = value
         elif kind == "model" or target.startswith("ai/"):
             ai[key] = value
+    require(all(k[13:] in images for k in values if k.startswith("subscription:")), "orphan subscription")
     files[ROUTES] = encode(routes)
     files[RELEASES] = encode(images)
     files[AI] = encode(ai)
     files[REVIEW] = encode(review or {})
     for u in UNITS.values():
         grace = values.get("base:" + u.key, 90)
-        files[u.base + "/runtime/pods.yaml"] = pod_text(u, grace)
+        numbers = images.get(u.id, {}).get("tenants")
+        files[u.base + "/runtime/pods.yaml"] = pod_text(u, grace, tuple(numbers) if numbers else None)
         files[u.source + "/kustomization.yaml"] = dump(source(u, images.get(u.id)))
     return files
 
@@ -168,6 +174,8 @@ def decode(files, lab=False):
         if mode == "restore":
             require(UNITS[uid].db, "only DB units can omit migration on rollback")
             restores.add(uid)
+        if subscriber(uid):
+            values["subscription:" + uid] = item.pop("tenants", None)
         values["image:" + uid] = item
     routes = parse(files[ROUTES])
     if "image:central/gateway" in values:
@@ -257,6 +265,9 @@ def check_unit(u, items, values, restores):
         require(c["image"] == ref, "image tag/digest mismatch")
         variables = {e["name"]: e.get("value") for e in c.get("env", [])}
         require(variables.get("MODUTA_TENANT_ID") == TENANTS.get(u.role), "tenant mismatch")
+        subscriptions = [e["value"] for e in c.get("env", []) if e["name"] == "MODUTA_TENANTS"]
+        expected = [",".join(values["subscription:" + u.id])] if subscriber(u.id) and kind == "Deployment" else []
+        require(subscriptions == expected, "wrong rendered subscription")
         if kind == "Job":
             require(docs[kind]["metadata"]["annotations"]["argocd.argoproj.io/hook"] == "PreSync"
                     and c["command"] == ["java"] and c["args"][-1].endswith(".MigrationApplication")

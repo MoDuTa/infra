@@ -5,8 +5,8 @@ import time
 
 from catalog import MODEL_KEYS, REGIONAL, TENANTS, UNITS, require
 from manifests import decode, desired, render
-from policy import ACCOUNT, REGION, fingerprint, route
-from release import targets
+from policy import ACCOUNT, REGION, approved, fingerprint, fresh, route, subscriber
+from release import check_controller, history_for, operating, rollout, targets
 
 RENTAL = "image:seoul/rental-regional"
 
@@ -55,23 +55,104 @@ def job(uid, head, digest, result):
                 digest=digest, beforeRollout=True, archived=True)
 
 
-def controller(event, phase, migration, rs, observed_at):
+def controller(event, phase, migration, rs, observed_at, status, pods, numbers):
     return dict(key=event["key"], revision=event["revision"], evidence=event["evidence"],
-                observedAt=observed_at, phase=phase, job=copy.deepcopy(migration), replicaSet=copy.deepcopy(rs))
+                observedAt=observed_at, phase=phase, job=copy.deepcopy(migration), replicaSet=copy.deepcopy(rs),
+                status=copy.deepcopy(status), podUids=pods, subscription=numbers)
 
 
 def seed_controllers(auth, files):
+    """An existing installation with a single independently observed inventory snapshot."""
     auth["controllers"] = {}
     if not auth["startup"]["operating"]:
         return
-    rendered = render(files, auth["environment"] == "simulation")
+    lab = auth["environment"] == "simulation"
+    rendered = render(files, lab)
+    values = decode(files, lab)[0]
     for uid in auth["startup"]["operating"]:
-        if UNITS[uid].db:
-            event = auth["history"]["image:" + uid][-1]
-            head, digest = event["revision"], event["value"]["digest"]
-            rs = replica(uid, rendered[uid], head, digest, auth["issued"])
-            auth["controllers"][uid] = [controller(event, "Rollout", job(uid, head, digest, "success"),
-                                                   rs, auth["issued"])]
+        event = auth["history"]["image:" + uid][-1]
+        head, digest = event["revision"], event["value"]["digest"]
+        rs = replica(uid, rendered[uid], head, digest, auth["issued"])
+        migration = job(uid, head, digest, "success") if UNITS[uid].db else None
+        status = dict(generation=1, observedGeneration=1, rolloutRevision=1, failedReplicaSet=None)
+        pods = [rs["uid"] + str(i) for i in range(2)]
+        auth["controllers"][uid] = [controller(event, "Rollout", migration, rs, auth["issued"],
+                                               status, pods, values.get("subscription:" + uid))]
+    auth["observations"][auth["head"]] = fingerprint(auth["controllers"])
+    if lab and auth["startup"]["phase"] == "FULL":
+        pods = auth["controllers"]["central/gateway"][0]["podUids"]
+        rows = {pod: history_samples(values, auth["head"], pod, None) for pod in pods}
+        _configuration_records(auth, values, rendered, rows)
+
+
+def _configuration_records(auth, values, rendered, gateways):
+    """Construct the issuer's configuration receipts from archived controller observations."""
+    require(auth["environment"] == "simulation", "offline issuer only")
+    records = {}
+    for key in ["route:" + n for n in TENANTS.values()] + ["base:" + k for k in REGIONAL]:
+        require(key not in auth["history"] and key not in auth["configurationProofs"],
+                "duplicate configuration baseline")
+        value = values[key]
+        approved(auth, key, value, True)
+        event = record(key, value, auth["startup"]["firstFull"], 1, True, "baseline")
+        units = {}
+        for uid in targets(key):
+            first = auth["controllers"][uid][0]
+            sha = first["revision"]
+            template = next(d for d in rendered[uid] if d["kind"] == "Deployment")["spec"]["template"]
+            source = dict(revision=sha, controller=fingerprint(first), observation=auth["observations"][sha],
+                          template=fingerprint(template))
+            if key.startswith("route:"):
+                source["probes"] = copy.deepcopy(gateways)
+            else:
+                source["grace"] = template["spec"]["terminationGracePeriodSeconds"]
+            units[uid] = source
+        event["origin"] = dict(key=key, value=value, revision=event["revision"], units=units,
+                               firstFullObservation=auth["observations"][event["revision"]],
+                               issued=auth["issued"], expires=auth["expires"])
+        records[key] = [event]
+    auth["history"].update(records)
+    auth["configurationProofs"].update({k: fingerprint(v[0]["origin"]) for k, v in records.items()})
+    for key in records:
+        history_for(auth, key)
+
+
+def issue_baselines(files, auth, reports):
+    """Offline issuer rehearsal only. Explicitly certify the first complete installation once."""
+    require(auth["environment"] == "simulation" and auth["tree"] == fingerprint(files)
+            and auth["startup"]["firstFull"] == auth["head"] and auth["startup"]["phase"] == "FULL"
+            and set(reports) == set(UNITS), "incomplete first installation")
+    revisions = {report["infra"] for report in reports.values()}
+    require(len(revisions) == len(UNITS) and auth["head"] in revisions
+            and set(auth["controllers"]) == set(UNITS), "ambiguous installation history")
+    issued = copy.deepcopy(auth)
+    values, restores = decode(files, True)
+    rendered = render(files, True)
+    require(not restores and operating(issued, values, None) == set(UNITS), "not the original installation")
+    for uid, report in reports.items():
+        key = "image:" + uid
+        events = history_for(issued, key)
+        sha = events[0]["revision"]
+        require(len(events) == len(issued["controllers"][uid]) == 1 and events[0]["verified"]
+                and report["key"] == key and report["infra"] == sha and report["value"] == values[key]
+                and issued["observations"].get(sha) == fingerprint(report), "missing initial observation")
+        fresh(report)
+        require(all(probe["infra"] == sha and probe["ok"] is True for probe in report["smoke"].values()),
+                "unhealthy initial smoke")
+        approved(issued, key, values[key], True)
+        observed = report["units"][uid]
+        require(rollout(uid, observed, values, restores, sha), "unhealthy initial rollout")
+        check_controller(issued, uid, events[0], observed, rendered[uid], values[key]["digest"],
+                         report["issued"], False)
+    results = reports["central/gateway"]["smoke"]
+    gateways = {}
+    for name in ("gateway-1", "gateway-2"):
+        probe = results[name]
+        require(probe["stripCount"] == 1 and probe["tenantMismatch"] == 403 and probe["deviceInternal"] is True,
+                "unverified initial routes")
+        gateways[probe["podUid"]] = probe["history"]
+    _configuration_records(issued, values, rendered, gateways)
+    return issued
 
 
 def state(key=RENTAL, initial=False):
@@ -92,6 +173,10 @@ def state(key=RENTAL, initial=False):
                 stamp = {field: item[field] for field in ("run", "sha", "digest", "uri")}
                 published[fingerprint(item)] = dict(stamp, available=True, immutable=True,
                                                     issued=now, expires=now + 3600)
+        if k.startswith("image:") and subscriber(k[6:]):
+            numbers = list(TENANTS.values())
+            binding["subscription"] = dict(target=k[6:], tenants=numbers, issued=now, expires=now + 3600)
+            values["subscription:" + k[6:]] = list(numbers)
         if k.startswith("model:"):
             models.extend(binding["values"])
         bindings[k] = binding
@@ -107,7 +192,7 @@ def state(key=RENTAL, initial=False):
                              flywaySA=unit.name + "-flyway", flywaySecret=unit.name + "-flyway",
                              directRDS=True, separated=True, archiveEvidence=True, pendingJobs=[],
                              backwardCompatible=True, skipOldMigration=True, currentSchema="db-v2",
-                             checkedSchema="db-v2", compatibleWith=fingerprint(values[key]))
+                             checkedSchema="db-v2", compatibleWith=fingerprint(values["image:" + uid]))
     auth = dict(environment="simulation", tenants=TENANTS, region=REGION, account=ACCOUNT,
                 issued=now, expires=now + 3600, head=head, tree=fingerprint(files), approved=bindings,
                 publications=published, availableModels=models, prepared=prepared, observations={},
@@ -118,10 +203,12 @@ def state(key=RENTAL, initial=False):
                 lifecycle={t: dict(tenantId=t, jobId="A", currentJobId="A", revision=head,
                                    state="ACTIVE", stops=[], teardowns=[], inFlight=[])
                            for t in TENANTS.values()},
+                initialBases={k: 90 for k in REGIONAL}, configurationProofs={},
                 initialRoutes={k: route(k, False) for k in TENANTS.values()},
                 startup=dict(phase="STARTING" if initial else "FULL", revision=head,
                              firstFull=None if initial else head, operating=[] if initial else sorted(UNITS)),
-                history={} if initial else {k: [record(k, v, head, 1, True, "deploy")] for k, v in values.items()})
+                history={} if initial else {k: [record(k, v, head, 1, True, "deploy")] for k, v in values.items()
+                                             if k.startswith(("image:", "model:"))})
     seed_controllers(auth, files)
     req = dict(head=head, key=key, lease=fingerprint(auth["lifecycle"]),
                current=None if initial else values[key], next=options(key)[1])
@@ -148,7 +235,7 @@ def history_samples(values, head, pod_uid, failed_tenant):
     return rows
 
 
-def sample(files, key, head, failure, stage, removed, stall, presync, controllers, lab):
+def sample(files, key, head, failure, stage, removed, stall, presync, controllers, lab, restoring, fresh_rs):
     values, restores = decode(files, lab)
     rendered = render(files, lab)
     require(not presync or (not failure and not stall and all(
@@ -172,6 +259,8 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
         for name in ("gateway-1", "gateway-2"):
             smoke[name] = dict(infra=head, podUid=name + "-uid", ok=True, tenantMismatch=403,
                                stripCount=1, deviceInternal=True)
+            if removed:
+                smoke[name]["history"] = history_samples(values, head, smoke[name]["podUid"], None)
     data = dict(infra=head, issued=now, expires=now + 3600, key=key, value=values[key],
                 units={}, smoke=smoke)
     for uid in targets(key):
@@ -192,14 +281,29 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
                                       query="complete", sync="OutOfSync", health="Healthy",
                                       rollout="not-started", pods=[], migration=migration, replicaSet=None)
             continue
-        identity = dict(uid=fingerprint([head, uid])[:12], revision=head)
-        if unit.db:
-            if uid in restores and controllers[uid][-1]["phase"] == "PreSync":
-                identity = controllers[uid][-2]["replicaSet"]
-                checks.add(name)
-                smoke[name] = dict(infra=head, ok=True)
-            else:
-                identity = replica(uid, rendered[uid], head, digest, now)
+        identity = replica(uid, rendered[uid], head, digest, now)
+        log = controllers.get(uid, [])
+        stopped = restoring and log[-1]["phase"] == "PreSync"
+        last = log[-2] if stopped else log[-1] if log else None
+        generation = last["status"]["generation"] + 1 if last else 1
+        number = last["status"]["rolloutRevision"] + 1 if last else 1
+        drain = None
+        if restoring:
+            prior = log[-2]["replicaSet"]
+            if uid not in fresh_rs and identity["template"] == prior["template"]:
+                identity = prior
+                if stopped:
+                    generation -= 1
+                    number -= 1
+                if uid != "central/gateway":
+                    checks.add(name)
+                    smoke[name] = dict(infra=head, ok=True)
+            if not stopped:
+                failed = log[-1]["replicaSet"]
+                drain = dict(query="complete", infra=head, uid=failed["uid"], owner=failed["owner"],
+                             desired=0, replicas=0, ready=0, pods=[], serving=[])
+        status = dict(generation=generation, observedGeneration=generation,
+                      rolloutRevision=number, failedReplicaSet=drain)
         rs = identity["uid"]
         pods = [dict(uid=rs + str(i), owner=rs, node="worker-" + unit.role,
                      role=unit.role, ready=True, responding=True, imageID=digest) for i in range(2)]
@@ -211,7 +315,7 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
             for index, pod in enumerate(pods, 1):
                 result = smoke["gateway-" + str(index)]
                 result["podUid"] = pod["uid"]
-                if key.startswith("route:") or central:
+                if key.startswith("route:") or central or not log or restoring:
                     failed = key.split(":")[1] if failure and index == 2 else None
                     result["history"] = history_samples(values, head, pod["uid"], failed)
         if failure and not key.startswith("route:"):
@@ -227,12 +331,11 @@ def sample(files, key, head, failure, stage, removed, stall, presync, controller
                                   query="complete", health="Degraded" if stall else "Healthy",
                                   rollout="timeout" if stall else "success", pods=pods, migration=migration,
                                   replicaSet=dict(identity, desired=len(pods), ready=0 if stall else 2))
-        if unit.db:
-            data["units"][uid]["deploymentUid"] = identity["owner"]
+        data["units"][uid].update(deploymentUid=identity["owner"], deployment=status)
     return data
 
 
-def advance(auth, plan, after, failure, stall=False, presync=None, head=None):
+def advance(auth, plan, after, failure, stall=False, presync=None, head=None, fresh_rs=()):
     auth = copy.deepcopy(auth)
     head = head or fingerprint([auth["head"], plan["id"]])[:40]
     presync = presync or {}
@@ -256,17 +359,22 @@ def advance(auth, plan, after, failure, stall=False, presync=None, head=None):
     if stage["firstFull"] is None and len(stage["operating"]) == total:
         stage.update(phase="FULL", firstFull=head)
     data = sample(after, key, head, failure, stage, removed, stall, presync, auth["controllers"],
-                  auth["environment"] == "simulation")
+                  auth["environment"] == "simulation", plan["operation"] == "restore", fresh_rs)
     auth["issued"] = data["issued"]
+    values = decode(after, auth["environment"] == "simulation")[0]
     for uid, observed in data["units"].items():
-        if uid in UNITS and UNITS[uid].db:
+        if uid in UNITS:
             rs = observed["replicaSet"]
             phase = "PreSync"
             if rs is not None:
-                phase = "Rollout" if rs["revision"] == head else "Retained"
+                phase = "Rollout"
+                if rs["revision"] != head:
+                    phase = "Retained" if auth["controllers"][uid][-1]["phase"] == "PreSync" else "Reused"
                 rs = {k: v for k, v in rs.items() if k not in ("desired", "ready")}
             log = auth["controllers"].setdefault(uid, [])
-            log.append(controller(events[-1], phase, observed["migration"], rs, data["issued"]))
+            log.append(controller(events[-1], phase, observed["migration"], rs, data["issued"],
+                                  observed.get("deployment"), [p["uid"] for p in observed["pods"]],
+                                  values.get("subscription:" + uid)))
     data["lease"] = fingerprint(auth["lifecycle"])
     auth["observations"][head] = fingerprint(data)
     return auth, data

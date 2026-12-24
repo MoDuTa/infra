@@ -12,7 +12,7 @@ import cli
 import compare
 import release
 import test_cli
-from manifests import desired, materialize
+from manifests import decode, desired, materialize
 from policy import ACCOUNT, REVIEW, encode, fingerprint, parse, read
 from rehearsal import RENTAL, advance, record, seed_controllers, state
 from release import propose
@@ -36,15 +36,55 @@ def demo(key=WEB):
     auth.update(startup=dict(phase="STARTING", revision=auth["head"], firstFull=None, operating=[key[6:]]))
     auth["prepared"][key[6:]]["compatibleWith"] = versions[0]
     old = {key: request["current"]}
+    if "subscription" in binding:
+        old["subscription:" + key[6:]] = ["001", "002"]
+        auth["lifecycle"]["001"].update(state="RETIRED", teardowns=["A"])
+        binding["subscription"]["tenants"] = ["002"]
+        request["lease"] = fingerprint(auth["lifecycle"])
     files = desired(old)
     seed_controllers(auth, files)
     auth["tree"] = fingerprint(files)
     plan = propose(files, files, auth, request)[0]
+    return grant_for(old, auth, request, plan)
+
+
+def grant_for(old, auth, request, plan):
+    key = request["key"]
     grant = {k: auth[k] for k in ("environment", "region", "tenants", "account", "issued", "expires",
                                   "approved", "publications", "availableModels")}
     grant.update(key=key, next=request["next"], delta=plan["delta"],
                  rollback=dict(next=request["current"], delta=plan["rollbackDelta"]))
     return auth, request, desired(old, review=grant)
+
+
+def configuration_demo(key):
+    # The fake external issuer certifies an existing installation for the non-lab Git adapter.
+    files, auth, request = state(key)
+    old = {k: v for k, v in decode(files, True)[0].items() if not k.startswith(("model:", "image:ai/"))}
+    auth.update(environment="demo", account="1" * 12)
+    for name, image in old.items():
+        if not name.startswith("image:"):
+            continue
+        proof = auth["publications"][fingerprint(image)]
+        image["uri"] = image["uri"].replace(ACCOUNT, auth["account"])
+        stamp = fingerprint(image)
+        auth["approved"][name]["values"] = [stamp]
+        auth["publications"][stamp] = dict(proof, uri=image["uri"])
+        auth["history"][name] = [record(name, image, auth["head"], 1, True, "deploy")]
+        auth["prepared"][name[6:]]["compatibleWith"] = stamp
+    files = desired(old)
+    seed_controllers(auth, files)
+    # Reissue observations and rendered template identities after changing registry.
+    for name in auth["configurationProofs"]:
+        origin = auth["history"][name][0]["origin"]
+        origin["firstFullObservation"] = auth["observations"][auth["head"]]
+        for uid, item in origin["units"].items():
+            first = auth["controllers"][uid][0]
+            item.update(observation=origin["firstFullObservation"], controller=fingerprint(first),
+                        template=first["replicaSet"]["template"])
+        auth["configurationProofs"][name] = fingerprint(origin)
+    auth["tree"] = fingerprint(files)
+    return grant_for(old, auth, request, propose(files, files, auth, request)[0])
 
 
 class FinalReview(unittest.TestCase):
@@ -113,10 +153,38 @@ class FinalReview(unittest.TestCase):
         test_cli.Commands.cmd(2, "prepare", "--input", path)
         test_cli.Commands.cmd(2, "recheck", "--input", self.bundle)
 
+    def test_final_rechecks_live_and_protected_subscription_before_promotion(self):
+        key = "image:central/simulator"
+        self.auth, self.req, before = demo(key)
+        self.issuer.return_value = self.auth
+        self.install("main", before)
+        self.install("develop", before)
+        plan, diff, after = propose(before, before, self.auth, self.req)
+        self.bundle = self.root / "subscriber"
+        materialize(self.bundle, cli.preview(plan, diff))
+        self.install("develop", after)
+        self.final(0)
+        self.auth["approved"][key]["subscription"]["tenants"] = ["001", "002"]
+        self.final()
+
+    def test_first_route_and_base_require_the_issued_origin_at_final_review(self):
+        for key in ("route:001", "base:rental-regional"):
+            self.auth, self.req, before = configuration_demo(key)
+            self.issuer.return_value = self.auth
+            self.install("main", before)
+            plan, diff, after = propose(before, before, self.auth, self.req)
+            self.bundle = self.root / key
+            materialize(self.bundle, cli.preview(plan, diff))
+            self.install("develop", after)
+            self.final(0)
+            del self.auth["configurationProofs"][key]
+            self.final()
+
     def test_approved_restore(self):
-        failed = self.install("main", self.after)
-        self.auth["history"][WEB].append(record(WEB, self.plan["next"], failed, 2, False, "deploy"))
-        req = dict(head=failed, key=WEB, current=self.plan["next"], lease=self.req["lease"])
+        failed = self.install("main", self.after, refresh=False)
+        self.auth, data = advance(self.auth, self.plan, self.after, True, head=failed)
+        self.issuer.return_value = self.auth
+        req = dict(head=failed, key=WEB, current=self.plan["next"], lease=data["lease"])
         back, diff, recovered = propose(self.after, self.after, self.auth, req, restore=True)
         self.assertEqual(back["delta"], self.plan["rollbackDelta"])
         self.bundle = self.root / "restore"

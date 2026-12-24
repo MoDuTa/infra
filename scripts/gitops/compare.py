@@ -6,7 +6,7 @@ import subprocess
 
 from catalog import ROOT, UNITS, require
 from manifests import FOLDERS, changed, decode, render, resources
-from policy import REVIEW, approved, canonical, fingerprint, fresh, parse, revision
+from policy import REVIEW, approved, canonical, fingerprint, fresh, parse, revision, subscriber, subscription
 from release import impact
 
 
@@ -86,6 +86,12 @@ def compare(before, after, main, whole_diff, lab=False):
         return {"paths": len(actual), "promotion": "approval review only"}
     if set(changes) == {"image:central/gateway", "route:001", "route:002"} and "image:central/gateway" not in old:
         changes = ["image:central/gateway"]
+    require(not any(k.startswith("subscription:") for k in changes)
+            or (len(changes) == 2 and changes[0].startswith("image:")), "isolated subscription change")
+    if len(changes) == 2 and changes[0].startswith("image:"):
+        uid = changes[0][6:]
+        if subscriber(uid) and changes[1] == "subscription:" + uid:
+            changes = changes[:1]
     require(len(changes) == 1, "exactly one intended version change")
     key = changes[0]
     require(all("image:" + uid == key or key == "base:" + UNITS[uid].key
@@ -103,10 +109,13 @@ def compare(before, after, main, whole_diff, lab=False):
     for uid in expected:
         if uid in UNITS:
             approved(grant, "image:" + uid, new["image:" + uid], lab)
+            if subscriber(uid):
+                require(subscription(grant, uid) == new["subscription:" + uid], "unapproved subscription")
             if UNITS[uid].db:
                 require((uid in modes) == restoring, "incorrect migration mode")
     for name in changed(old, new):
-        approved(grant, name, new[name], lab)
+        if not name.startswith("subscription:"):
+            approved(grant, name, new[name], lab)
     actual_delta = delta(main, after)
     require(set(actual_delta) == set(whole_diff) and REVIEW not in actual_delta
             and scope["delta"] == fingerprint(actual_delta), "unexpected full-tree release change")

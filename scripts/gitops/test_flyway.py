@@ -20,11 +20,11 @@ def template(files, uid=SEOUL):
     return next(doc for doc in render(files, True)[uid] if doc["kind"] == "Deployment")["spec"]["template"]
 
 
-def restore(files, auth, data):
+def restore(files, auth, data, fresh_rs=()):
     _, (plan, patch, back) = judge(files, files, auth, data, True)
     if replay(files, files, auth, plan, patch, True) != back:
         raise AssertionError("wrong recovery tree")
-    return back, *advance(auth, plan, back, False)
+    return back, *advance(auth, plan, back, False, fresh_rs=fresh_rs)
 
 
 class FlywayReview(unittest.TestCase):
@@ -176,6 +176,9 @@ class FlywayReview(unittest.TestCase):
             old = unit["pods"][0]["uid"]
             unit["pods"][0]["uid"] = "replacement"
             original["smoke"]["seoul"]["podUid"] = "replacement"
+            with self.assertRaisesRegex(ValueError, "controller Pod mismatch"):
+                observe_again(files, auth, original, True)
+            auth["controllers"][SEOUL][-1]["podUids"][0] = "replacement"
             self.assertEqual(observe_again(files, auth, original, True)[0]["status"], "verified")
             for part, change in (("pod", dict(uid=unit["pods"][1]["uid"])), ("pod", dict(owner="other")),
                                  ("pod", dict(ready=False)), ("pod", dict(responding=False)),
@@ -263,7 +266,7 @@ class FlywayReview(unittest.TestCase):
                     self.assertNotEqual(unit["replicaSet"]["uid"], old["uid"])
                     self.assertEqual(judge(after, after, updated, report, True)[0]["status"], "verified")
 
-    def test_post_migration_rollout_failure_never_reuses_old_rs(self):
+    def test_new_rs_recovery_rejects_unproven_reuse_after_rollout_failure(self):
         for full in (False, True):
             before, auth = state()[:2] if full else start(RENTAL)
             files, failed, data = move(before, auth, RENTAL, options(RENTAL)[1], True)
@@ -279,7 +282,7 @@ class FlywayReview(unittest.TestCase):
                 if cause == "response":
                     report["smoke"]["seoul"]["ok"] = False
                 issue(failed, report)
-                back, final, restored = restore(files, failed, report)
+                back, final, restored = restore(files, failed, report, fresh_rs={SEOUL})
                 self.assertEqual(judge(back, back, final, restored, True, True)[0]["status"], "verified")
                 rs = restored["units"][SEOUL]["replicaSet"]
                 self.assertEqual(rs["revision"], restored["infra"])
@@ -288,7 +291,7 @@ class FlywayReview(unittest.TestCase):
                 with self.subTest(full=full, cause=cause), self.assertRaisesRegex(ValueError, "unknown ReplicaSet"):
                     observe_again(back, final, restored, True)
 
-    def test_only_stopped_side_of_shared_base_can_retain_rs(self):
+    def test_shared_base_retention_and_new_rollout_are_independent(self):
         key = "base:rental-regional"
         before, auth, _ = state(key)
         files, failed, data = stopped(before, auth, key, {SEOUL: "timeout"})
@@ -296,7 +299,7 @@ class FlywayReview(unittest.TestCase):
         self.assertEqual(data["units"][DAEJEON[6:]]["migration"]["result"], "success")
         with self.assertRaises(ValueError):
             move(files, failed, RENTAL, options(RENTAL)[1])
-        back, final, restored = restore(files, failed, data)
+        back, final, restored = restore(files, failed, data, fresh_rs={DAEJEON[6:]})
         self.assertEqual(template(before), template(back))
         self.assertEqual(judge(back, back, final, restored, True, True)[0]["status"], "verified")
         for uid, revision in ((SEOUL, auth["head"]), (DAEJEON[6:], restored["infra"])):

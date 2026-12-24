@@ -14,7 +14,7 @@ from jsonschema import ValidationError
 from catalog import ROOT, TENANTS, UNITS, dump, require
 from compare import compare, delta, permit, resolve, snapshot, validate_pr
 from manifests import changed, decode, materialize, platform, render, resources, validate_argo
-from policy import REVIEW, approved, canonical, encode, fence, fingerprint, fresh, parse, read, regular
+from policy import REVIEW, approved, canonical, encode, fence, fingerprint, fresh, parse, read, regular, subscriber, subscription
 from release import context, history_for, judge, leased, propose, replay
 
 AUTHORITY = Path("/private/etc" if sys.platform == "darwin" else "/etc") / "moduta/gitops/authority.json"
@@ -106,6 +106,8 @@ def registration(files, auth, uid, enable, lab):
     if enable:
         context(auth, auth["head"], [uid], uid in restores)
         approved(auth, key, values[key], lab)
+        if subscriber(uid):
+            require(subscription(auth, uid) == values["subscription:" + uid], "stale subscription")
         if unit.key == "gateway":
             for tenant in TENANTS.values():
                 approved(auth, "route:" + tenant, values["route:" + tenant], lab)
@@ -168,6 +170,9 @@ def final_review(path):
         image = "image:" + uid
         approved(current, image, values[image], False)
         approved(grant, image, values[image], False)
+        if subscriber(uid):
+            require(subscription(current, uid) == subscription(grant, uid) == values["subscription:" + uid],
+                    "subscription changed before promotion")
     require(resolve("origin/main") == head and resolve("origin/develop") == tip, "Git refs moved")
     return {"status": "revalidated", "main": head, "develop": tip, "delta": plan["delta"],
             "units": plan["units"]}, {}
