@@ -1,12 +1,12 @@
 # 모두타 Terraform
 
-[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [네트워크](modules/network/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [ALB Controller](modules/alb-controller/) · [노드 접근 정책](modules/node-access/) · [ECR](modules/ecr/) · [GitHub OIDC 발행 역할](modules/github-oidc-ecr/) · [모델 S3](modules/s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
+[폴더 구조 v3](../docs/infra-v3.md) · [구현 체크리스트](../docs/infra-implementation-checklist.md) · [상태 저장소](bootstrap/README.md) · [네트워크](modules/network/README.md) · [IAM](modules/iam/) · [EKS](modules/eks/) · [ALB Controller](modules/alb-controller/) · [노드 접근 정책](modules/node-access/) · [ECR](modules/ecr/) · [GitHub OIDC 발행 역할](modules/github-oidc-ecr/) · [모델 S3](modules/s3/) · [이관 원본 S3](modules/migration-s3/) · [RDS](modules/rds/) · [Redis](modules/redis/) · [Kafka](modules/kafka/)
 
 **AWS 사용 승인 전에는 로컬과 CI에서 계정 연결 없이 정적 검사와 모의 시험만 수행한다.** 2027년 1월 12일 코드 동결은 개발 일정이다. 동결 전인 2026년 12월 29일과 2027년 1월 6일 시험은 조기 사용 계획이며 별도 승인이 필요하다. 서울·대전은 같은 환경의 지자체다. 계정·리전·입력과 S3 상태 설정은 환경별로 분리한다. **개인 AWS 프리티어 계정은 사용하지 않는다.** sandbox는 [로컬 검증 전용](#sandbox-검증-경계)이다. 아래 실제 구축·운영 절차는 승인된 교육기관 계정의 demo에만 적용한다.
 
 | 상태 | 범위 |
 | --- | --- |
-| 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, [Controller 전용 역할과 SG](#demo의-공유-내부-alb-연결), 노드 그룹별 데이터 접근 정책, 운영자 접근 설정, 서비스별 Private ECR, demo의 GitHub OIDC 발행 역할, 모델 전용 S3, RDS와 Redis, Kafka 전용 EC2·암호화 루트 볼륨·SG, 로컬 검사 |
+| 코드 구현 완료 | 환경별 네트워크, IAM 역할 생성·재사용, 공유 EKS, 관리형 워커와 애드온, [Controller 전용 역할과 SG](#demo의-공유-내부-alb-연결), 노드 그룹별 데이터 접근 정책, 운영자 접근 설정, 서비스별 Private ECR, demo의 GitHub OIDC 발행 역할, 모델 전용 S3, 이관 원본 S3 모듈(환경 연결 전), RDS와 Redis, Kafka 전용 EC2·암호화 루트 볼륨·SG, 로컬 검사 |
 | 로컬 검증 완료 | AZ별 NAT와 S3 게이트웨이 엔드포인트의 라우팅 테이블 연결, 공급자 없는 접근 정책, 모의 SG 연결·권한 추가와 회수, 합성 계획의 Kafka 축소·교체 차단, Controller 연결과 Ingress 라우팅 검사 |
 | 팀 협의 대기 | 서비스별 실제 허용 조합과 운영 입력, 네임스페이스·배치 및 인증 방식 |
 | 설계 완료 | 노드 선택 라벨과 Kustomize 연동 기준, HPA·Cluster Autoscaler 관리 범위, 일일 종료·복원 순서, 이미지·모델 발행과 AI 읽기 역할 분리, DB 사용자·세션·호출 제한 운영안 |
@@ -29,9 +29,9 @@ git diff --cached --check
 
 - `--layout-only`는 전체 `terraform fmt -check -recursive -diff terraform`과 공급자 없는 [주소 계산](modules/network/layout/)의 초기화·검증과 주소 계산·AZ 테스트 16건을 실행한다.
 - `--no-provider`는 위 절차에 이어 [노드 접근 정책](modules/node-access/tests/)을 공급자 없이 초기화·검증·시험한다. [EKS 교체](modules/eks/README.md#교체-회귀-검사), [노드 SG 참조](../scripts/test_node_access_changes.py), [RDS](../scripts/test_rds_changes.py)와 [Kafka 변경](../scripts/test_kafka_changes.py)은 합성 계획으로, [Kafka 수신 규칙](../scripts/test_kafka_ingress.py)은 합성 승인표와 SG 조회 결과로 검사한다. 단독 실행 명령은 `python3 -B scripts/test_eks_replacement.py`, `python3 -B scripts/test_node_access_changes.py`, `python3 -B scripts/test_rds_changes.py`, `python3 -B scripts/test_kafka_changes.py`, `python3 -B scripts/test_kafka_ingress.py`다.
-- `check-terraform.sh` 전체 검사는 위 절차를 모두 수행하고 network, iam, eks, alb-controller, ecr, github-oidc-ecr, s3, rds, redis, kafka와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
+- `check-terraform.sh` 전체 검사는 위 절차를 모두 수행하고 network, iam, eks, alb-controller, ecr, github-oidc-ecr, s3, migration-s3, rds, redis, kafka와 두 환경에서 `terraform init -backend=false -input=false -lockfile=readonly`, `terraform validate`, `terraform test`를 차례로 실행한다. 실패한 대상이 있어도 남은 대상을 검사하고 실패 상태를 반환한다.
 - 모듈은 임시 복사본에 demo 잠금 파일을 빌려 쓰고 환경은 각각의 기존 파일을 읽는다. `TF_DATA_DIR`은 대상마다 분리한다. AWS 공급자 `6.25.0`의 첫 설치에는 Terraform Registry나 로컬 미러가 필요하다. AWS 자격 증명과 S3 연결은 필요 없다.
-- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ALB Controller](modules/alb-controller/tests/)·[ECR](modules/ecr/tests/)·[발행 권한](modules/github-oidc-ecr/tests/)·[모델 S3](modules/s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[Kafka](modules/kafka/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN과 저장소별 발행 권한 회수, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결, 스냅샷 회차 변경 전후 DB ID, Kafka EC2·볼륨·SG 출력, 워커 전용 SG 연결과 접근 회수 검사에 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
+- [네트워크](modules/network/tests/)·[IAM](modules/iam/tests/)·[EKS](modules/eks/tests/)·[ALB Controller](modules/alb-controller/tests/)·[ECR](modules/ecr/tests/)·[발행 권한](modules/github-oidc-ecr/tests/)·[모델 S3](modules/s3/tests/)·[이관 원본 S3](modules/migration-s3/tests/)·[RDS](modules/rds/tests/)·[Redis](modules/redis/tests/)·[Kafka](modules/kafka/tests/)·[sandbox](environments/sandbox/tests/)·[demo](environments/demo/tests/)의 `mock_provider "aws"` 테스트는 가상 입력으로 계획을 검사한다. Terraform 1.10에서도 공급자 계산값을 확인할 수 있도록 라우팅 연결 ID, ECR 주소·ARN과 저장소별 발행 권한 회수, S3 리전·HTTP 거부 정책, RDS·Redis 주소와 전용 SG 연결, 스냅샷 회차 변경 전후 DB ID, Kafka EC2·볼륨·SG 출력, 워커 전용 SG 연결과 접근 회수 검사에 모의 공급자의 메모리 안에서 `command = apply`를 사용한다. 실제 AWS 실행 계획, 적용, 삭제는 수행하지 않는다.
 
 ## 이미지와 모델 저장소 활성화
 
