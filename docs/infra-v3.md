@@ -180,7 +180,7 @@ GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 �
 
 ### 코드 동결 전 로컬 검증
 
-Python 3.11 이상과 Docker Compose v2 이상으로 `./scripts/check-kafka-outbox.sh`를 실행합니다. `--unit`은 Docker 없이 계약과 단위 시험만 수행합니다. CI에서는 [전체 연동 시험](../scripts/kafka-outbox/README.md)까지 통과해야 합니다.
+Python 3.11 이상과 Docker Compose v2 이상으로 `./scripts/check-kafka-outbox.sh`를 실행합니다. `--unit`은 Docker 없이 계약과 단위 시험만 수행합니다. CI에서는 [전체 연동 시험](../scripts/kafka-outbox/README.md)까지 통과해야 합니다. 최초 이력과 Outbox의 연결, 대여별 잠금·도난 전환 정정, 실패 토픽 전달과 후속 소비를 검사합니다. 저장한 JSON에서 실제 ACK와 파티션별 커밋 위치도 재검증합니다.
 
 깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 공급자가 없을 때는 `./scripts/check-terraform.sh --no-provider`로 주소 계산, 노드 접근 정책과 Python 회귀 검사를 따로 실행할 수 있습니다. 초기화 시 공급자를 내려받거나 로컬 미러를 사용합니다. [Controller 검사 준비](../kubernetes/controller/README.md)에 따라 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정합니다.
 

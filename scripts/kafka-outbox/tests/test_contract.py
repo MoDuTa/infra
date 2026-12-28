@@ -5,7 +5,7 @@ from datetime import datetime, timedelta
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
-from contract import business_key, eligible, new_id, sample, topic_for, validate
+from contract import business_key, eligible, new_id, sample, theft_pair, topic_for, validate
 
 
 class RideEnded(unittest.TestCase):
@@ -116,18 +116,34 @@ class RideEnded(unittest.TestCase):
         self.payload["endReason"] = "ADMIN_RETURN"
         validate(self.topic, self.key, self.event)
         self.assertFalse(eligible(self.payload))
-        self.payload["endReason"] = "THEFT_CONVERTED"
+        self.event, corrected = theft_pair()
+        self.payload = self.event["payload"]
+        self.key = self.payload["rentalId"]
+        self.payload["returnStationId"] = corrected["payload"]["returnStationId"]
         self.reject()
-        station = self.payload.pop("returnStationId")
+        self.payload.pop("returnStationId")
         validate(self.topic, self.key, self.event)
         self.payload["returnStationId"] = None
         validate(self.topic, self.key, self.event)
         self.assertFalse(eligible(self.payload))
         self.payload["isCorrection"] = True
         self.reject()
-        self.payload.update(endReason="RETURNED", returnStationId=station)
-        validate(self.topic, self.key, self.event)
-        self.assertTrue(eligible(self.payload))
+        validate(self.topic, self.key, corrected)
+        self.assertTrue(eligible(corrected["payload"]))
+
+    def test_conversion_and_terminal_lock_times(self):
+        for late in (False, True):
+            initial, correction = theft_pair(late)
+            left, right = initial["payload"], correction["payload"]
+            for event in (initial, correction):
+                validate(self.topic, left["rentalId"], event)
+            self.assertLess(left["dueAt"], left["endedAt"])
+            self.assertLess(right["endedAt"], left["endedAt"])
+            self.assertEqual(right["endedAt"] > left["dueAt"], late)
+            self.assertEqual(eligible(right), not late)
+            for changes in (dict(endedAt=left["dueAt"]), dict(isLateReturn=False)):
+                with self.assertRaises(ValueError):
+                    validate(self.topic, left["rentalId"], dict(initial, payload=dict(left, **changes)))
 
     def test_fee_revision_does_not_change_ride_key(self):
         initial = business_key(self.event)

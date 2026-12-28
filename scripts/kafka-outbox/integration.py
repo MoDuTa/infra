@@ -9,8 +9,9 @@ import psycopg
 from confluent_kafka import KafkaError, KafkaException, OFFSET_INVALID
 
 import broker
+import races
 import store
-from contract import new_id, sample, topic_for
+from contract import RegionMismatch, new_id, sample, theft_pair, topic_for, validate
 
 
 def check(condition, detail):
@@ -46,6 +47,7 @@ class Probe:
         self.writer = broker.producer()
         self.reader = None
         self.committed = {}
+        self.originals = {}
         stack.callback(self.stop)
 
     def stop(self):
@@ -55,15 +57,18 @@ class Probe:
 
     def trace(self, event):
         return self.case["events"].setdefault(event["eventId"], {
-            "eventId": event["eventId"], "tenantId": event["tenantId"],
+            "event": event, "eventId": event["eventId"], "tenantId": event["tenantId"],
             "eventType": event["eventType"], "expectedTopic": topic_for(event["tenantId"]),
             "rentalId": event["payload"]["rentalId"],
             "isCorrection": event["payload"]["isCorrection"], "outbox": [],
             "publish": [], "receipts": [],
         })
 
+    def snapshot(self, db, event):
+        return store.snapshot(db, event, self.originals.get(event["eventId"]))
+
     def observe(self, event):
-        state = store.snapshot(self.other, event)
+        state = self.snapshot(self.other, event)
         self.trace(event)["outbox"].append(state)
         return state
 
@@ -73,6 +78,7 @@ class Probe:
             store.finish(self.db, event)
             if following:
                 store.enqueue(self.db, following)
+                self.originals[following["eventId"]] = event
             visible = store.snapshot(self.db, event)
             hidden = store.snapshot(self.other, event)
             check(visible["history"] == visible["events"] == 1 and
@@ -98,7 +104,7 @@ class Probe:
                 check(row["sent_at"] is None, "sent before broker ACK")
                 ack = broker.send(self.writer, row["topic"], row["message_key"], store.envelope(row))
                 attempt["ack"] = ack
-                attempt["statusAtAck"] = store.snapshot(self.db, event)["status"]
+                attempt["statusAtAck"] = self.snapshot(self.db, event)["status"]
                 check(attempt["statusAtAck"] == "PENDING", "premature SENT")
                 if lose_ack:
                     raise InterruptedWrite
@@ -125,7 +131,8 @@ class Probe:
         pos = broker.location(msg)
         data = json.loads(msg.value())
         key = msg.key().decode()
-        check(pos == ack and data == event and key == event["payload"]["rentalId"],
+        check(dict(pos, messageKey=key, eventId=data["eventId"]) == ack
+              and data == event and key == event["payload"]["rentalId"],
               "record differs from the acknowledged Outbox event")
         if new_session:
             starts = self.reader.starts
@@ -134,7 +141,7 @@ class Probe:
                 for tp, row in starts.items()), "committed positions changed on assignment")
             if not first:
                 check(self.committed, "restart without prior commits")
-                self.case["resumed"] = list(starts.values())
+                self.case.setdefault("resumed", []).append(list(starts.values()))
         if first:
             starts = list(self.reader.starts.values())
             self.report["startup"] = starts
@@ -146,7 +153,8 @@ class Probe:
         check(before == self.committed.get(tp, OFFSET_INVALID)
               and msg.offset() == self.committed.get(tp, self.reader.starts[tp]["low"]),
               "unexpected group position")
-        receipt = dict(**pos, messageKey=key, eventId=data["eventId"], group=broker.GROUP,
+        receipt = dict(**pos, messageKey=key, eventId=data["eventId"], tenantId=data["tenantId"],
+                       group=broker.GROUP,
                        committedBefore=before, before=store.results(self.other, event))
         self.trace(event)["receipts"].append(receipt)
         try:
@@ -155,36 +163,55 @@ class Probe:
                 if fault == "before-db":
                     pending = store.results(self.db, event)
                     receipt["uncommitted"] = pending
-                    check(decision == "credited" and all(value == 1 for value in pending.values())
+                    check(decision == "credited" and pending["credits"] == pending["increments"] == 1
+                          and pending["firstId"] == pending["creditedEvent"] == event["eventId"]
                           and store.results(self.other, event) == receipt["before"],
                           "consumer writes not isolated")
                     raise InterruptedWrite
         except InterruptedWrite:
             decision = "rolled-back"
-        except ValueError:
-            if fault != "region" or msg.topic() == topic_for(data["tenantId"]):
+        except RegionMismatch:
+            if fault not in ("dlt-failure", "dlt-gap", "dlt"):
                 raise
-            decision = "rejected-region"
+            validate(topic_for(data["tenantId"]), key, data)
+            target = broker.dead_letter(msg.topic())
+            client = broker.producer(unavailable=True) if fault == "dlt-failure" else self.writer
+            try:
+                delivery = broker.send(client, target, key, data, partition=msg.partition())
+            except KafkaException as exc:
+                if fault != "dlt-failure" or exc.args[0].code() != KafkaError._MSG_TIMED_OUT:
+                    raise
+                receipt["dlt"] = dict(topic=target, failure=exc.args[0].name())
+                decision = "dlt-failed"
+            else:
+                observed = broker.inspect_dead_letter(delivery)
+                check(observed["event"] == data, "DLT payload changed")
+                receipt["dlt"] = dict(ack=delivery, observed=observed)
+                decision = "dead-lettered"
         receipt["decision"] = decision
         receipt["after"] = store.results(self.other, event)
         receipt["afterDbOffset"] = self.reader.committed(msg)
         check(receipt["afterDbOffset"] == before, "offset moved before explicit commit")
         check(decision == outcome, f"expected {outcome}, got {decision}")
-        if fault in ("before-db", "region"):
-            check(receipt["after"] == receipt["before"] and not receipt["after"]["processed"],
+        if fault in ("before-db", "dlt-failure", "dlt-gap", "dlt"):
+            check(receipt["after"] == receipt["before"] and not receipt["after"]["credits"],
                   "failed consumer left committed data")
             receipt["transaction"] = "rolled-back"
         else:
-            check(receipt["after"]["processed"] == 1, "missing processed_event")
+            slot = "correctionId" if data["payload"]["isCorrection"] else "firstId"
+            expected = receipt["before"][slot] or data["eventId"]
+            check(receipt["after"][slot] == expected, "missing or overwritten rental decision")
             receipt["transaction"] = "committed"
-        if not fault:
+        # DLT records are terminal only after an acknowledged, verified delivery.
+        advance = fault is None or fault == "dlt"
+        if advance:
             self.reader.commit(msg)
         after = self.reader.committed(msg)
         receipt["committedAfter"] = after
-        check(after == (before if fault else msg.offset() + 1), "incorrect offset commit")
-        if not fault:
+        check(after == (msg.offset() + 1 if advance else before), "incorrect offset commit")
+        if advance:
             self.committed[tp] = after
-        if fault:
+        else:
             self.stop()
         return receipt
 
@@ -227,7 +254,7 @@ class Probe:
         self.trace(event)["publish"].append({"ack": duplicate, "source": "duplicate-injection"})
         check(ack["partition"] == duplicate["partition"] and ack["offset"] < duplicate["offset"],
               "no physical duplicate")
-        self.receive(event, duplicate, "duplicate-event")
+        self.receive(event, duplicate, "duplicate-business")
         self.credit(event)
 
     def two_rows(self):
@@ -252,7 +279,7 @@ class Probe:
         before_db = fault == "before-db"
         original = self.receive(event, ack, "rolled-back" if before_db else "credited", fault=fault)
         self.credit(event, 0 if before_db else 1)
-        replay = self.receive(event, ack, "credited" if before_db else "duplicate-event")
+        replay = self.receive(event, ack, "credited" if before_db else "duplicate-business")
         check(original["committedBefore"] == replay["committedBefore"], "position lost on restart")
         self.credit(event)
 
@@ -262,29 +289,107 @@ class Probe:
             self.save(event)
             self.receive(event, self.publish(event), "credited")
             self.credit(event)
-            row = self.other.execute("SELECT tenant_id FROM central.ledger WHERE event_id=%s",
-                                     (event["eventId"],)).fetchone()
+            row = self.other.execute("SELECT tenant_id FROM central.ledger WHERE rental_id=%s",
+                                     (event["payload"]["rentalId"],)).fetchone()
             check(row["tenant_id"] == tenant, "mixed regions")
 
-    def incorrect_region(self):
-        event = sample("002")
-        ack = broker.send(self.writer, topic_for("001"), event["payload"]["rentalId"], event)
-        self.trace(event)["publish"].append({"ack": ack, "source": "wrong-topic-injection"})
-        self.receive(event, ack, "rejected-region", fault="region")
-        self.credit(event, 0)
+    def inject(self, event, source, *, topic=None, partition=-1):
+        ack = broker.send(self.writer, topic or topic_for(event["tenantId"]),
+                          event["payload"]["rentalId"], event, partition=partition)
+        self.trace(event)["publish"].append(dict(ack=ack, source=source))
+        return ack
 
-    def correction(self, theft):
-        event = sample()
-        corrected = another(event, isCorrection=True)
-        if theft:
-            event["payload"].update(endReason="THEFT_CONVERTED", returnStationId=None)
+    def incorrect_region(self):
+        bad, good = sample("002"), sample()
+        first = self.inject(bad, "wrong-topic-injection", topic=topic_for("001"))
+        second = self.inject(good, "successor-injection", partition=first["partition"])
+        check(first["topic"] == second["topic"] and first["partition"] == second["partition"]
+              and first["offset"] + 1 == second["offset"], "not consecutive on one partition")
+        self.receive(bad, first, "dlt-failed", fault="dlt-failure")
+        # Restart after a DLT failure, then after losing the source commit following the ACK.
+        lost = self.receive(bad, first, "dead-lettered", fault="dlt-gap")
+        done = self.receive(bad, first, "dead-lettered", fault="dlt")
+        check(lost["dlt"]["ack"]["offset"] + 1 == done["dlt"]["ack"]["offset"],
+              "missing physical DLT duplicate")
+        self.credit(bad, 0)
+        final = self.receive(good, second, "credited")
+        self.credit(good)
+        self.credit(bad, 0)
+        tp = broker.TopicPartition(second["topic"], second["partition"])
+        high = self.reader.client.get_watermark_offsets(tp, timeout=5)[1]
+        check(final["committedAfter"] == high, "blocked successor")
+        self.case["high"] = high
+
+    def correction(self, reason, *, late=False, repeat=False):
+        if reason == "THEFT_CONVERTED":
+            event, corrected = theft_pair(late)
+        else:
+            event = sample()
+            corrected = another(event, isCorrection=True)
+            event["payload"]["endReason"] = reason
+            if reason not in ("RETURNED", "ADMIN_RETURN"):
+                event["payload"]["returnStationId"] = None
         self.save(event, following=corrected)
-        self.receive(event, self.publish(event), "ineligible" if theft else "credited")
-        self.credit(event, 0 if theft else 1)
-        receipt = self.receive(corrected, self.publish(corrected),
-                               "credited" if theft else "already-credited")
-        check(receipt["after"]["decisions"] == 2, "missing correction decision")
-        self.credit(corrected)
+        original_credit = reason == "RETURNED"
+        self.receive(event, self.publish(event), "credited" if original_credit else "ineligible")
+        self.credit(event, int(original_credit))
+        expected = "already-credited" if original_credit else "not-correctable"
+        if reason == "THEFT_CONVERTED":
+            expected = "ineligible" if late else "credited"
+        self.receive(corrected, self.publish(corrected), expected)
+        count = int(original_credit or expected == "credited")
+        self.credit(corrected, count)
+        if repeat:
+            # Even a later on-time correction must not reopen a completed zero-credit decision.
+            new = another(corrected, endedAt=corrected["payload"]["dueAt"], isLateReturn=False)
+            for item in (corrected, new):
+                self.receive(item, self.inject(item, "duplicate-injection"), "duplicate-business")
+                self.credit(item, count)
+
+    def same_user(self):
+        first, second = sample(), sample()
+        second["payload"]["userId"] = first["payload"]["userId"]
+        for count, item in enumerate((first, second), 1):
+            self.save(item)
+            result = self.receive(item, self.publish(item), "credited")["after"]
+            check(result["credits"] == 1 and result["increments"] == count, "cross-rental credit")
+
+    def linkage(self):
+        event, other = sample(), sample()
+        later = another(event)
+        self.save(event, following=later)
+        store.prepare(self.db, other)
+        key, eid = event["payload"]["rentalId"], event["eventId"]
+        foreign = other["payload"]["rentalId"]
+        changes = {
+            "history-id": ("UPDATE rental_end_record SET event_id=%s WHERE rental_id=%s", (new_id(), key)),
+            "outbox-id": ("UPDATE outbox_event SET event_id=%s WHERE event_id=%s", (new_id(), eid)),
+            "message-key": ("UPDATE outbox_event SET message_key=%s WHERE event_id=%s", (foreign, eid)),
+            "payload-key": ("""UPDATE outbox_event SET payload=jsonb_set(payload,'{rentalId}',to_jsonb(%s::text))
+                               WHERE event_id=%s""", (foreign, eid)),
+            "tenant": ("UPDATE outbox_event SET tenant_id='002' WHERE event_id=%s", (eid,)),
+            "history-time": ("""UPDATE rental_end_record SET ended_at=ended_at+interval '1 second'
+                                WHERE rental_id=%s""", (key,)),
+            "rental-time": ("UPDATE rental SET ended_at=NULL WHERE rental_id=%s", (key,)),
+            "other-rental": ("UPDATE rental_end_record SET rental_id=%s WHERE rental_id=%s", (foreign, key)),
+        }
+        rejected = []
+        for label, (sql, params) in changes.items():
+            with self.db.transaction(force_rollback=True):
+                store.regional(self.db, "001")
+                check(self.db.execute(sql, params).rowcount == 1, "missing mutation target")
+                for item in (event, later):
+                    try:
+                        self.snapshot(self.db, item)
+                    except ValueError as exc:
+                        check(str(exc) == "inconsistent rental, first history or Outbox", "wrong rejection")
+                    else:
+                        raise AssertionError(f"undetected {label}")
+                rejected.append(label)
+        self.case["rejected"] = rejected
+        self.receive(event, self.publish(event), "credited")
+        self.receive(later, self.publish(later), "duplicate-business")
+        self.credit(event)
 
     def lost_ack(self):
         event = sample()
@@ -293,17 +398,14 @@ class Probe:
         second = self.publish(event)
         check(first["offset"] < second["offset"], "expected both broker writes")
         self.receive(event, first, "credited")
-        self.receive(event, second, "duplicate-event")
+        self.receive(event, second, "duplicate-business")
         self.credit(event)
 
     def correction_first(self):
         # Simulate an original arriving late after its correction on the delivery path.
-        original = sample()
-        corrected = another(original, isCorrection=True)
-        original["payload"].update(endReason="THEFT_CONVERTED", returnStationId=None)
+        original, corrected = theft_pair()
         for event, expected in ((corrected, "credited"), (original, "history-only")):
-            ack = broker.send(self.writer, topic_for("001"), event["payload"]["rentalId"], event)
-            self.trace(event)["publish"].append({"ack": ack, "source": "order-injection"})
+            ack = self.inject(event, "order-injection")
             self.receive(event, ack, expected)
             self.credit(event)
 
@@ -371,7 +473,8 @@ class Probe:
                 check(state["status"] == "FAILED" and not state["next_attempt_at"], "not terminal")
 
     def run(self):
-        # One group over both topics. The uncommitted invalid record must be last.
+        # The SQL-only racing transactions are additional evidence, not Kafka deliveries.
+        self.report["races"] = races.run()
         scenarios = [
             ("normal-prepublished", self.normal),
             ("history-rollback", lambda: self.rollback("rental_end_record")),
@@ -381,24 +484,32 @@ class Probe:
             ("consumer-rollback", lambda: self.restart("before-db")),
             ("commit-gap", lambda: self.restart("after-db")),
             ("seoul-and-daejeon", self.regions),
-            ("already-credited-correction", lambda: self.correction(False)),
-            ("theft-correction", lambda: self.correction(True)),
+            ("already-credited-correction", lambda: self.correction("RETURNED")),
+            ("theft-correction", lambda: self.correction("THEFT_CONVERTED")),
             ("correction-before-original", self.correction_first),
             ("ack-before-sent-crash", self.lost_ack),
             ("delivery-timeout", self.retry),
             ("retry-limit", self.exhausted),
             ("wrong-region", self.incorrect_region),
+            ("history-linkage", self.linkage),
+            ("same-user-rentals", self.same_user),
+            ("late-theft-correction", lambda: self.correction("THEFT_CONVERTED", late=True, repeat=True)),
+            ("repeated-correction", lambda: self.correction("THEFT_CONVERTED", repeat=True)),
+            ("admin-return-correction", lambda: self.correction("ADMIN_RETURN")),
+            ("admin-closed-correction", lambda: self.correction("ADMIN_CLOSED")),
+            ("reported-correction", lambda: self.correction("THEFT_REPORTED")),
         ]
         for name, exercise in scenarios:
             self.case = {"scenario": name, "events": {}, "success": False}
             self.report["cases"].append(self.case)
             exercise()
+            self.case["sequence"] = list(self.case["events"])
             for trace in self.case["events"].values():
                 if trace["receipts"]:
                     trace["topic"] = trace["receipts"][0]["topic"]
                     trace["messageKey"] = trace["receipts"][0]["messageKey"]
                 trace["consumed"] = len(trace["receipts"])
-                trace["applied"] = sum(r["after"]["applied"] - r["before"]["applied"]
+                trace["applied"] = sum(r["after"]["credits"] - r["before"]["credits"]
                                        for r in trace["receipts"])
                 trace["success"] = True
             self.case["success"] = True

@@ -24,24 +24,29 @@ def ready(get, seconds=75):
             sleep(0.5)
 
 
+def dead_letter(topic):
+    return f"{topic}.{GROUP}.dlt"
+
+
 def create_topics():
+    names = TOPICS + [dead_letter(name) for name in TOPICS]
     admin = AdminClient(CONFIG)
     meta = ready(lambda: admin.list_topics(timeout=3))
-    if len(meta.brokers) != 1 or set(TOPICS).intersection(meta.topics):
+    if len(meta.brokers) != 1 or set(names).intersection(meta.topics):
         raise RuntimeError("expected a fresh single broker")
     resource = ConfigResource(ResourceType.BROKER, str(next(iter(meta.brokers))))
     cfg = admin.describe_configs([resource], request_timeout=10)[resource].result(12)
     if cfg["auto.create.topics.enable"].value != "false":
         raise RuntimeError("unexpected automatic topic creation")
     topics = [NewTopic(name, 3, 1, config={"min.insync.replicas": "1", "retention.ms": "864000000"})
-              for name in TOPICS]
+              for name in names]
     for future in admin.create_topics(topics, request_timeout=15).values():
         future.result(17)
 
     def inspect():
         info = admin.list_topics(timeout=3)
         result = {}
-        for name in TOPICS:
+        for name in names:
             topic = info.topics.get(name)
             if not topic or topic.error or len(topic.partitions) != 3:
                 raise ConnectionError("missing topic or partition")
@@ -53,7 +58,7 @@ def create_topics():
         return result
 
     metadata = ready(inspect, 30)
-    resources = [ConfigResource(ResourceType.TOPIC, name) for name in TOPICS]
+    resources = [ConfigResource(ResourceType.TOPIC, name) for name in names]
     for future in admin.describe_configs(resources, request_timeout=10).values():
         if future.result(12)["min.insync.replicas"].value != "1":
             raise RuntimeError("wrong minimum ISR")
@@ -77,9 +82,10 @@ def location(message):
     return dict(topic=message.topic(), partition=message.partition(), offset=message.offset())
 
 
-def send(client, topic, key, event):
+def send(client, topic, key, event, *, partition=-1):
     callbacks = []
-    client.produce(topic, key=key.encode(), value=json.dumps(event).encode(),
+    value = json.dumps(event).encode()
+    client.produce(topic, key=key.encode(), value=value, partition=partition,
                    on_delivery=lambda err, msg: callbacks.append((err, msg)))
     if client.flush(20) or len(callbacks) != 1:
         raise RuntimeError("missing delivery result")
@@ -88,7 +94,27 @@ def send(client, topic, key, event):
         raise KafkaException(err)
     if message.offset() < 0 or message.topic() != topic or message.key() != key.encode():
         raise RuntimeError("invalid delivery acknowledgement")
-    return location(message)
+    if message.value() != value or (partition >= 0 and message.partition() != partition):
+        raise RuntimeError("different acknowledged payload or partition")
+    return dict(location(message), messageKey=message.key().decode(), eventId=event["eventId"])
+
+
+def inspect_dead_letter(ack):
+    """Separate, read-only test observer. Never touch the source group's assignment."""
+    observer = Consumer({**CONFIG, "group.id": "outbox-dlt-observer",
+                         "enable.auto.commit": False, "enable.auto.offset.store": False})
+    try:
+        observer.assign([TopicPartition(ack["topic"], ack["partition"], ack["offset"])])
+        record = observer.poll(10)
+        if record is None or record.error():
+            raise RuntimeError("failed to read back DLT delivery")
+        event = json.loads(record.value())
+        position = dict(location(record), messageKey=record.key().decode(), eventId=event["eventId"])
+        if position != ack:
+            raise RuntimeError("wrong DLT record")
+        return dict(position, event=event)
+    finally:
+        observer.close()
 
 
 class Reader:

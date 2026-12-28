@@ -62,6 +62,27 @@ def sample(tenant="001") -> dict:
     }
 
 
+def theft_pair(late=False):
+    """A delayed terminal report corrects a conversion recorded after the due time."""
+    event = sample()
+    p = event["payload"]
+    now = datetime.fromisoformat(event["occurredAt"])
+    start = now - timedelta(hours=26)
+    due = start + timedelta(hours=1)
+    p.update(startedAt=start.isoformat(), dueAt=due.isoformat(),
+             endedAt=(due + timedelta(hours=24)).isoformat(), isLateReturn=True,
+             endReason="THEFT_CONVERTED", returnStationId=None)
+    # The lock happened before conversion, but its evidence reached Rental later.
+    lock = start + timedelta(minutes=75 if late else 20)
+    corrected = dict(p, endedAt=lock.isoformat(), endReason="RETURNED", isCorrection=True,
+                     isLateReturn=late, returnStationId=f"001-{new_id()}")
+    return dict(event, occurredAt=p["endedAt"]), dict(event, eventId=new_id(), payload=corrected)
+
+
+class RegionMismatch(ValueError):
+    """The source topic and envelope disagree, independent of delivery attempts."""
+
+
 def _uuid7(value, field, prefix=""):
     if not isinstance(value, str) or not value.startswith(prefix):
         raise ValueError(field)
@@ -99,7 +120,7 @@ def validate(topic: str, key: str, event: dict) -> None:
         raise ValueError("unsupported schemaVersion")
     tenant = event.get("tenantId")
     if topic != topic_for(tenant):
-        raise ValueError("topic and tenantId differ")
+        raise RegionMismatch("topic and tenantId differ")
     _uuid7(event.get("eventId"), "eventId")
     occurred = _timestamp(event.get("occurredAt"))
     _, rental_id, correction = business_key(event)
@@ -126,6 +147,8 @@ def validate(topic: str, key: str, event: dict) -> None:
     if not (started <= ended <= occurred and started < due):
         raise ValueError("inconsistent rental timestamps")
     # The grace period belongs to Rental. Passing dueAt alone does not prove lateness.
+    if reason == "THEFT_CONVERTED" and (ended <= due or not p["isLateReturn"]):
+        raise ValueError("conversion must be overdue")
     if p["isLateReturn"] and ended <= due:
         raise ValueError("inconsistent isLateReturn")
 
