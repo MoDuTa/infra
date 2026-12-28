@@ -14,9 +14,27 @@ dc() { docker compose -p "$project" -f compose.yaml "$@"; }
 cleanup() {
   rc=$?
   trap - EXIT
-  if (( rc )); then dc ps -a || true; fi
+  if (( rc )); then
+    dc ps -a || true
+    # Only emit known lifecycle markers and Java exception types, never log payloads.
+    for svc in db redis kafka seoul daejeon; do
+      echo "[$svc] recent diagnostics"
+      dc logs --no-color --tail 100 "$svc" 2>/dev/null |
+        grep -Eo '([A-Za-z0-9_.]+Exception|[A-Za-z0-9_.]+Error|Started StationApplication|APPLICATION FAILED TO START|Successfully applied [0-9]+ migrations?|database system is ready|Ready to accept connections|SQL State +: [0-9A-Z]{5})' |
+        tail -15 || true
+    done
+  fi
   dc down -v --remove-orphans || rc=1
   docker image rm "$STATION_IMAGE" >/dev/null 2>&1 || true
+  filter="label=com.docker.compose.project=$project"
+  for resource in container volume network; do
+    args=()
+    if [[ $resource == container ]]; then args+=(--all); fi
+    ids=$(docker "$resource" ls -q --filter "$filter" "${args[@]}") || rc=1
+    if [[ -n $ids ]]; then echo "Residual $resource" >&2; rc=1; fi
+  done
+  if docker image inspect "$STATION_IMAGE" >/dev/null 2>&1; then rc=1; fi
+  if (( rc == 0 )); then echo "Cleanup verified: no project resources or Station image"; fi
   rm -rf -- "$tmp"
   exit "$rc"
 }
@@ -42,6 +60,7 @@ seed() {
         "{\"tenantId\":\"$tenant\",\"operationStatus\":\"ACTIVE\",\"flags\":{\"isMapVisible\":true},\"appliedNo\":3,\"latestChangeNo\":3}"
       return
     fi
+    if [[ -n $(dc ps --status exited -q seoul daejeon) ]]; then return 1; fi
     sleep 2
   done
   echo "$schema migration timeout" >&2

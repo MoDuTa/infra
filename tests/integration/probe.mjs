@@ -55,6 +55,15 @@ async function check(city, port) {
     const reason = validate(api, body, {tenant, id, q, box:[south,west,north,east]});
     if (reason !== 'ok') throw Error(label + ' ' + reason);
     const rows = api === 'detail' ? [body.data] : body.data;
+    const expected = {
+      tenantName: tenant === '001' ? '서울' : '대전',
+      status: 'OPERATING', tenantGuide: 'NORMAL', returnAllowed: true
+    };
+    for (const row of rows) {
+      for (const [field, value] of Object.entries(expected)) {
+        if (row[field] !== value) throw Error(label + ' unexpected ' + field);
+      }
+    }
     if (rows.length !== 1 || rows[0].stationId !== id ||
         rows[0].stationName !== q + ' 시험소' ||
         rows[0].inventory?.availableCount !== (tenant === '001' ? 4 : 2)) {
