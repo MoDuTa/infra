@@ -11,7 +11,7 @@
 
 ## 인프라 내부 호출
 
-[infra.central 인증 후보](vault-infra.md)는 실행 주체 확정 전 별도 합성 입력으로만 검증한다. Tenant 해시 목록만 기존 주소 26개와 이 발신자 1개로 확장한다. [두 GET](tenant-checks.md)과 [일반 업무 이벤트 8종](tenant-topics.md)의 접근 범위, [중단·철거 이력](deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)을 함께 대조한다. 기존 업무용 공급표와 운영 입력은 유지한다.
+[infra.central 인증 후보](vault-infra.md)는 합의된 배포 주체 `infra-deployer`만 사용하며 별도 합성 입력으로 검증한다. Gateway 검증 Job에는 인프라 내부 호출 토큰을 공급하지 않는다. 두 Pod를 검증할 때는 동일한 일반 시민 세션의 Access Token만 제한적으로 전달한다. Tenant 해시 목록만 기존 주소 26개와 이 발신자 1개로 확장한다. [두 GET](tenant-checks.md)과 [일반 업무 이벤트 8종](tenant-topics.md)의 접근 범위, [중단·철거 이력](deployment-decision.md#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)을 함께 대조한다. 기존 업무용 공급표와 운영 입력은 유지한다.
 
 ## 로컬 재현
 

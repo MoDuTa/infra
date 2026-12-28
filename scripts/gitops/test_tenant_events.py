@@ -1,9 +1,11 @@
 """Synthetic Kafka envelopes. No broker, credentials or operational attestations."""
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from itertools import count
 import unittest
+from unittest.mock import patch
 
 from catalog import ROOT
 from tenant_events import (CANCEL, CANCEL_RESULT, INVALIDATED, RECOVERED, REQUEST, RESEND, RESULT,
@@ -41,13 +43,58 @@ def examples():
 
 
 class TopicContracts(unittest.TestCase):
+    def test_assigned_numbers_match_all_eight_topics(self):
+        expected = {
+            "central.tenant.deployment-requested": "EV-TNT-06",
+            "central.tenant.deployment-cancel-requested": "EV-TNT-07",
+            "central.tenant.deployment-result-resend-requested": "EV-TNT-08",
+            "central.infra.deployment-result": "EV-INF-01",
+            "central.infra.deployment-recovered": "EV-INF-02",
+            "central.infra.deployment-cancel-result": "EV-INF-03",
+            "central.infra.gateway-routes-verified": "EV-INF-04",
+            "central.infra.gateway-routes-invalidated": "EV-INF-05",
+        }
+        topics = access_contract()["topics"]
+        self.assertEqual({k: v["reference"] for k, v in topics.items()}, expected)
+        for name, number in expected.items():
+            self.assertNotIn("proposal", topics[name])
+            self.assertEqual(simulation_type(name), number)
+
+    def test_invalid_source_numbers_block_both_review_and_simulation(self):
+        for reference in (None, "EV-INF-09", "EV-INF-01", "EV-INF-05", "EV-TNT-09", "EV-INF-2"):
+            bad = replace(TOPICS[RECOVERED], reference=reference)
+            with self.subTest(reference=reference), patch.dict(TOPICS, {RECOVERED: bad}):
+                with self.assertRaises(ValueError):
+                    access_contract()
+                with self.assertRaises(ValueError):
+                    topic_table()
+                with self.assertRaises(ValueError):
+                    simulation_type(RECOVERED)
+
+    def test_unique_numbers_swapped_within_one_publisher_are_rejected(self):
+        with patch.dict(TOPICS, {RECOVERED: replace(TOPICS[RECOVERED], reference="EV-INF-01"),
+                                 RESULT: replace(TOPICS[RESULT], reference="EV-INF-02")}):
+            with self.assertRaises(ValueError):
+                access_contract()
+
+    def test_candidate_cannot_unassign_or_reassign_a_number(self):
+        for changes in (dict(reference=None, proposal="EV-INF-02"), dict(proposal="EV-INF-03"),
+                        dict(reference="EV-INF-09"), dict(producer="tenant", consumer="infra",
+                             operations={"tenant": ["Write"], "infra": ["Read"]})):
+            candidate = access_contract()
+            candidate["topics"][RECOVERED].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_access(candidate)
+
     def test_direction_and_approved_topic_inventory(self):
         data = access_contract()
         validate_access(data)
         self.assertIs(data["enabled"], False)
         self.assertEqual((data["protocol"], data["mechanism"]), ("SASL_SSL", "SCRAM-SHA-512"))
         self.assertEqual(data["principals"], {
-            sender: {"account": None, "consumerGroup": None} for sender in ("tenant", "infra")})
+            "infra": dict(account="infra.central", consumerGroup="infra-central"),
+            "tenant": dict(account=None, consumerGroup="tenant-central"),
+            "replay": dict(account="kafka-replay.infra-ops", consumerGroup="infra-central-dlt-replay")})
         self.assertEqual(len(data["topics"]), 8)
         for i, (name, row) in enumerate(data["topics"].items()):
             sender, receiver = ("tenant", "infra") if i < 3 else ("infra", "tenant")
@@ -55,10 +102,12 @@ class TopicContracts(unittest.TestCase):
             self.assertEqual((row["producer"], row["consumer"], row["key"]), (sender, receiver, "tenantId"))
             self.assertEqual(row["operations"], {sender: ["Write"], receiver: ["Read"]})
 
-    def test_no_inferred_account_group_or_replay_identity(self):
-        for service in ("tenant", "infra"):
+    def test_only_agreed_accounts_and_groups(self):
+        for service in ("tenant", "infra", "replay"):
+            wrong_account = "kafka-replay.infra-ops" if service == "infra" else "infra.central"
             for field, value in (("account", "kafka-replay.central"), ("account", "DeadLetterReplayApplication"),
-                                 ("account", "OutboxResendApplication"), ("account", "infra.central"),
+                                 ("account", "OutboxResendApplication"), ("account", wrong_account),
+                                 ("account", "MODUTA_INTERNAL_TOKEN"), ("credential", "X-Internal-Token"),
                                  ("consumerGroup", "*"), ("consumerGroup", "unapproved")):
                 data = access_contract()
                 data["principals"][service][field] = value
@@ -88,15 +137,50 @@ class TopicContracts(unittest.TestCase):
 
 
 class Envelopes(unittest.TestCase):
-    def test_all_eight_and_only_two_assigned_event_types(self):
-        self.assertEqual({name: rule.reference for name, rule in TOPICS.items() if rule.reference},
-                         {REQUEST: "EV-TNT-06", RESULT: "EV-INF-01"})
+    def test_all_cross_topic_codes_and_legacy_placeholders_are_rejected(self):
+        for name, payload in examples().items():
+            message = event(name, payload)
+            wrong = [simulation_type(other) for other in TOPICS if other != name]
+            for number in [*wrong, "simulation:" + name]:
+                with self.subTest(name=name, number=number), self.assertRaises(ValueError):
+                    validate_event(name, "003", dict(message, eventType=number))
+
+    def test_allocated_tenant_range_and_city_isolation(self):
+        for topic, payload in examples().items():
+            for tenant in ("001", "002", "999"):
+                message = event(topic, dict(payload, tenantId=tenant))
+                validate_event(topic, tenant, message)
+                with self.subTest(topic=topic, tenant=tenant), self.assertRaises(ValueError):
+                    validate_event(topic, "002" if tenant == "001" else "001", message)
+            with self.subTest(topic=topic), self.assertRaises(ValueError):
+                validate_event(topic, "000", event(topic, dict(payload, tenantId="000")))
+
+    def test_verified_event_must_follow_both_pod_observations(self):
+        for pod in range(2):
+            message = event(VERIFIED, examples()[VERIFIED])
+            message["payload"]["gatewayResults"][pod]["checkedAt"] = "2026-12-28T14:00:01+09:00"
+            with self.subTest(pod=pod), self.assertRaises(ValueError):
+                validate_event(VERIFIED, "003", message)
+
+    def test_all_eight_assigned_event_types(self):
+        self.assertEqual({rule.reference for rule in TOPICS.values()},
+                         {"EV-TNT-06", "EV-TNT-07", "EV-TNT-08", "EV-INF-01",
+                          "EV-INF-02", "EV-INF-03", "EV-INF-04", "EV-INF-05"})
         for topic, payload in examples().items():
             with self.subTest(topic=topic):
                 message = event(topic, payload)
                 before = deepcopy(message)
                 self.assertIsNone(validate_event(topic, "003", message))
                 self.assertEqual(before, message)
+
+    def test_recovered_at_is_independent_and_cannot_fall_back_to_occurred_at(self):
+        payload = examples()[RECOVERED]
+        message = event(RECOVERED, payload, occurred_at="2026-12-28T14:01:00+09:00")
+        validate_event(RECOVERED, "003", message)
+        self.assertNotEqual(message["occurredAt"], message["payload"]["recoveredAt"])
+        for when in (None, "", "not a date", "2026-12-28T05:00:00Z"):
+            with self.subTest(when=when), self.assertRaises(ValueError):
+                validate_event(RECOVERED, "003", event(RECOVERED, dict(payload, recoveredAt=when)))
 
     def test_tenant_key_envelope_and_payload_must_agree(self):
         for topic, payload in examples().items():

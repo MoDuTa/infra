@@ -4,6 +4,8 @@ import hashlib
 import json
 import re
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 
 from catalog import CENTRAL, MODEL_KEYS, REGIONAL, SUBSCRIBERS, TENANTS, UNITS, require
@@ -153,9 +155,28 @@ def shape(key, value, lab):
         raise ValueError("unknown release type")
 
 
+_windows = ContextVar("approval_windows", default=None)
+
+
+@contextmanager
+def fresh_through_fence():
+    """Recheck the exact validity windows used by a full review without re-running renderers."""
+    windows = set()
+    token = _windows.set(windows)
+    try:
+        yield
+        now = int(time.time())
+        require(windows and all(start <= now < end for start, end in windows), "expired evidence")
+    finally:
+        _windows.reset(token)
+
+
 def fresh(record):
     now = int(time.time())
-    require(integer(record["issued"]) <= now < integer(record["expires"]), "expired evidence")
+    start, end = integer(record["issued"]), integer(record["expires"])
+    require(start <= now < end, "expired evidence")
+    if (windows := _windows.get()) is not None:
+        windows.add((start, end))
 
 
 def approved(auth, key, value, lab):
