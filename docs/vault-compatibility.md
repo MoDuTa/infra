@@ -62,7 +62,7 @@ Gateway를 제외한 [서비스 18개 모듈](https://github.com/MoDuTa/backend/
 | [DeadLetterReplayApplication](https://github.com/MoDuTa/backend/blob/266cdc696ccb37869f3153fd9049c07b56b33791/common/event/src/main/java/com/moduta/common/event/replay/DeadLetterReplayApplication.java) | `moduta/demo/kafka-replay/{네임스페이스}`의 전용 계정 `kafka-replay.{네임스페이스}`만 사용한다. 지정된 실패 토픽 읽기, 원래 토픽 쓰기, `{그룹}-dlt-replay` 읽기만 허용한다. DB에 접근하지 않는다. |
 | [OutboxResendApplication](https://github.com/MoDuTa/backend/blob/266cdc696ccb37869f3153fd9049c07b56b33791/common/event/src/main/java/com/moduta/common/event/outbox/OutboxResendApplication.java) | 업무 SA와 Secret의 실행 계정으로 DB의 재발송 대상만 변경한다. 실제 발송은 업무 서비스가 담당한다. 재전송 전용 자격과 Flyway 자격을 주지 않는다. |
 
-재전송 경로와 인증 역할이 후보에 있어도 키 승인 전에는 재전송 Secret과 Job을 활성화하지 않는다. 백엔드는 재시도 그룹 접두사를 제안했다. [현재 Kafka ACL](../terraform/modules/kafka/README.md#토픽과-컨슈머-그룹별-acl)은 파생 그룹까지 ID를 열거한다. 승인 전에는 기존 기본 거부와 개별 열거를 유지한다. 지역에서 중앙 원본에 다시 쓸 때도 승인한 이름만 허용한다. 지자체별 분리가 끝나기 전에는 지역 계정과 재전송 계정에 `central.account.withdrawal-confirmed-region`과 `central.account.first-login-completed-region` 읽기 권한을 주지 않는다.
+재전송 경로와 인증 역할이 후보에 있어도 키 승인 전에는 재전송 Secret과 Job을 활성화하지 않는다. 12월 28일 합의에 따라 [Kafka ACL](../terraform/modules/kafka/README.md#토픽과-컨슈머-그룹별-acl)은 기존 백엔드 서비스의 소비 그룹 접두사 정책을 유지한다. [인프라 배포 계정](tenant-topics.md)은 일반 그룹과 실제 쓰는 재시도 그룹을 이름별로만 등록한다. 재처리 그룹은 전용 계정으로 분리하며 승인 전에는 기본 거부를 유지한다. 지역에서 중앙 원본에 다시 쓸 때도 승인한 이름만 허용한다. 지자체별 분리가 끝나기 전에는 지역 계정과 재전송 계정에 `central.account.withdrawal-confirmed-region`과 `central.account.first-login-completed-region` 읽기 권한을 주지 않는다.
 
 ### Redis
 

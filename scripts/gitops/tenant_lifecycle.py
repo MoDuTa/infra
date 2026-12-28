@@ -4,9 +4,10 @@ from copy import deepcopy
 
 from catalog import TENANTS, UNITS, require
 from ledger import check_open_failures
-from policy import approved, canonical, fingerprint, integer, parse
+from policy import approved, canonical, fingerprint, fresh_through_fence, integer, parse, string
 from release import context, history_for
-from tenant_checks import check_api, check_gateway
+from tenant_checks import LookupPolicy, TenantDenied, check_api, check_gateway
+from tenant_evidence import check_delivery
 from tenant_events import TOPICS, check_payload, check_time, validate_event
 from vault_rotation import check_retirement
 
@@ -39,8 +40,9 @@ class Lifecycle:
     def __init__(self, tenant):
         check_payload(REQUEST, dict(tenantId=tenant, jobId="registration", jobType="DEPLOY"))
         self.tenant = tenant
-        self.state = dict(version=2, tenant=tenant, jobs={}, stops={}, teardowns=[], messages={},
-                          evidence={}, invalid={}, active=None, lastRevocation=None, consumedChecks=[], epoch=0)
+        self.state = dict(version=3, tenant=tenant, jobs={}, stops={}, teardowns=[], messages={},
+                          evidence={}, invalid={}, notices={}, active=None, lastRevocation=None,
+                          consumedChecks=[], epoch=0)
 
     def checkpoint(self):
         return canonical(self.state), fingerprint(self.state)
@@ -51,7 +53,7 @@ class Lifecycle:
             data = parse(text)
             require(fingerprint(data) == expected, "untrusted or stale checkpoint")
             obj = cls(data["tenant"])
-            require(set(data) == set(obj.state) and integer(data["version"]) == 2,
+            require(set(data) == set(obj.state) and integer(data["version"]) == 3,
                     "reconcile legacy checkpoint before restart")
             obj.state = data
             obj._check_records()
@@ -68,6 +70,12 @@ class Lifecycle:
                 "inconsistent stop index")
         for eid in s["stops"]:
             self._stop_record(eid)
+        runs = set()
+        for proof in s["evidence"].values():
+            run = proof["executionId"]
+            string(run, r"[0-9a-f]{64}", "Gateway execution ID")
+            require(run not in runs, "reused verification Job")
+            runs.add(run)
         revoked = set()
         for eid, item in s["messages"].items():
             if item["answer"] != "invalidated":
@@ -81,6 +89,7 @@ class Lifecycle:
                 revoked.add(key)
         require(revoked == {k for k, p in s["invalid"].items() if p is not None},
                 "unmatched invalidation record")
+        self._notices_confirmed()
         active = set() if s["active"] is None else {s["active"]}
         require(set(s["evidence"]) - s["invalid"].keys() == active, "lost evidence status")
         for job, row in s["jobs"].items():
@@ -96,24 +105,62 @@ class Lifecycle:
         require(record and record["kind"] == kind, "unknown or wrong job")
         return record
 
-    def invalidate(self, event):
-        """Own outgoing observation, also models Tenant recording an early tombstone."""
-        validate_event(INVALID, self.tenant, event)
-        s, p = self.state, event["payload"]
-        key = p["evidenceId"]
-        stamp = fingerprint([INVALID, event])
-        prior = s["messages"].get(event["eventId"])
-        require(not prior or prior["stamp"] == stamp, "event ID collision")
-        if key in s["evidence"]:
-            require(all(p[k] == s["evidence"][key]["payload"][k]
-                        for k in ("endAppliedNo", "verifyRound")), "wrong evidence revision")
-        if s["invalid"].get(key) is None:
-            s["invalid"][key] = deepcopy(p)
+    def _revoke(self, key, when):
+        """Block locally first, even when no notification can be sent yet."""
+        s = self.state
+        if key in s["invalid"]:
+            return
+        s["invalid"][key] = None
+        s["notices"][key] = dict(at=when, eventId=None, confirmed=False)
         if s["active"] == key:
-            s["lastRevocation"] = p["invalidatedAt"]
+            s["lastRevocation"] = when
             s["active"] = None
             s["epoch"] += 1
-        s["messages"][event["eventId"]] = dict(stamp=stamp, answer="invalidated", invalidation=deepcopy(event))
+
+    def invalidate(self, event):
+        """Bind the first EV-INF-05 to the local block. Sending is not confirmation."""
+        validate_event(INVALID, self.tenant, event)
+        s, p, eid = self.state, event["payload"], event["eventId"]
+        key = p["evidenceId"]
+        stamp = fingerprint([INVALID, event])
+        prior = s["messages"].get(eid)
+        require(not prior or prior["stamp"] == stamp, "event ID collision")
+        if key in s["evidence"]:
+            original = s["evidence"][key]["payload"]
+            require(all(p[k] == original[k] for k in ("endAppliedNo", "verifyRound"))
+                    and check_time(p["invalidatedAt"]) >= check_time(original["verifiedAt"]),
+                    "wrong evidence revision or time")
+        self._revoke(key, p["invalidatedAt"])
+        if s["invalid"][key] is None:
+            notice = s["notices"][key]
+            require(p["invalidatedAt"] == notice["at"], "changed revocation time")
+            notice["eventId"] = eid
+            s["invalid"][key] = deepcopy(p)
+        s["messages"].setdefault(eid, dict(stamp=stamp, answer="invalidated", invalidation=deepcopy(event)))
+
+    def confirm_invalidation(self, event, *, delivered):
+        """An independently confirmed delivery of the original event, never a retry attempt."""
+        validate_event(INVALID, self.tenant, event)
+        notice = self.state["notices"].get(event["payload"]["evidenceId"])
+        require(delivered is True and notice and notice["eventId"] == event["eventId"]
+                and self.state["messages"][event["eventId"]]["stamp"] == fingerprint([INVALID, event]),
+                "unmatched revocation receipt")
+        notice["confirmed"] = True
+
+    def _notices_confirmed(self):
+        s = self.state
+        require(s["invalid"].keys() == s["notices"].keys(), "missing invalidation delivery state")
+        for key, notice in s["notices"].items():
+            check_time(notice["at"])
+            require(type(notice["confirmed"]) is bool, "invalid delivery state")
+            event_id = notice["eventId"]
+            if event_id is None:
+                require(not notice["confirmed"] and s["invalid"][key] is None, "unbound delivery")
+            else:
+                event = s["messages"][event_id]["invalidation"]
+                require(event["payload"] == s["invalid"][key] and event["payload"]["evidenceId"] == key
+                        and event["payload"]["invalidatedAt"] == notice["at"], "wrong notification")
+        return all(n["confirmed"] for n in s["notices"].values())
 
     def receive(self, topic, event):
         require(topic in (REQUEST, CANCEL, RESEND), "unexpected inbound event")
@@ -177,7 +224,7 @@ class Lifecycle:
         return job, record
 
     def cancellation(self, request_id, checked_at):
-        """Candidate policy: only a distinct request may observe a new cancellation outcome."""
+        """Only a distinct request may observe a new cancellation outcome."""
         job, record = self._stop_record(request_id)
         if record["reply"] is not None:
             return deepcopy(record["reply"])
@@ -202,13 +249,25 @@ class Lifecycle:
         s = self.state
         require(writer in WRITERS and type(epoch) is int and epoch == s["epoch"]
                 and not s["teardowns"] and job not in s["stops"].values(), "blocked writer")
-        require(self._job(job, "DEPLOY")["phase"] in ("waiting", "running"), "terminal job")
+        row = self._job(job, "DEPLOY")
+        require(not row.get("superseded") and row["phase"] in ("waiting", "running"), "inactive job")
 
-    def _fresh(self, kind, job, fetch, now, proof=None):
-        checked = check_api(kind, self.tenant, job, fetch, now, proof)
-        stamp = [kind, job, check_time(checked).isoformat()]
-        require(stamp not in self.state["consumedChecks"], "replayed API check")
-        self.state["consumedChecks"].append(stamp)
+    def _record_check(self, kind, job, checked):
+        instant = check_time(checked)
+        require(all(instant > check_time(t) for k, j, t in self.state["consumedChecks"]
+                    if (k, j) == (kind, job)), "replayed API check")
+        self.state["consumedChecks"].append([kind, job, instant.isoformat()])
+
+    def _fresh(self, kind, job, fetch, now, proof=None, policy=LookupPolicy()):
+        try:
+            checked = check_api(kind, self.tenant, job, fetch, now, proof, policy=policy)
+        except TenantDenied as denial:
+            self._record_check(kind, job, denial.checked_at)
+            if denial.action == "stop":
+                self._job(job, kind)["superseded"] = True
+            raise
+        self._record_check(kind, job, checked)
+        return checked
 
     def _authority(self, job, authority):
         units = addresses(self.tenant)
@@ -221,7 +280,7 @@ class Lifecycle:
             # A matching lock alone cannot authorize a revoked image or an expired publication.
             approved(authority, key, history_for(authority, key)[-1]["value"], lab=True)
 
-    def deploy(self, job, fetch, now, authority, *, retry=False):
+    def deploy(self, job, fetch, now, authority, *, retry=False, policy=LookupPolicy()):
         s = self.state
         epoch = s["epoch"]
         row = self._job(job, "DEPLOY")
@@ -230,7 +289,7 @@ class Lifecycle:
         self.guard(job, "retry" if retry else "deploy", epoch)
         self._authority(job, authority)
         before = fingerprint(authority)
-        self._fresh("DEPLOY", job, fetch, now)
+        self._fresh("DEPLOY", job, fetch, now, policy=policy)
         self.guard(job, "git", epoch)
         require(fingerprint(authority) == before and row["phase"] == "waiting", "authority changed")
         self._authority(job, authority)
@@ -253,7 +312,9 @@ class Lifecycle:
         require(s["active"] is None, "invalidate previous evidence first")
         require(canonical(steps) == canonical(prerequisites(self.tenant, payload)), "handover incomplete")
         requests = check_gateway(payload, files, auth, observed, review)
+        run = check_delivery(payload, auth, review)
         for previous in s["evidence"].values():
+            require(run != previous["executionId"], "Gateway execution already used")
             require(set(requests).isdisjoint(previous["requests"]), "Gateway observations already used")
         if s["lastRevocation"]:
             revoked = check_time(s["lastRevocation"])
@@ -261,7 +322,8 @@ class Lifecycle:
             require(all(check_time(trace[side]["checkedAt"]) >= revoked
                         for trace in traces.values() for side in ("regional", "central")),
                     "review predates invalidation")
-        s["evidence"][key] = dict(payload=deepcopy(payload), proof=fingerprint(sample), head=auth["head"],
+        s["evidence"][key] = dict(payload=deepcopy(payload), executionId=run,
+                                  proof=fingerprint(sample), head=auth["head"],
                                   requests=requests, prerequisites=fingerprint(steps), review=deepcopy(review))
         s["active"] = key
         s["epoch"] += 1
@@ -277,50 +339,60 @@ class Lifecycle:
                 and canonical(payload) == canonical(proof["payload"])
                 and canonical(review) == canonical(proof["review"]) and auth["head"] == proof["head"]
                 and proof["prerequisites"] == fingerprint(prerequisites(self.tenant, payload))
+                and check_delivery(payload, auth, review) == proof["executionId"]
                 and check_gateway(*sample) == proof["requests"], "corrupt or inactive evidence")
 
-    def teardown(self, job, key, fetch, now, observe, fence):
+    def teardown(self, job, key, fetch, now, observe, fence, *, policy=LookupPolicy()):
         """Model the last serialized check, immediately before removal, never delete anything."""
-        check_time(now)
         s = self.state
         row = self._job(job, "TEARDOWN")
-        require(s["teardowns"] == [job] and row["phase"] == "waiting"
+        require(s["teardowns"] == [job] and row["phase"] == "waiting" and not row.get("superseded")
                 and not any(r["phase"] == "running" for r in s["jobs"].values()),
                 "ambiguous or running teardown")
         epoch = s["epoch"]
         require(s["active"] == key and key not in s["invalid"], "no valid evidence")
         proof = s["evidence"][key]
+        require(check_time(now) >= check_time(proof["payload"]["verifiedAt"]), "future verification")
+        observed_pin = proof["proof"]
+        observed_at = now
         binding = fingerprint(proof)
         expected = dict(tenantId=self.tenant, jobId=job, epoch=epoch, exclusive=True,
                         blocked=list(WRITERS), inFlight=[], pendingMerges=[], autoSync=False,
                         handoverStillValid=True, tenantRechecked=True)
 
         def locked():
-            require(s["active"] == key and s["epoch"] == epoch and key not in s["invalid"],
+            require(s["active"] == key and s["epoch"] == epoch and key not in s["invalid"]
+                    and self._notices_confirmed(),
                     "concurrent invalidation")
             require(canonical(fence()) == canonical(expected), "incomplete writer fence")
             require(s["active"] == key and s["epoch"] == epoch and key not in s["invalid"]
-                    and s["teardowns"] == [job] and row["phase"] == "waiting"
-                    and binding == fingerprint(s["evidence"][key]), "changed before teardown")
+                    and s["teardowns"] == [job] and row["phase"] == "waiting" and not row.get("superseded")
+                    and self._notices_confirmed() and binding == fingerprint(s["evidence"][key]), "changed before teardown")
 
+        def compare(current):
+            # Pin the original identity before calling out. Never revoke a replacement
+            # registered by a concurrent observer or overwrite an earlier revocation.
+            try:
+                matches = fingerprint(current) == observed_pin
+            except (TypeError, ValueError, RecursionError):
+                matches = False
+            if not matches:
+                self._revoke(key, observed_at)
+                raise ValueError("gateway proof changed, reverify and notify Tenant")
         def recheck(final=False):
             locked()
             current = observe()
-            if final:
-                # Check the lock again after observation, then verify the lease and
-                # evidence without any further external callback before the transition.
-                locked()
-            if fingerprint(current) != proof["proof"]:
-                # Never allow the old snapshot again, even if the previous config returns.
-                s["invalid"].setdefault(key, None)
-                s["lastRevocation"] = now
-                s["active"] = None
-                s["epoch"] += 1
-                raise ValueError("gateway proof changed, reverify and notify Tenant")
-            self.check_evidence(current)
+            compare(current)
+            # Complete even uncached Kustomize work before the final lock callback.
+            with fresh_through_fence():
+                self.check_evidence(current)
+                if final:
+                    locked()
+                    compare(current)
 
         recheck()
-        self._fresh("TEARDOWN", job, fetch, now, deepcopy(proof["payload"]))
+        checked = self._fresh("TEARDOWN", job, fetch, now, deepcopy(proof["payload"]), policy)
+        observed_at = max(now, checked, key=check_time)
         recheck(final=True)
         row.update(phase="running", evidence=key, epoch=epoch)
 
@@ -379,7 +451,7 @@ class Recovery:
         check_payload(REQUEST, dict(tenantId=tenant, jobId=job, jobType="DEPLOY"))
         self.tenant, self.job = tenant, job
         self.result = self.next_job = None
-        self.recovered = False
+        self.recovered_at = None
         self.events = {}
 
     def receive(self, topic, event):
@@ -392,15 +464,15 @@ class Recovery:
         if topic == RESULT:
             require(self.result is None or self.result == p, "conflicting terminal result")
             self.result = deepcopy(p)
-        else:
-            self.recovered = True
+        elif self.recovered_at is None:
+            self.recovered_at = p["recoveredAt"]
         self.events[event["eventId"]] = fingerprint(event)
 
     def redeploy(self, new_job, current):
         expected = dict(tenantId=self.tenant, currentJobId=self.job, status="FAILED",
                         stopped=False, registrationCancelled=False, ending=False, teardown=False,
                         locked=True, unusedJobId=new_job)
-        require(self.result and self.result["result"] == "FAILED" and self.recovered
+        require(self.result and self.result["result"] == "FAILED" and self.recovered_at is not None
                 and not self.next_job and new_job != self.job and canonical(current) == canonical(expected),
                 "redeployment not authorized")
         p = dict(tenantId=self.tenant, jobId=new_job, jobType="DEPLOY")

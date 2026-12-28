@@ -4,8 +4,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import Mock
 
-from policy import fingerprint
-from tenant_checks import check_api, check_gateway, check_results
+from policy import canonical, fingerprint
+from tenant_checks import LookupPolicy, TenantDenied, check_api, check_gateway, check_results, first_denial
 from test_review import config_map, issue, observed
 
 NOW = "2026-12-28T14:00:00+09:00"
@@ -29,6 +29,23 @@ def attest(payload, files, auth, data, review):
     receipt = auth["gatewayReviews"][payload["evidenceId"]]
     review.update(payload=fingerprint(payload), rollout=fingerprint(data), traces=fingerprint(receipt["traces"]))
     receipt["approval"] = fingerprint(review)
+    # Synthetic Job output travels separately from the independent collector's receipt.
+    run = receipt["executionId"]
+    result = dict(executionId=run, tenantId=payload["tenantId"], evidenceId=payload["evidenceId"],
+                  endAppliedNo=payload["endAppliedNo"], verifyRound=payload["verifyRound"], pods=[])
+    for trace in receipt["traces"].values():
+        pod = deepcopy(trace)
+        pod.pop("tenantId", None)
+        pod["otherTenantsPassed"] = True
+        pod["central"]["forwarded"] = True
+        result["pods"].append(pod)
+    auth["gatewayJobResults"] = {run: canonical(result)}
+    receipt["resultPin"] = fingerprint([run, result, review])
+    ids = [t[side]["requestId"] for t in receipt["traces"].values() for side in ("regional", "central")]
+    receipt["accessCheck"] = dict(
+        role="CITIZEN", ordinarySession=True, approvedLogin=True, authenticated=True, validThroughout=True,
+        oneSession=True, loginPerPod=False, credentials=["Access Token"], sameCitizen=True,
+        executionId=run, historyRef=fingerprint(["simulation", "same-history", "001"]), requestIds=sorted(ids))
 
 
 def gateway_sample(evidence_id="evidence-example-001", verify_round=1, end_applied_no=5, verified_at=NOW):
@@ -49,7 +66,10 @@ def gateway_sample(evidence_id="evidence-example-001", verify_round=1, end_appli
     payload = dict(tenantId="001", gatewayResults=rows, evidenceId=evidence_id, verifyRound=verify_round,
                    endAppliedNo=end_applied_no, verifiedAt=verified_at)
     review = dict(evidenceId=evidence_id, reviewer="simulation-operator", confirmed=True, confirmedAt=verified_at)
-    auth["gatewayReviews"] = {evidence_id: dict(reviewer=review["reviewer"], traces=traces)}
+    auth["gatewayReviews"] = {evidence_id: dict(reviewer=review["reviewer"], traces=traces,
+                                                executionId=fingerprint(["simulation-run", evidence_id]),
+                                                namespace="infra-ops", serviceAccount="infra-gateway-verifier",
+                                                exitCode=0)}
     args = payload, files, auth, data, review
     attest(*args)
     return args
@@ -145,6 +165,85 @@ class TenantChecks(unittest.TestCase):
                 self.check("DEPLOY", fetch)
             self.assertNotIn("private diagnostic", str(caught.exception))
             self.assertEqual(fetch.call_count, 2)
+
+    def test_teardown_reasons_in_tenant_priority_order(self):
+        reasons = ("JOB_MISMATCH", "JOB_NOT_WAITING", "REAPPROVAL_REQUIRED",
+                   "EVIDENCE_INVALIDATED", "EVIDENCE_MISSING", "TEARDOWN_CONDITIONS_NOT_MET")
+        self.assertIsNone(first_denial(()))
+        for index, code in enumerate(reasons):
+            with self.subTest(code=code):
+                self.assertEqual(first_denial(reasons[index:][::-1]), code)
+                response = api_sample("TEARDOWN", "001", "job-1", NOW, self.verified)
+                response[1]["data"].update(isApproved=False, reasonCode=code)
+                fetch = Mock(return_value=response)
+                with self.assertRaises(TenantDenied) as err:
+                    check_api("TEARDOWN", "001", "job-1", fetch, NOW, self.verified)
+                self.assertEqual(err.exception.reason, code)
+                self.assertEqual(err.exception.action, "stop" if index == 0 else "hold")
+                fetch.assert_called_once()
+
+    def test_reapproval_takes_priority_over_previous_invalidation(self):
+        self.assertEqual(first_denial(["EVIDENCE_INVALIDATED", "EVIDENCE_MISSING"]), "EVIDENCE_INVALIDATED")
+        self.assertEqual(first_denial(["EVIDENCE_INVALIDATED", "REAPPROVAL_REQUIRED"]), "REAPPROVAL_REQUIRED")
+        with self.assertRaises(ValueError):
+            first_denial(["UNKNOWN", "REAPPROVAL_REQUIRED"])
+
+    def test_unknown_teardown_reason_or_null_evidence_never_grants_access(self):
+        for reason in ("OTHER", None, [], "EVIDENCE_MISSING"):
+            for flag in (False, True):
+                data = api_sample("TEARDOWN", "001", "job-1", NOW, self.verified)
+                data[1]["data"].update(reasonCode=reason, isApproved=flag, evidenceId=None,
+                                       endAppliedNo=None, verifyRound=None)
+                with self.subTest(reason=reason, flag=flag), self.assertRaises(ValueError):
+                    self.check("TEARDOWN", Mock(return_value=data))
+
+    def test_only_separate_get_can_recover_from_transport_or_server_error(self):
+        for job in ("DEPLOY", "TEARDOWN"):
+            ok = api_sample(job, "001", "job-1", LATER, self.verified)
+            for error in ((403, {"code": "TNT_CALLER_DENIED"}), (429, {}), (200, {}), None,
+                          RuntimeError(), (500, {}), (599, {}), TimeoutError(), ConnectionError()):
+                with self.subTest(job=job, error=type(error)):
+                    fetch = Mock(side_effect=[error, ok])
+                    with self.assertRaises(ValueError):
+                        self.check(job, fetch)
+                    fetch.assert_called_once()
+                    self.assertEqual(self.check(job, fetch, LATER), LATER)
+                    self.assertEqual(fetch.call_count, 2)
+
+    def test_three_second_deadline_is_identical_for_both_gets(self):
+        for job in ("DEPLOY", "TEARDOWN"):
+            proof = self.verified if job == "TEARDOWN" else None
+            for elapsed in (0.05, 3, 3.001, -1, float("nan")):
+                with self.subTest(job=job, elapsed=elapsed):
+                    ok = api_sample(job, "001", "job-1", NOW, proof)
+                    fetch = Mock(return_value=ok)
+                    policy = LookupPolicy(clock=Mock(side_effect=[10, 10 + elapsed]))
+                    if 0 <= elapsed <= 3:
+                        self.assertEqual(check_api(job, "001", "job-1", fetch, NOW, proof, policy=policy), NOW)
+                    else:
+                        with self.assertRaisesRegex(ValueError, "deadline"):
+                            check_api(job, "001", "job-1", fetch, NOW, proof, policy=policy)
+                    fetch.assert_called_once()
+
+    def test_kafka_retry_schedule_cannot_trigger_http_retries(self):
+        from tenant_kafka import RETRY_MS
+        self.assertEqual(len(RETRY_MS), 10)
+        fetch = Mock(return_value=(503, {}))
+        with self.assertRaises(ValueError):
+            self.check("TEARDOWN", fetch)
+        fetch.assert_called_once()
+        with self.assertRaises(TypeError):
+            LookupPolicy(delays=RETRY_MS)
+
+    def test_clock_tolerance_requires_explicit_simulation_input(self):
+        for kwargs in (dict(clock=None), dict(clock=False), dict(skew_seconds=-1), dict(skew_seconds=True)):
+            with self.assertRaises(ValueError):
+                LookupPolicy(**kwargs)
+        fetch = Mock(return_value=api_sample("TEARDOWN", "001", "job-1", NOW, self.verified))
+        with self.assertRaises(ValueError):
+            self.check("TEARDOWN", fetch, LATER)
+        self.assertEqual(check_api("TEARDOWN", "001", "job-1", fetch, LATER, self.verified,
+                                   policy=LookupPolicy(skew_seconds=1)), NOW)
 
     def test_latest_teardown_approval_must_match_all_fields(self):
         for change in (dict(isApproved=False), dict(isApproved=1), dict(evidenceId="new"),

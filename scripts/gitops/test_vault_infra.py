@@ -12,11 +12,12 @@ from manifests import documents, render
 from policy import fingerprint
 from rehearsal import state
 from tenant_checks import check_api
+from tenant_events import access_contract
 from test_tenant_checks import NOW, api_sample, gateway_sample
 from test_vault_contract import samples
 from test_vault_rotation import envelope, issue
 from vault_consumers import render_candidate
-from vault_contract import HASH_PATH, SENDERS, TOKEN, bundle, filtered, parse_policy, policy
+from vault_contract import HASH_PATH, SENDERS, TOKEN, bundle, filtered, parse_policy, policy, replay
 from vault_infra import (ADDRESS, HASH_FILE, TENANT, Sender, authenticated_fetch, candidate, check,
                          check_projection, check_request, check_rotation, receiver, request_headers)
 
@@ -157,6 +158,17 @@ class InfraRequests(unittest.TestCase):
                 check_api(kind, "001", "job-1", fetch, NOW, proof)
             respond.assert_called_once()
 
+    def test_verifier_and_other_namespaces_cannot_use_deployment_transport(self):
+        respond = Mock()
+        for kind in ("DEPLOY", "TEARDOWN"):
+            for ns, sa in (("infra-ops", "infra-gateway-verifier"), ("infra-ops", "kafka-replay"),
+                           ("central", "infra-deployer"),
+                           (SENDER.namespace, SENDER.auth), ("infra-ops", SENDER.auth)):
+                with self.subTest(kind=kind, namespace=ns, account=sa), self.assertRaises(ValueError):
+                    authenticated_fetch(kind, "001", "job-1", "trace", self.source, self.hashes, respond,
+                                        namespace=ns, service_account=sa)
+        respond.assert_not_called()
+
 
 class InfraIdentity(unittest.TestCase):
     @classmethod
@@ -205,23 +217,123 @@ class InfraIdentity(unittest.TestCase):
         service, = [r for r in actual[TENANT] if r["kind"] == "Service"]
         port, = service["spec"]["ports"]
         host = service["metadata"]["name"] + "." + service["metadata"]["namespace"]
-        self.assertEqual(self.plan["executionProposal"]["tenantPeer"],
-                         dict(host=host, protocol=port["protocol"], port=port["port"]))
+        peers = self.plan["executionContract"]["deployment"]["egress"]
+        self.assertEqual([p for p in peers if p["target"] == host],
+                         [dict(target=host, protocol=port["protocol"], port=port["port"])])
 
     def test_proposed_execution_has_no_live_grants(self):
-        proposed = self.plan["executionProposal"]
-        self.assertEqual((proposed["namespace"], proposed["serviceAccount"]), ("infra-ops", "infra-deployer"))
-        self.assertIsNone(proposed["vsoServiceAccount"])
-        self.assertEqual(proposed["tenantPeer"], dict(host="tenant.central", protocol="TCP", port=8080))
-        for name in ("infra-ops", "infra-deployer"):
+        actors = self.plan["executionContract"]
+        self.assertEqual(set(actors), {"deployment", "verification", "replay"})
+        self.assertIsNone(actors["deployment"]["vsoServiceAccount"])
+        for name in ("infra-ops", "infra-deployer", "infra-gateway-verifier", "kafka-replay", "vso-kafka-replay"):
             self.assertNotIn(name, dump(self.plan["additions"]))
             with self.assertRaises(ValueError):
                 Sender(name, SENDER.auth, SENDER.name)
-        for change in (dict(namespace="central"), dict(serviceAccount=SENDER.auth), dict(defaultDeny=False),
-                       dict(gitWrite=True), dict(automountServiceAccountToken=True), dict(secretVerbs=["get"]),
-                       dict(kafkaGrants=["*"]), dict(tenantPeer=dict(host="*", protocol="TCP", port=8080))):
+        for role, actor in actors.items():
+            self.assertIs(actor["defaultDeny"], True)
+            self.assertIs(actor["automountServiceAccountToken"], False)
+            self.assertIs(actor["gitWrite"], False)
+            self.assertEqual(actor["secretVerbs"], [])
+            self.assertEqual(actor["kafkaGrants"], [])
+            for change in (dict(namespace="central"), dict(serviceAccount=SENDER.auth), dict(defaultDeny=False),
+                           dict(gitWrite=True), dict(automountServiceAccountToken=True), dict(secretVerbs=["get"]),
+                           dict(kafkaGrants=["*"]), dict(egress=[dict(target="*", protocol="TCP", port=8080)])):
+                with self.subTest(role=role, change=change), self.assertRaises(ValueError):
+                    self.change_actor(role, **change)
+
+    def change_actor(self, role, **fields):
+        plan = deepcopy(self.plan)
+        plan["executionContract"][role].update(fields)
+        check(SENDER, plan)
+
+    def test_distinct_service_accounts_and_combined_network_policy_selectors(self):
+        for role, name in (("deployment", "infra-deployer"), ("verification", "infra-gateway-verifier"),
+                           ("replay", "kafka-replay")):
+            actor = self.plan["executionContract"][role]
+            self.assertEqual((actor["namespace"], actor["serviceAccount"]), ("infra-ops", name))
+            self.assertEqual(actor["labels"], {"app.kubernetes.io/part-of": "moduta",
+                                               "app.kubernetes.io/name": name,
+                                               "app.kubernetes.io/component": role})
+            peer = actor["sourcePeer"]
+            self.assertEqual(peer, {
+                "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "infra-ops"}},
+                "podSelector": {"matchLabels": {"app.kubernetes.io/name": name}}})
+            parts = [{key: value} for key, value in peer.items()]
+            for bad in (*parts, parts, {"serviceAccount": name}):
+                with self.subTest(role=role, peer=bad), self.assertRaises(ValueError):
+                    self.change_actor(role, sourcePeer=bad)
+
+    def test_gateway_egress_agreed_for_both_pods_only(self):
+        actors = self.plan["executionContract"]
+        dns = [dict(target="cluster-dns", protocol=p, port=53) for p in ("UDP", "TCP")]
+        self.assertEqual(actors["deployment"]["egress"], dns + [
+            dict(target="tenant.central", protocol="TCP", port=8080),
+            dict(target="kafka", protocol="TCP", port=9092)])
+        verifier = actors["verification"]
+        peer = dict(namespace="central", target="gateway", kind="Pod", count=2, protocol="TCP", port=8080)
+        self.assertEqual(verifier["egress"], dns + [peer])
+        for bad in (dns, dns + [dict(peer, kind="Service")], dns + [dict(peer, count=1)],
+                    actors["deployment"]["egress"], actors["replay"]["egress"]):
+            with self.subTest(egress=bad), self.assertRaises(ValueError):
+                self.change_actor("verification", egress=bad)
+
+    def test_verifier_receives_only_one_citizen_access_token(self):
+        actor = self.plan["executionContract"]["verification"]
+        self.assertEqual(actor["preparedBy"], dict(citizen="Account", history="Rental", accessToken="infra"))
+        self.assertEqual(actor["probeRole"], "CITIZEN")
+        self.assertEqual(actor["credentials"], ["Access Token"])
+        self.assertIs(actor["oneSession"], True)
+        self.assertIs(actor["loginPerPod"], False)
+        for change in (dict(probeRole="INFRA"), dict(loginPerPod=True), dict(oneSession=False),
+                       dict(credentials=[]), dict(credentials=[TOKEN]), dict(credentials=["Access Token", "Password"]),
+                       dict(credentials=["Access Token", "Refresh Token"])):
             with self.subTest(change=change), self.assertRaises(ValueError):
-                check(SENDER, {**self.plan, "executionProposal": {**proposed, **change}})
+                self.change_actor("verification", **change)
+
+    def test_replay_uses_its_own_preinjected_secret_and_separate_vso_account(self):
+        plan = self.plan["executionContract"]["replay"]
+        existing = replay("central")
+        self.assertEqual(plan["preInjectedSecret"], existing.name)
+        self.assertEqual(plan["vsoServiceAccount"], existing.auth)
+        self.assertNotEqual(plan["serviceAccount"], plan["vsoServiceAccount"])
+        self.assertEqual((plan["kafkaAccount"], plan["consumerGroup"]),
+                         ("kafka-replay.infra-ops", "infra-central-dlt-replay"))
+        self.assertIsNone(plan["internalCaller"])
+        self.assertEqual(plan["publishEvents"], [])
+        self.assertEqual(plan["egress"], [dict(target="cluster-dns", protocol="UDP", port=53),
+                                          dict(target="cluster-dns", protocol="TCP", port=53),
+                                          dict(target="kafka", protocol="TCP", port=9092)])
+        for change in (dict(preInjectedSecret=None), dict(preInjectedSecret=SENDER.name),
+                       dict(vsoServiceAccount="kafka-replay"), dict(serviceAccount=existing.auth),
+                       dict(serviceAccount="kafka-replay.infra-ops"), dict(kafkaAccount="infra.central"),
+                       dict(consumerGroup="infra-central"), dict(internalCaller=ADDRESS)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.change_actor("replay", **change)
+
+    def test_only_deployer_may_consume_internal_token_and_publish_infra_events(self):
+        kafka = access_contract()
+        actors = self.plan["executionContract"]
+        sender, verifier = actors["deployment"], actors["verification"]
+        self.assertEqual(sender["internalCaller"], "infra.central")
+        self.assertEqual(sender["kafkaAccount"], kafka["principals"]["infra"]["account"])
+        self.assertEqual(sender["consumerGroup"], kafka["principals"]["infra"]["consumerGroup"])
+        events = sorted(t["reference"] for t in kafka["topics"].values() if t["producer"] == "infra")
+        self.assertEqual(sender["publishEvents"], events)
+        self.assertIsNone(verifier["internalCaller"])
+        self.assertIsNone(verifier["kafkaAccount"])
+        self.assertEqual(verifier["publishEvents"], [])
+        for key in ("internalCaller", "kafkaAccount", "publishEvents", "serviceAccount", "sourcePeer"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                self.change_actor("verification", **{key: sender[key]})
+        with self.assertRaises(ValueError):
+            self.change_actor("deployment", kafkaAccount="kafka-replay.infra-ops")
+
+    def test_no_direct_dependencies_for_any_workload(self):
+        for role, actor in self.plan["executionContract"].items():
+            for target, port in (("rds", 5432), ("redis", 6379), ("vault", 8200), ("github", 443),
+                                 ("argocd", 443), ("s3", 443), ("kubernetes", 443)):
+                with self.subTest(role=role, target=target), self.assertRaises(ValueError):
+                    self.change_actor(role, egress=actor["egress"] + [dict(target=target, port=port, protocol="TCP")])
 
     def test_only_tenant_adds_the_new_hash(self):
         raw, shared = synthetic_inputs()

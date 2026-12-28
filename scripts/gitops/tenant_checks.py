@@ -1,5 +1,9 @@
 """Offline GET and Gateway contracts. No credentials, network client or execution path."""
 
+from dataclasses import dataclass
+from time import monotonic
+from typing import Callable
+
 from catalog import TENANTS, require
 from ledger import check_open_failures
 from manifests import render
@@ -8,6 +12,7 @@ from release import judge
 import tenant_events
 
 GATEWAY = "central/gateway"
+RESPONSE_LIMIT_SECONDS = 3
 VERIFIED = "central.infra.gateway-routes-verified"
 ENDPOINTS = {
     "DEPLOY": "/internal/tenant/tenants/{tenantId}/deployment-jobs/{jobId}/eligibility",
@@ -16,6 +21,52 @@ ENDPOINTS = {
 FIELDS = {"podUid", "configVersion", "regionalDetailStatus", "regionalForwardCount",
           "centralDetailStatus", "otherTenantsPassed", "checkedAt"}
 DEPLOY_DENIALS = ("JOB_MISMATCH", "JOB_NOT_WAITING", "TENANT_ENDED", "DEPLOYMENT_CANCELLED")
+TEARDOWN_DENIALS = ("JOB_MISMATCH", "JOB_NOT_WAITING", "REAPPROVAL_REQUIRED",
+                    "EVIDENCE_INVALIDATED", "EVIDENCE_MISSING", "TEARDOWN_CONDITIONS_NOT_MET")
+
+
+def first_denial(reasons):
+    """Contract fixture only. Tenant supplies the reasons, never infer its internal state."""
+    reasons = set(reasons)
+    require(reasons.issubset(TEARDOWN_DENIALS), "unknown teardown reason")
+    return next((reason for reason in TEARDOWN_DENIALS if reason in reasons), None)
+
+
+class TenantDenied(ValueError):
+    def __init__(self, reason, checked_at):
+        self.reason = reason
+        self.checked_at = checked_at
+        self.action = "stop" if reason == "JOB_MISMATCH" else "hold"
+        super().__init__("Tenant denied request: " + reason)
+
+
+@dataclass(frozen=True)
+class LookupPolicy:
+    """Inject a monotonic test clock separately from any simulated server clock skew."""
+    clock: Callable[[], float] = monotonic
+    skew_seconds: int = 0
+
+    def __post_init__(self):
+        require(callable(self.clock) and type(self.skew_seconds) is int and self.skew_seconds >= 0,
+                "invalid lookup policy")
+
+
+def _query(fetch, path, policy):
+    # Exactly one offline GET. A later recheck must go back through all lifecycle gates.
+    started = policy.clock()
+    try:
+        response = fetch("GET", path)
+    except Exception:
+        raise ValueError("Tenant check unavailable") from None
+    elapsed = policy.clock() - started
+    require(0 <= elapsed <= RESPONSE_LIMIT_SECONDS, "Tenant GET deadline exceeded or invalid clock")
+    require(isinstance(response, tuple) and len(response) == 2, "missing Tenant response")
+    status, body = response
+    require(type(status) is int, "invalid HTTP status")
+    require(status != 403, "restore Tenant caller authentication before a fresh GET")
+    require(status == 200 and type(body) is dict and set(body) == {"data"},
+            "unexpected Tenant status or envelope")
+    return body["data"]
 
 
 def check_results(rows):
@@ -34,13 +85,13 @@ def check_results(rows):
             and rows[0]["configVersion"] == rows[1]["configVersion"], "duplicate Pod or mixed configuration")
 
 
-def check_api(job_type, tenant_id, job_id, fetch, now, verified=None):
+def check_api(job_type, tenant_id, job_id, fetch, now, verified=None, *, policy=LookupPolicy()):
     """Query a fresh simulated transport on every attempt, never a previously stored decision."""
     require(job_type in ("DEPLOY", "TEARDOWN") and callable(fetch), "unsupported Tenant check")
     tenant_events.check_tenant_id(tenant_id)
     tenant_events.check_job_id(job_id)
     instant = tenant_events.check_time(now)
-    expected = dict(tenantId=tenant_id, jobId=job_id, reasonCode=None, checkedAt=now)
+    expected = dict(tenantId=tenant_id, jobId=job_id, reasonCode=None)
     if job_type == "DEPLOY":
         require(verified is None, "wrong deployment evidence")
         # Tenant owns the WAITING decision. A local writer must still check its own fence.
@@ -55,24 +106,30 @@ def check_api(job_type, tenant_id, job_id, fetch, now, verified=None):
         expected.update(isApproved=True, evidenceId=verified["evidenceId"],
                         endAppliedNo=verified["endAppliedNo"], verifyRound=verified["verifyRound"])
     path = ENDPOINTS[job_type].format(tenantId=tenant_id, jobId=job_id)
-    try:
-        response = fetch("GET", path)
-    except Exception:
-        # Do not expose transport diagnostics that could contain request headers.
-        raise ValueError("Tenant check unavailable") from None
-    require(isinstance(response, tuple) and len(response) == 2, "missing Tenant response")
-    status, body = response
-    require(type(status) is int and status == 200 and type(body) is dict and set(body) == {"data"},
-            "unexpected Tenant status or envelope")
-    data = body["data"]
-    require(type(data) is dict and set(data) == set(expected), "wrong Tenant fields")
-    if (job_type == "DEPLOY" and data["isExecutable"] is False
-            and data["reasonCode"] in DEPLOY_DENIALS):
-        raise ValueError("Tenant denied deployment: " + data["reasonCode"])
-    # The rehearsal pins the exact instant. No production clock skew has been agreed.
+    data = _query(fetch, path, policy)
+    require(type(data) is dict and set(data) == set(expected) | {"checkedAt"}, "wrong Tenant fields")
+    checked = tenant_events.check_time(data["checkedAt"])
+    require(data["tenantId"] == tenant_id and data["jobId"] == job_id
+            and abs((instant - checked).total_seconds()) <= policy.skew_seconds,
+            "misdirected or stale Tenant response")
+    if job_type == "TEARDOWN":
+        require(checked >= issued, "approval before evidence")
+        if data["isApproved"] is False:
+            require(data["reasonCode"] in TEARDOWN_DENIALS, "unknown teardown denial")
+            # Nullability on denials is undecided. No such response authorizes removal.
+            for field in ("evidenceId", "endAppliedNo", "verifyRound"):
+                value = data[field]
+                require(value is None or (type(value) is type(expected[field]) and value == expected[field]),
+                        "inconsistent denied evidence")
+            raise TenantDenied(data["reasonCode"], data["checkedAt"])
+    elif data["isExecutable"] is False:
+        require(data["reasonCode"] in DEPLOY_DENIALS, "unknown deployment denial")
+        if data["currentJobId"] is not None:
+            tenant_events.check_job_id(data["currentJobId"])
+        raise TenantDenied(data["reasonCode"], data["checkedAt"])
     require(all(type(data[k]) is type(v) and data[k] == v for k, v in expected.items()),
             "denied, stale or inconsistent Tenant response")
-    return now
+    return data["checkedAt"]
 
 
 def _verify_gateway(payload, files, auth, data, review):

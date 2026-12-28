@@ -7,15 +7,15 @@ from datetime import datetime
 
 from catalog import require
 from policy import canonical, encode
+from tenant_kafka import INFRA_SOURCES, TENANT_SOURCES, kafka_contract
 
 
 @dataclass(frozen=True)
 class Topic:
+    reference: str
     fields: tuple[str, ...]
     duplicates: str
     enums: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    reference: str | None = None
-    proposal: str | None = None
 
 
 JOB = ("tenantId", "jobId")
@@ -23,50 +23,45 @@ WORK = JOB + ("jobType",)
 JOB_TYPES = ("jobType", ("DEPLOY", "TEARDOWN"))
 OUTCOME = ("result", "failureReason", "checkedAt")
 ROUTES = ("tenantId", "endAppliedNo", "verifyRound")
+REQUEST, CANCEL, RESEND = TENANT_SOURCES
+RESULT, RECOVERED, CANCEL_RESULT, VERIFIED, INVALIDATED = INFRA_SOURCES
 TOPICS = {
-    "central.tenant.deployment-requested": Topic(
-        WORK, "동일 작업은 한 번만 실행. 중단·철거 이력 우선", (JOB_TYPES,), "EV-TNT-06"),
-    "central.tenant.deployment-cancel-requested": Topic(
-        JOB + ("requestedAt",), "같은 요청은 최초 중단 결과 보존 제안. 별도 요청은 새 eventId 사용",
-        proposal="EV-TNT-07"),
-    "central.tenant.deployment-result-resend-requested": Topic(
-        WORK + ("requestedAt",), "기록된 철거 결과만 재전송. 철거 재실행 금지",
-        (("jobType", ("TEARDOWN",)),), proposal="EV-TNT-08"),
-    "central.infra.deployment-result": Topic(
-        WORK + OUTCOME, "대기 중인 동일 지자체·작업·종류에 한 번만 반영",
-        (JOB_TYPES, ("result", ("COMPLETED", "FAILED"))), "EV-INF-01"),
-    "central.infra.deployment-recovered": Topic(
-        JOB + ("recoveredAt",), "기존 실패 작업별로 기록. 재배포에는 새 작업 번호 사용",
-        proposal="EV-INF-02"),
-    "central.infra.deployment-cancel-result": Topic(
-        JOB + ("requestEventId",) + OUTCOME, "원 중단 요청의 eventId와 작업을 대조해 한 번만 반영",
-        (("result", ("CANCELLED", "ALREADY_COMPLETED", "ALREADY_FAILED", "CANCEL_FAILED")),),
-        proposal="EV-INF-03"),
-    "central.infra.gateway-routes-verified": Topic(
-        ROUTES + ("gatewayResults", "evidenceId", "verifiedAt"), "무효화된 증빙의 재수용 금지",
-        proposal="EV-INF-04"),
-    "central.infra.gateway-routes-invalidated": Topic(
-        ROUTES + ("evidenceId", "reason", "invalidatedAt"), "해당 증빙만 무효화. 선도착 이력 유지",
-        (("reason", ("CONFIG_CHANGED", "ROLLBACK", "POD_REPLACED")),), proposal="EV-INF-05"),
+    REQUEST: Topic(
+        "EV-TNT-06", WORK, "동일 작업은 한 번만 실행. 중단·철거 이력 우선", (JOB_TYPES,)),
+    CANCEL: Topic(
+        "EV-TNT-07", JOB + ("requestedAt",), "같은 요청은 최초 중단 결과 보존. 별도 요청은 새 eventId 사용"),
+    RESEND: Topic(
+        "EV-TNT-08", WORK + ("requestedAt",), "기록된 철거 결과만 재전송. 철거 재실행 금지",
+        (("jobType", ("TEARDOWN",)),)),
+    RESULT: Topic(
+        "EV-INF-01", WORK + OUTCOME, "대기 중인 동일 지자체·작업·종류에 한 번만 반영",
+        (JOB_TYPES, ("result", ("COMPLETED", "FAILED")))),
+    RECOVERED: Topic(
+        "EV-INF-02", JOB + ("recoveredAt",), "실패 작업별 최초 유효 recoveredAt 유지. 재배포에는 새 작업 번호 사용"),
+    CANCEL_RESULT: Topic(
+        "EV-INF-03", JOB + ("requestEventId",) + OUTCOME, "원 중단 요청의 eventId와 작업을 대조해 한 번만 반영",
+        (("result", ("CANCELLED", "ALREADY_COMPLETED", "ALREADY_FAILED", "CANCEL_FAILED")),)),
+    VERIFIED: Topic(
+        "EV-INF-04", ROUTES + ("gatewayResults", "evidenceId", "verifiedAt"), "무효화된 증빙의 재수용 금지"),
+    INVALIDATED: Topic(
+        "EV-INF-05", ROUTES + ("evidenceId", "reason", "invalidatedAt"), "해당 증빙만 무효화. 선도착 이력 유지",
+        (("reason", ("CONFIG_CHANGED", "ROLLBACK", "POD_REPLACED")),)),
 }
-REQUEST, CANCEL, RESEND, RESULT, RECOVERED, CANCEL_RESULT, VERIFIED, INVALIDATED = TOPICS
 
 
 def _check_numbers():
-    """A proposed number must not shadow an assigned number or another proposal."""
-    seen = set()
-    for name, rule in TOPICS.items():
-        require((rule.reference is None) != (rule.proposal is None), "ambiguous event number status")
-        number = rule.reference if rule.reference is not None else rule.proposal
-        sender = {"central.tenant": "TNT", "central.infra": "INF"}.get(name.rpartition(".")[0])
-        require(sender and type(number) is str and re.fullmatch(f"EV-{sender}-[0-9]{{2}}", number),
-                "event number does not match publisher")
-        require(number not in seen, "duplicate event number")
-        seen.add(number)
+    """Check both the complete mapping and the publisher, including same-side swaps."""
+    require(set(TOPICS) == set(TENANT_SOURCES + INFRA_SOURCES), "unexpected event inventory")
+    for names, sender, prefix, first in ((TENANT_SOURCES, "tenant", "TNT", 6),
+                                         (INFRA_SOURCES, "infra", "INF", 1)):
+        for index, name in enumerate(names, first):
+            require(name.startswith(f"central.{sender}.")
+                    and TOPICS[name].reference == f"EV-{prefix}-{index:02d}",
+                    "event number does not match topic and publisher")
 
 
 def access_contract():
-    """Review-only topic rights. No identities, group grants or enabled principal."""
+    """Review the eight event directions separately from broker and replay permissions."""
     _check_numbers()
     topics = {}
     for name, rule in TOPICS.items():
@@ -74,12 +69,10 @@ def access_contract():
         consumer = "infra" if producer == "tenant" else "tenant"
         topics[name] = dict(producer=producer, consumer=consumer, key="tenantId",
                             operations={producer: ["Write"], consumer: ["Read"]},
-                            reference=rule.reference, proposal=rule.proposal, required=list(rule.fields),
+                            reference=rule.reference, required=list(rule.fields),
                             enums={field: list(values) for field, values in rule.enums},
                             duplicates=rule.duplicates)
-    return dict(enabled=False, protocol="SASL_SSL", mechanism="SCRAM-SHA-512",
-                principals={s: dict(account=None, consumerGroup=None) for s in ("tenant", "infra")},
-                topics=topics)
+    return kafka_contract(topics)
 
 
 def validate_access(candidate):
@@ -91,7 +84,7 @@ def topic_table():
     lines = ["| 번호와 상태 | 토픽 | 발신 Write | 수신 Read | 키 | 필수 payload | 허용값 | 중복 처리 | 운영 |",
              "| --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
     for name, row in contract["topics"].items():
-        label = f"확정 {row['reference']}" if row["reference"] else f"제안 {row['proposal']}"
+        label = f"확정 {row['reference']}"
         enums = " / ".join(f"{field} " + ", ".join(options) for field, options in row["enums"].items())
         lines.append("| " + " | ".join([label, f"`{name}`", row["producer"], row["consumer"], row["key"],
                                         ", ".join(row["required"]), enums or "없음", row["duplicates"],
@@ -155,10 +148,10 @@ def check_payload(topic_name, payload):
 
 
 def simulation_type(topic):
-    """Only offline rehearsals may substitute a proposal for an assigned event type."""
+    """Offline rehearsals accept the same assigned numbers as the agreed contract."""
     require(type(topic) is str and topic in TOPICS, "unapproved topic")
     _check_numbers()
-    return TOPICS[topic].reference or TOPICS[topic].proposal
+    return TOPICS[topic].reference
 
 
 def validate_event(topic: str, key: str, event: dict) -> None:

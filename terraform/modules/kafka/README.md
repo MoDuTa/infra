@@ -129,7 +129,7 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 
 ### 토픽과 컨슈머 그룹별 ACL
 
-[Kafka 4.3 권한 표](https://kafka.apache.org/43/security/authorization-and-acls/)에 따라 기본 거부를 유지한다. 담당 서비스의 인증 주체별로 승인한 토픽 이름과 그룹 ID를 정확히 열거한다. `CreateTopics`는 클러스터 생성 권한이 없어도 토픽별 `Create`로 심사할 수 있다. 전체 토픽 와일드카드, `Cluster` 전체 `Create`와 애플리케이션의 `Delete`는 허용하지 않는다.
+[Kafka 4.3 권한 표](https://kafka.apache.org/43/security/authorization-and-acls/)에 따라 기본 거부를 유지한다. 인증 주체별로 승인한 토픽 이름을 정확히 열거한다. 소비 그룹은 기존 백엔드 서비스의 승인된 접두사 정책을 유지한다. [인프라 배포 계정](../../../docs/tenant-topics.md)은 기본 그룹과 실제 사용하는 재시도 그룹을 이름별로만 등록한다. 재처리 전용 그룹까지 포함하는 접두사 권한은 부여하지 않는다. `CreateTopics`는 클러스터 생성 권한이 없어도 토픽별 `Create`로 심사할 수 있다. 전체 토픽 와일드카드, `Cluster` 전체 `Create`와 애플리케이션의 `Delete`는 허용하지 않는다.
 
 | 인증 주체 | 허용 범위 | 명시할 권한 | 함께 허용되는 권한 |
 | --- | --- | --- | --- |
