@@ -32,6 +32,45 @@ class Inventory(unittest.TestCase):
         self.assertTrue(all([x["kind"] for x in docs] == ["Service"]
                             for docs in render(baseline).values()))
 
+    def test_local_capacity_overlays(self):
+        # Review a separate in-memory copy. Neither approvals nor live input validation change.
+        from capacity import check_proposal, patches
+        from manifests import check_unit, render_one
+
+        values, _ = decode(self.f, True)
+        checked = {False: 0, True: 0}
+        for u in UNITS.values():
+            for restore in ((False, True) if u.db else (False,)):
+                with self.subTest(unit=u.id, restore=restore):
+                    modes = {u.id} if restore else set()
+                    files = desired(values, modes) if restore else self.f
+                    path = u.source + "/kustomization.yaml"
+                    inputs = {k: v for k, v in files.items()
+                              if k.startswith((u.source + "/", u.base + "/"))}
+                    original = render_one(u.source, tuple(sorted(inputs.items())))
+                    config, = documents(inputs[path])
+                    config.setdefault("patches", []).extend(patches(u, restore))
+                    inputs[path] = dump(config)
+                    items = render_one(u.source, tuple(sorted(inputs.items())))
+                    check_unit(u, items, values, modes)
+                    check_proposal(u, items, restore)
+
+                    # Remove only the verified additions on a copy of the cached render.
+                    stripped = copy.deepcopy(items)
+                    for item in stripped:
+                        if item["kind"] not in ("Deployment", "Job"):
+                            continue
+                        pod = item["spec"]["template"]["spec"]
+                        del pod["containers"][0]["resources"]
+                        if item["kind"] == "Deployment":
+                            if u.key == "gateway":
+                                pod["topologySpreadConstraints"].pop()
+                            else:
+                                del pod["topologySpreadConstraints"]
+                    self.assertEqual(stripped, original)
+                    checked[restore] += 1
+        self.assertEqual(checked, {False: 27, True: 25})
+
     def test_inventory(self):
         self.assertEqual(len(UNITS), 27)
         self.assertEqual(len(set(CENTRAL + REGIONAL) - {"admin-web"}), 19)
