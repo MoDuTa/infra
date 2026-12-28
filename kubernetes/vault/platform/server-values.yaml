@@ -1,0 +1,102 @@
+global:
+  tlsDisable: false
+injector:
+  enabled: false
+csi:
+  enabled: false
+ui:
+  enabled: false
+server:
+  annotations: {moduta.io/bootstrap: vault-server}
+  terminationGracePeriodSeconds: 60
+  image:
+    repository: hashicorp/vault
+    tag: "2.2.2"
+  dev:
+    enabled: false
+  ha:
+    enabled: false
+    apiAddr: https://vault.vault.svc:8200
+  standalone:
+    enabled: true
+    config: |-
+      ui = false
+      disable_mlock = true
+      listener "tcp" {
+        address = "[::]:8200"
+        cluster_address = "[::]:8201"
+        tls_disable = 0
+        tls_min_version = "tls12"
+        tls_cert_file = "/vault/tls/tls.crt"
+        tls_key_file = "/vault/tls/tls.key"
+      }
+      storage "file" {
+        path = "/vault/data"
+      }
+  extraEnvironmentVars:
+    VAULT_CACERT: /vault/tls/ca.crt
+    VAULT_TLS_SERVER_NAME: vault.vault.svc
+  volumes:
+    - name: server-tls
+      secret:
+        secretName: vault-server-tls
+        defaultMode: 288  # 0440
+        items:
+          - {key: tls.key, path: tls.key}
+          - {key: tls.crt, path: tls.crt}
+          - {key: ca.crt, path: ca.crt}
+  volumeMounts:
+    - {name: server-tls, mountPath: /vault/tls, readOnly: true}
+  dataStorage:
+    enabled: true
+    storageClass: vault-encrypted-gp3
+    size: 5Gi
+  auditStorage:
+    enabled: true
+    storageClass: vault-encrypted-gp3
+    size: 5Gi
+  persistentVolumeClaimRetentionPolicy:
+    whenDeleted: Retain
+    whenScaled: Retain
+  serviceAccount:
+    createSecret: false
+    serviceDiscovery:
+      enabled: false
+  authDelegator:
+    enabled: false
+  nodeSelector:
+    moduta.io/role: platform
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 512Mi}
+  statefulSet:
+    securityContext:
+      pod:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      container:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+  service:
+    annotations: {moduta.io/access: internal-tls}
+    type: ClusterIP
+    publishNotReadyAddresses: false
+  networkPolicy:
+    enabled: true
+    ingress:
+      - from:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: vault-secrets-operator
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/instance: vso
+                control-plane: controller-manager
+        ports:
+          - {port: 8200, protocol: TCP}
+  # chart 기본 probe가 인증서 검증을 생략하므로 vault_platform.py가 CA 검증 probe를 넣는다.
+  readinessProbe:
+    enabled: false
