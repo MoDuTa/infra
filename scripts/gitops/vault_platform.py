@@ -100,6 +100,7 @@ def validate_vso(resource: dict):
 
 def helm(component):
     name, version, app, _ = CHARTS[component]
+    verified = archive(component)
     release = "vault" if component == "server" else "vso"
     binary = chart_dir() / "bin/helm"
     if binary.exists():
@@ -115,7 +116,7 @@ def helm(component):
 
         require(run("version", "--template", "{{.Version}}").strip() == "v3.22.2", "Helm v3.22.2 필요")
         chart = Path(scratch) / f"{name}-{version}.tgz"
-        chart.write_bytes(archive(component))
+        chart.write_bytes(verified)
         values = Path(scratch) / "values.yaml"
         text = regular(DIRECTORY / f"{component}-values.yaml").read_text()
         documents(text)

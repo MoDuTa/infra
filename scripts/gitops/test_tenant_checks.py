@@ -1,0 +1,220 @@
+"""Simulated Tenant checks bound to an actual rendered GitOps rehearsal."""
+
+import unittest
+from copy import deepcopy
+from unittest.mock import Mock
+
+from policy import fingerprint
+from tenant_checks import check_api, check_gateway, check_results
+from test_review import config_map, issue, observed
+
+NOW = "2026-12-28T14:00:00+09:00"
+LATER = "2026-12-28T14:00:01+09:00"
+
+
+def api_sample(job_type, tenant_id, job_id, now, verified=None):
+    data = dict(tenantId=tenant_id, jobId=job_id, checkedAt=now, reasonCode=None)
+    if job_type == "DEPLOY":
+        data.update(isExecutable=True, currentJobId=job_id, jobStatus="WAITING")
+    elif job_type == "TEARDOWN":
+        data.update(isApproved=True, evidenceId=verified["evidenceId"], endAppliedNo=verified["endAppliedNo"],
+                    verifyRound=verified["verifyRound"])
+    else:
+        raise ValueError("wrong job type")
+    return 200, dict(data=data)
+
+
+def attest(payload, files, auth, data, review):
+    # Reissue the review to test semantic failures independently of fingerprint mismatches.
+    receipt = auth["gatewayReviews"][payload["evidenceId"]]
+    review.update(payload=fingerprint(payload), rollout=fingerprint(data), traces=fingerprint(receipt["traces"]))
+    receipt["approval"] = fingerprint(review)
+
+
+def gateway_sample(evidence_id="evidence-example-001", verify_round=1, end_applied_no=5, verified_at=NOW):
+    files, auth, data = deepcopy(observed("route:001"))
+    version = config_map(files)["metadata"]["name"]
+    rows, traces = [], {}
+    for pod in data["units"]["central/gateway"]["pods"]:
+        uid = pod["uid"]
+        info = dict(podUid=uid, configVersion=version, checkedAt=verified_at)
+        rows.append(dict(**info, regionalDetailStatus=410, regionalForwardCount=0,
+                         centralDetailStatus=200, otherTenantsPassed=True))
+        traces[uid] = dict(**info, tenantId="001", captureComplete=True,
+                           regional=dict(requestId="region-" + uid, route="RT-GWY-06", forwards=[]),
+                           central=dict(requestId="central-" + uid, route="RT-GWY-14",
+                                        servedBy="http://rental.central:8080"))
+    payload = dict(tenantId="001", gatewayResults=rows, evidenceId=evidence_id, verifyRound=verify_round,
+                   endAppliedNo=end_applied_no, verifiedAt=verified_at)
+    review = dict(evidenceId=evidence_id, reviewer="simulation-operator", confirmed=True, confirmedAt=verified_at)
+    auth["gatewayReviews"] = {evidence_id: dict(reviewer=review["reviewer"], traces=traces)}
+    args = payload, files, auth, data, review
+    attest(*args)
+    return args
+
+
+class TenantChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.verified = gateway_sample()[0]
+
+    def check(self, job, fetch, now=NOW):
+        return check_api(job, "001", "job-1", fetch, now, self.verified if job == "TEARDOWN" else None)
+
+    def test_exact_two_get_contracts(self):
+        for job, suffix in (("DEPLOY", "deployment-jobs/job-1/eligibility"),
+                            ("TEARDOWN", "teardown-jobs/job-1/approval")):
+            fetch = Mock(return_value=api_sample(job, "001", "job-1", NOW, self.verified))
+            self.assertEqual(self.check(job, fetch), NOW)
+            fetch.assert_called_once_with("GET", "/internal/tenant/tenants/001/" + suffix)
+
+    def test_invalid_identity_does_not_issue_request(self):
+        for job, tenant, uid in (("DELETE", "001", "job"), ("DEPLOY", "1", "job"),
+                                 ("DEPLOY", "001", "../other"), ("DEPLOY", "001", "job?admin=1"),
+                                 ("DEPLOY", "001", "j" * 41), ("DEPLOY", 1, "job")):
+            fetch = Mock()
+            with self.subTest(uid=uid), self.assertRaises(ValueError):
+                check_api(job, tenant, uid, fetch, NOW)
+            fetch.assert_not_called()
+
+    def test_failed_transport_never_reuses_success(self):
+        for job in ("DEPLOY", "TEARDOWN"):
+            ok = api_sample(job, "001", "job-1", NOW, self.verified)
+            for failure in (None, TimeoutError(), ConnectionError(), (401, ok[1]), (403, ok[1]), (503, ok[1]), ok):
+                fetch = Mock(side_effect=[ok, failure])
+                self.check(job, fetch)
+                with self.subTest(job=job, failure=str(failure)), self.assertRaises(ValueError):
+                    self.check(job, fetch, LATER)
+                self.assertEqual(fetch.call_count, 2)
+
+    def test_job_types_never_share_an_approval(self):
+        for job, other in (("DEPLOY", "TEARDOWN"), ("TEARDOWN", "DEPLOY")):
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                self.check(job, Mock(return_value=api_sample(other, "001", "job-1", NOW, self.verified)))
+
+    def test_missing_fields_and_wrong_response_types(self):
+        for job in ("DEPLOY", "TEARDOWN"):
+            status, body = api_sample(job, "001", "job-1", NOW, self.verified)
+            for key in body["data"]:
+                malformed = deepcopy(body)
+                del malformed["data"][key]
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    self.check(job, Mock(return_value=(status, malformed)))
+            for wrong in (dict(tenantId="002"), dict(jobId="other"), dict(checkedAt="2026-12-28T05:00:00Z"),
+                          dict(tenantId=1), dict(reasonCode="hold")):
+                malformed = deepcopy(body)
+                malformed["data"].update(wrong)
+                with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                    self.check(job, Mock(return_value=(status, malformed)))
+
+    def test_only_current_waiting_deployment(self):
+        for change in (dict(currentJobId="old"), dict(jobStatus="FAILED"), dict(isExecutable=False),
+                       dict(isExecutable=1)):
+            response = api_sample("DEPLOY", "001", "job-1", NOW)
+            response[1]["data"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check("DEPLOY", Mock(return_value=response))
+
+    def test_latest_teardown_approval_must_match_all_fields(self):
+        for change in (dict(isApproved=False), dict(isApproved=1), dict(evidenceId="new"),
+                       dict(endAppliedNo=6), dict(verifyRound=2), dict(verifyRound=True)):
+            response = api_sample("TEARDOWN", "001", "job-1", NOW, self.verified)
+            response[1]["data"].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                self.check("TEARDOWN", Mock(return_value=response))
+
+    def test_teardown_does_not_query_before_verification(self):
+        for field in ("verifiedAt", "checkedAt", "tenantId"):
+            verified = deepcopy(self.verified)
+            if field == "checkedAt":
+                verified["gatewayResults"][0][field] = LATER
+            else:
+                verified[field] = LATER if field == "verifiedAt" else "002"
+            fetch = Mock()
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                check_api("TEARDOWN", "001", "job-1", fetch, NOW, verified)
+            fetch.assert_not_called()
+
+
+class GatewayChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.args = gateway_sample()
+
+    def test_both_pods_and_operator_review(self):
+        args = deepcopy(self.args)
+        check_gateway(*args)
+        self.assertEqual(args, self.args)
+
+    def test_gateway_requires_current_independent_rehearsal(self):
+        for change in (dict(environment="demo"), dict(observations={}), dict(head="a" * 40)):
+            args = deepcopy(self.args)
+            args[2].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_gateway(*args)
+
+    def test_only_two_distinct_gateway_pods(self):
+        rows = self.args[0]["gatewayResults"]
+        for invalid in (rows[:1], rows + [rows[1]], [rows[0], rows[0]], tuple(rows)):
+            with self.assertRaises(ValueError):
+                check_results(invalid)
+
+    def test_strict_seven_fields_per_pod(self):
+        for change in (dict(extra=0), dict(regionalDetailStatus=200), dict(centralDetailStatus=500),
+                       dict(regionalForwardCount=1), dict(otherTenantsPassed=False),
+                       dict(checkedAt="2026-12-28T05:00:00Z"), dict(regionalForwardCount=False),
+                       dict(centralDetailStatus=200.0), dict(otherTenantsPassed=1), dict(configVersion="old")):
+            rows = deepcopy(self.args[0]["gatewayResults"])
+            rows[1].update(change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_results(rows)
+
+    def test_wrong_config_or_replaced_pod(self):
+        for field in ("configVersion", "podUid"):
+            args = deepcopy(self.args)
+            for i, row in enumerate(args[0]["gatewayResults"]):
+                row[field] = "other" if field == "configVersion" else "replacement-" + str(i)
+            attest(*args)
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "mounted"):
+                check_gateway(*args)
+
+    def test_hidden_regional_forward_and_wrong_central_destination(self):
+        for case in ("forward", "central", "same-request", "partial"):
+            args = deepcopy(self.args)
+            trace = next(iter(next(iter(args[2]["gatewayReviews"].values()))["traces"].values()))
+            if case == "forward":
+                trace["regional"]["forwards"].append("region-001")
+            elif case == "central":
+                trace["central"]["servedBy"] = "http://rental.region-001:8080"
+            elif case == "same-request":
+                trace["central"]["requestId"] = trace["regional"]["requestId"]
+            else:
+                trace["captureComplete"] = False
+            attest(*args)
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check_gateway(*args)
+
+    def test_independent_gitops_probe_failure(self):
+        for tenant in ("001", "002"):
+            args = deepcopy(self.args)
+            _, _, auth, data, _ = args
+            history = data["smoke"]["gateway-2"]["history"]
+            probe = next(r for r in history if r["tenantId"] == tenant and r["status"] == 200)
+            probe["servedBy"] = "http://rental.region-001:8080"
+            issue(auth, data)
+            attest(*args)
+            with self.subTest(tenant=tenant), self.assertRaises(ValueError):
+                check_gateway(*args)
+
+    def test_review_required_and_bound_to_verified_records(self):
+        for change in (None, dict(confirmed=False), dict(reviewer="another"), dict(confirmedAt=LATER),
+                       dict(evidenceId="other"), dict(rollout="stale")):
+            args = deepcopy(self.args)
+            if change is None:
+                args[2]["gatewayReviews"].clear()
+            else:
+                args[-1].update(change)
+                receipt = next(iter(args[2]["gatewayReviews"].values()))
+                receipt["approval"] = fingerprint(args[-1])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_gateway(*args)

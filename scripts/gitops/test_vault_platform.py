@@ -33,6 +33,15 @@ class VaultPlatform(unittest.TestCase):
                         else:
                             render(component)
 
+    def test_corrupt_chart_never_invokes_helm(self):
+        name, version, _, _ = CHARTS["server"]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / f"{name}-{version}.tgz").write_bytes(b"damaged")
+            with patch.dict(os.environ, VAULT_CHART_DIR=tmp), patch("vault_platform.subprocess.check_output") as cli:
+                with self.assertRaisesRegex(ValueError, "SHA-256"):
+                    render("server")
+                cli.assert_not_called()
+
     def test_only_reviewed_platform_objects(self):
         for component, data in (("server", self.server), ("operator", self.operator)):
             validate_platform(component, documents("---\n".join(dump(obj) for obj in data)))
