@@ -118,7 +118,7 @@ jobs:
     if: github.event.action != 'edited' || github.event.changes.base != null
     name: GitOps / Validation${{ github.event.action == 'edited' && github.event.changes.base == null && ' (metadata only)' || '' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       KUBECONFIG: /dev/null
     steps:
@@ -149,8 +149,10 @@ jobs:
             jq -e '.clientVersion.gitVersion == env.KUBECTL_VERSION and .kustomizeVersion == "v5.8.1"'
           export PATH="$work/bin:$PATH"
           export ALB_SCHEMA_DIR="$work/openapi" GITOPS_SCHEMA_DIR="$work/argocd"
+          export VAULT_CHART_DIR="$work/vault"
           python3 -m pip install -r scripts/requirements-alb.txt
           python3 scripts/alb_schema.py --fetch
           ./scripts/fetch-argocd.sh
-          shellcheck scripts/check-gitops.sh scripts/fetch-argocd.sh
+          shellcheck scripts/check-gitops.sh scripts/fetch-argocd.sh scripts/fetch-vault.sh
+          ./scripts/fetch-vault.sh
           ./scripts/check-gitops.sh

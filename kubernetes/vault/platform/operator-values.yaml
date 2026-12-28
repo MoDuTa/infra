@@ -1,0 +1,40 @@
+controller:
+  replicas: 1
+  strategy: {type: Recreate}
+  nodeSelector:
+    moduta.io/role: platform
+  podSecurityContext:
+    runAsNonRoot: true
+    seccompProfile: {type: RuntimeDefault}
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities: {drop: [ALL]}
+  # vault_platform.py와 업무 네임스페이스별 Role로 나눈다.
+  rbac:
+    enabled: false
+  manager:
+    maxConcurrentReconciles: 4
+    image:
+      repository: hashicorp/vault-secrets-operator
+      tag: "1.6.2"
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: 250m, memory: 256Mi}
+    clientCache:
+      persistenceModel: none
+    globalVaultAuthOptions:
+      allowDefaultGlobals: false
+    globalTransformationOptions:
+      excludeRaw: true
+defaultVaultConnection:
+  enabled: false
+defaultAuthMethod:
+  enabled: false
+csi:
+  enabled: false
+hooks:
+  upgradeCRDs:
+    enabled: false
+tests:
+  enabled: false

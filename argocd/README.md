@@ -14,10 +14,14 @@ python3 -m venv "$work/venv"
 export PATH="$work/venv/bin:$PATH"
 python3 -m pip install -r scripts/requirements-alb.txt
 export ALB_SCHEMA_DIR="$work/openapi" GITOPS_SCHEMA_DIR="$work/argocd"
+export VAULT_CHART_DIR="$work/vault"
 python3 scripts/alb_schema.py --fetch
 ./scripts/fetch-argocd.sh
+./scripts/fetch-vault.sh
 ./scripts/check-gitops.sh
 ```
+
+[Vault 공급 후보](../docs/vault.md)는 별도 플랫폼 관리 범위다. 같은 검사에서 고정 차트와 CRD, 승인 전 Kustomize 사본, 교체·회수 모의 시험도 실행한다. 합성 결과로 운영 승인이나 `prepared.secretsVerified`를 변경하지 않는다.
 
 [스키마 준비](../scripts/fetch-argocd.sh)는 버전과 SHA-256을 고정한다. 기존 파일이 있으면 새 디렉터리를 쓴다. [검증기](../scripts/gitops/manifests.py)는 로컬 스키마와 제한된 파일 목록, 참조, 모드, 서비스별 소유권과 실제 Kustomize 출력을 대조한다. GitOps 경로에 심볼릭 링크·원격 참조·생성 플러그인·중복 키·빈 출력·미등록 경로를 허용하지 않는다. 서비스 구성을 확장할 때는 [선언한 계약](../scripts/gitops/catalog.py)과 YAML, 거부 사례를 같이 검토한다.
 
