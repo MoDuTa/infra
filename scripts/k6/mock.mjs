@@ -6,6 +6,7 @@ const fixtures = ['seoul','daejeon'].map(city=>JSON.parse(readFileSync(new URL(c
 const at = '2027-01-01T09:00:00+09:00';
 
 export function mock(mode='normal') {
+  let seoulRequests=0;
   return http.createServer((req,res)=>{
     const url = new URL(req.url,'http://127.0.0.1');
     const f = fixtures.find(x=>x.tenant===req.headers['x-tenant-id']);
@@ -23,7 +24,8 @@ export function mock(mode='normal') {
     if (mode==='http') return send(503,{});
     if (mode==='timeout') return setTimeout(()=>send(200,{}),400);
     if (mode==='malformed') return send(200,{data:'bad'});
-    const city = mode==='mixed' ? fixtures.find(x=>x!==f) : f;
+    const mixedOnce = mode==='mixedOnce' && f.tenant==='001' && ++seoulRequests===11;
+    const city = mode==='mixed' || mixedOnce ? fixtures.find(x=>x!==f) : f;
     const inventory = {status:'CURRENT',availableCount:city.tenant==='001'?4:2,stockChangedAt:at,appliedAt:at};
     if (mode==='zero') inventory.availableCount=0;
     if (mode==='initial') Object.assign(inventory,{status:'INITIAL',availableCount:0,stockChangedAt:null});
@@ -35,11 +37,19 @@ export function mock(mode='normal') {
     const row = {...coords,stationId:city.stationId,stationName:city.q+' 시험소',
       tenantId:city.tenant,tenantName:city.tenant==='001'?'서울':'대전',tenantGuide:'NORMAL',
       returnAllowed:true,status:'OPERATING',inventory};
-    if (detail) return send(200,{data:{...row,address:'합성 주소',rackCount:10,
+    if (mode==='paused' || mode==='badReturn') {
+      row.status='PAUSED';
+      row.returnAllowed=mode==='badReturn';
+    }
+    if (mode==='badQuery' && search) row.stationName='무관한 이름';
+    if (detail) return send(200,{data:{...row,address:'합성 주소',rackCount:mode==='badRack'?0:10,
       hasReturnStation:true,operatingHours:null,closedDays:null}});
-    const cluster = map && mode==='clusters';
+    const cluster = map && ['clusters','badCluster'].includes(mode);
     const page = {nextCursor:null,size:500,tenantGuide:'NORMAL',hasReturnStation:true,
       ...(map?{mode:cluster?'CLUSTERS':'POINTS'}:{hasMore:false})};
+    if (cluster && mode!=='badCluster') page.size=400;
+    if (search && mode==='badSize') page.size=400;
+    if (search && mode==='badCursor') page.nextCursor='unexpected';
     send(200,{data:mode==='empty'?[]:cluster?[{...coords,stationCount:501}]:[row],page});
   });
 }

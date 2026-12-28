@@ -18,6 +18,21 @@ function stats(samples,seconds) {
   };
 }
 
+export function recoveryFor(cfg,tenant,base,timeline) {
+  const phase = cfg.name==='regional-isolation' && tenant==='001' ? 'daejeon-rise' : 'recovered';
+  const start = cfg.phases.indexOf(phase)*cfg.seconds;
+  if (start<0) return null;
+  const result = {start,seconds:null,status:'not-observed'};
+  if (!base || base.errors) return {...result,status:'invalid-baseline'};
+  let streak=0;
+  for (let t=start;t<cfg.phases.length*cfg.seconds;t++) {
+    const w=timeline[tenant+'/'+t];
+    streak=w && !w.errors && w.p95Ms<=base.p95Ms ? streak+1 : 0;
+    if (streak===2) return {...result,seconds:t-start+1,status:'recovered'};
+  }
+  return result;
+}
+
 export async function report(file,cfg,started,ended,exitCode) {
   const concurrentVUs={};
   const groups=new Map(), inventory={}, reasons={}, windows=new Map();
@@ -45,21 +60,17 @@ export async function report(file,cfg,started,ended,exitCode) {
     windows.get(key).push(data);
   }
   if (!origin) throw Error('No station samples');
-  const metrics={}, timeline={}, recovery={};
+  const metrics={}, timeline={}, recovery={}, recoveryStartSeconds={}, recoveryStatus={};
   const duration=cfg.name==='smoke'?Math.max(.001,(ended-started)/1000):cfg.seconds;
   for (const [key,list] of groups) metrics[key]=stats(list,duration);
   for (const [key,list] of windows) timeline[key]=stats(list,1);
   for (const {tenant} of cfg.regions) {
     const base=metrics[tenant+'/baseline/all'];
-    const release=cfg.phases.indexOf('recovered')*cfg.seconds;
-    if (!base || release<0) continue;
-    recovery[tenant]=null;
-    let streak=0;
-    for (let i=0;i<cfg.seconds;i++) {
-      const w=timeline[tenant+'/'+(release+i)];
-      streak=w && !w.errors && w.p95Ms<=base.p95Ms ? streak+1 : 0;
-      if (streak===2) {recovery[tenant]=i+1;break;}
-    }
+    const result=recoveryFor(cfg,tenant,base,timeline);
+    if (!result) continue;
+    recovery[tenant]=result.seconds;
+    recoveryStartSeconds[tenant]=result.start;
+    recoveryStatus[tenant]=result.status;
   }
   const missing=[];
   for (const r of cfg.regions) for (const phase of cfg.phases) for (const api of ['map','search','detail']) {
@@ -71,5 +82,5 @@ export async function report(file,cfg,started,ended,exitCode) {
     firstSampleApprox:new Date(origin).toISOString(),phaseSeconds:cfg.name==='smoke'?null:cfg.seconds,
     phases:cfg.phases,vuPlan:cfg.name==='smoke'?[1,1]:cfg.stages,
     timeoutMs:cfg.timeout,pauseMs:cfg.pause,stopPercent:cfg.stop,missing,reasons,inventory,
-    recoverySeconds:recovery,concurrentVUs,metrics,timeline};
+    recoverySeconds:recovery,recoveryStartSeconds,recoveryStatus,concurrentVUs,metrics,timeline};
 }

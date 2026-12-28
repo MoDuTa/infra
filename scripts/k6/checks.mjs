@@ -25,12 +25,17 @@ export function validate(api, body, region) {
   const map = api==='map';
   const data = body?.data;
   const page = detail ? data : body?.page;
+  // Inspect every item first so a malformed earlier field cannot mask a foreign tenant.
+  const rows = Array.isArray(data) ? data : [data];
+  if (rows.some(row =>
+    (/^\d{3}$/.test(row?.tenantId) && row.tenantId!==region.tenant) ||
+    (/^\d{3}-/.test(row?.stationId) && !String(row.stationId).startsWith(region.tenant+'-'))
+  )) return 'mixed';
   if (!guide(page?.tenantGuide) || !flag(page.hasReturnStation)) return 'metadata';
   if (!detail) {
-    if (!Array.isArray(data) || !count(page.size) || !page.size || data.length>page.size ||
-        !nullable(page.nextCursor)) return 'page';
-    if (map ? !['POINTS','CLUSTERS'].includes(page.mode) || page.nextCursor!==null :
-        !flag(page.hasMore)) return 'page';
+    const size = map && page.mode==='CLUSTERS' ? 400 : 500;
+    if (!Array.isArray(data) || page.size!==size || data.length>size || page.nextCursor!==null) return 'page';
+    if (map ? !['POINTS','CLUSTERS'].includes(page.mode) : !flag(page.hasMore)) return 'page';
   }
   const clusters = map && page.mode==='CLUSTERS';
   if (clusters && (!data.length || data.length>400)) return 'cluster';
@@ -47,8 +52,10 @@ export function validate(api, body, region) {
     if (detail && row.stationId!==region.id) return 'station';
     if (!text(row.stationName) || !nullable(row.tenantName) || row.tenantGuide!==page.tenantGuide ||
         !flag(row.returnAllowed) || !['OPERATING','PAUSED'].includes(row.status)) return 'station';
+    if (row.returnAllowed!==(row.status==='OPERATING')) return 'returnAllowed';
+    if (api==='search' && !row.stationName.includes(region.q.trim())) return 'query';
     if (!inventory(row.inventory)) return 'inventory';
-    if (detail && (!text(row.address) || !count(row.rackCount) || !nullable(row.operatingHours) ||
+    if (detail && (!text(row.address) || !count(row.rackCount) || row.rackCount<1 || !nullable(row.operatingHours) ||
         !nullable(row.closedDays))) return 'detail';
   }
   return 'ok';

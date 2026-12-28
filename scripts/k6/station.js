@@ -66,9 +66,10 @@ export default function () {
     }
     check(res,{'HTTP 200':x=>x.status===200},tags);
     if (res.status===200) check(res,{'station contract':()=>reason==='ok'},tags);
-    errors.add(reason!=='ok',tags);
+    if (reason!=='mixed') errors.add(reason!=='ok',tags);
     ms.add(res.timings.duration,{...tags,reason,activeVUs:String(activeVUs),worker:String(exec.vu.idInTest),
       second:String(Math.floor(start/1000))});
+    if (reason==='mixed') exec.test.abort('Cross-tenant station response');
     if (cfg.name!=='smoke') sleep(cfg.pause/1000);
   }
 }

@@ -54,14 +54,15 @@ export function config(env, name, fixtures) {
     smoke:['smoke'], load:['baseline'],
     stress:['baseline','rise','high','fall','recovered'],
     spike:['baseline','spike','recovered'],
-    'regional-isolation':['baseline','seoul-rise','seoul-spike','daejeon-rise','recovered'],
+    'regional-isolation':['baseline','seoul-rise','seoul-high','seoul-spike','daejeon-rise','daejeon-high','recovered'],
     recovery:['baseline','high','recovered']
   }[name];
   const stages = regions.map((r,i) => phases.flatMap(phase => {
     const duration = seconds+'s';
     const ramp = phase==='rise' || phase==='fall' || phase===(i===0?'seoul-rise':'daejeon-rise');
     const surge = phase==='spike' || (i===0 && phase==='seoul-spike');
-    const target = surge ? r.peak : phase==='high' || (ramp && phase!=='fall') ? r.high : r.base;
+    const hold = phase==='high' || phase===(i===0?'seoul-high':'daejeon-high');
+    const target = surge ? r.peak : hold || (ramp && phase!=='fall') ? r.high : r.base;
     if (ramp) return [{duration,target}];
     return [{duration:'0s',target},{duration,target}];
   }));
