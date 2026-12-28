@@ -86,7 +86,10 @@ node run.mjs regional-isolation
 - metrics 키는 `지역/구간/API`다. all은 같은 지역과 구간의 세 API 합계다. avgMs, p95Ms, p99Ms는 완료된 요청의 k6 HTTP duration이며 백분위는 최근접 순위법을 쓴다. RPS는 표본 수를 구간 초로 나눈 값이다. smoke에서는 실행기 전체 경과 시간을 쓴다.
 - httpFailureRate는 200 이외 응답과 전송 실패 비율이다. validationSuccessRate는 200 응답 중 계약 검증 통과 비율이며 200 응답이 없으면 null이다. timeouts는 제한 시간 초과 건수다. reasons에서 실패 유형을 확인한다.
 - concurrentVUs는 각 요청 시작 시 k6가 보고한 전체 활성 VU 수의 초별 최댓값이다. 요청 사이의 순간 변화는 놓칠 수 있다. activeWorkers는 구간에 응답 표본을 남긴 고유 VU 수이며 순간 동시 접속 수와 다르다. vuPlan의 목표와 timeline의 지역별 초 단위 관측 VU를 같이 본다. inventory는 지역/구간/API/상태별 관측 지점 건수다. 같은 지점의 반복 조회를 포함한다.
-- `002/baseline/search`와 `002/seoul-rise/search`, `002/seoul-spike/search`, `002/recovered/search`를 비교한다. 대전 VU가 일정할 때 p95 차이(ms), RPS 변화율, 오류율 차이(%p)를 기록한다. 반대 방향은 서울 baseline과 daejeon-rise를 비교한다.
+- `regional-isolation`에서는 관측 지역의 VU가 기본값으로 유지되는지 확인하고, 같은 지역·API의 기준 구간 대비 각 구간의 p95 차이(ms), RPS 변화율, 오류율 차이(%p)를 기록한다. 검색 API의 비교 예시는 다음과 같다.
+  - 서울 부하가 대전에 미치는 영향은 `002/baseline/search`를 기준으로 `002/seoul-rise/search`(증가), `002/seoul-high/search`(목표 유지), `002/seoul-spike/search`(급증)를 비교한다.
+  - 대전 부하가 서울에 미치는 영향은 `001/baseline/search`를 기준으로 `001/daejeon-rise/search`(증가), `001/daejeon-high/search`(목표 유지)를 비교한다.
+- 두 지역이 기본 부하로 돌아온 뒤에는 지역별로 `baseline`과 `recovered`를 비교한다.
 - recoveryStartSeconds는 서울은 대전 증가 시작, 대전은 마지막 복귀 구간 시작 시점이다(지역 격리 시험). 기준 구간 표본이 없거나 오류가 있으면 recoveryStatus는 invalid-baseline으로 판정을 보류한다. recoverySeconds는 기본 부하로 복귀한 뒤 지역별 초 단위 p95가 기준 구간 p95 이하이고 오류가 없는 상태가 2초 연속 관측된 첫 시점이다. 미관측이면 null이다. 탐색용 수치로 합격 기준이 아니며 저표본에서는 반복 시험이 필요하다.
 
 ## 실환경 시험 기록 양식
