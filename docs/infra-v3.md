@@ -54,6 +54,8 @@ MoDuTa/infra/
 ├── .github/
 │   └── workflows/
 ├── scripts/
+│   ├── check-kafka-outbox.sh
+│   └── kafka-outbox/
 ├── charts/
 │   └── admin-web/
 └── docs/
@@ -142,8 +144,9 @@ MoDuTa/infra/
 | 경로 | 역할과 구현 상태 |
 | --- | --- |
 | [argocd/](../argocd/README.md) | AppProject 3개와 Application 27개를 별도 검토용 입력으로 둡니다. [서울 Rental](../argocd/apps/seoul-rental.yaml.in)은 해당 서비스의 `main` 경로 한 곳만 참조합니다. |
-| `.github/workflows/` | PR 규칙, Terraform·ALB·GitOps 검증과 조건부 Helm 검사를 실행합니다. |
+| `.github/workflows/` | PR 규칙, Terraform·ALB·GitOps·Kafka 검증과 조건부 Helm 검사를 실행합니다. |
 | `scripts/` | [Terraform](../scripts/check-terraform.sh), [Controller와 Ingress](../scripts/check-alb.sh), [렌더링 비교와 복구 회귀](../scripts/check-gitops.sh)를 각각 검증합니다. |
+| [scripts/kafka-outbox/](../scripts/kafka-outbox/README.md) | WBS 4.3.1.3.3의 반납 이벤트 계약, SQL, Compose 구성과 통합 시험을 관리합니다. [실행 스크립트](../scripts/check-kafka-outbox.sh)는 로컬과 CI에서 공통으로 사용합니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
 서비스 저장소는 보호된 main에서 전체 SHA로 이미지를 빌드하고 승인된 대상만 발행합니다. 실제 발행과 모델 S3 업로드는 대기 중입니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
@@ -154,9 +157,9 @@ MoDuTa/infra/
 
 ### 인프라 CI
 
-[Infrastructure CI](../.github/workflows/infra-ci.yml)는 `develop` 또는 `main` 대상 PR에서 변경 경로와 관계없이 `opened`, `synchronize`, `reopened`, `ready_for_review` 때 세 검사를 실행합니다. `edited` 때는 `changes.base`가 있어야 실행합니다. 다른 브랜치에서 두 대상 중 하나로 바꾸거나 `develop`과 `main` 사이에서 대상을 바꾸면 제목을 함께 수정해도 새 병합 기준으로 검증합니다.
+[Infrastructure CI](../.github/workflows/infra-ci.yml)는 `develop` 또는 `main` 대상 PR에서 변경 경로와 관계없이 `opened`, `synchronize`, `reopened`, `ready_for_review` 때 네 검사를 실행합니다. `edited` 때는 `changes.base`가 있어야 실행합니다. 다른 브랜치에서 두 대상 중 하나로 바꾸거나 `develop`과 `main` 사이에서 대상을 바꾸면 제목을 함께 수정해도 새 병합 기준으로 검증합니다.
 
-새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 세 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
+새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 네 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
 
 GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 있습니다](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). 제목·본문 편집으로 생략하는 작업에는 `(metadata only)`를 붙입니다. 필수 검사 등록 시 아래의 실제 검증 이름만 검토하고, 등록 전에 같은 커밋에서 제목만 바꿔도 기존 검증의 실패나 대기 상태가 유지되는지 확인합니다.
 
@@ -164,17 +167,20 @@ GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 �
 | --- | --- | --- |
 | `Terraform / Validation` | Terraform 1.17.3, AWS Provider 6.25.0으로 주소 계산·노드 접근 정책과 모듈 11개·환경 2개의 형식·초기화·검증·테스트와 Python 회귀 검사를 수행합니다. actionlint 1.7.12로 이 워크플로를, ShellCheck로 두 스크립트를 검사합니다. | 20분 |
 | `Kubernetes / ALB Validation` | kubectl 1.36.1과 내장 Kustomize 5.8.1로 Controller 3.8.0과 두 Ingress를 렌더링합니다. Kubernetes OpenAPI와 cert-manager 1.22.0 CRD, 권한·웹훅·라우팅을 검사합니다. | 10분 |
-| `GitOps / Validation` | 전체 Git 트리와 Application별 Kustomize 출력, Argo CD 3.6.7 CRD, 승인·승격·복구 회귀를 검사합니다. 필수 등록 여부는 별도 결정입니다. | 10분 |
+| `GitOps / Validation` | 전체 Git 트리와 Application별 Kustomize 출력, Argo CD 3.6.7 CRD, 승인·승격·복구 회귀를 검사합니다. 필수 등록 여부는 별도 결정입니다. | 15분 |
+| `Kafka / Outbox Validation` | EV-RNT-03 계약을 검사하고 PostgreSQL 16.16과 Kafka 4.4.0 컨테이너로 트랜잭션, 발행 ACK, 중복 처리와 소비 오프셋을 확인합니다. | 10분 |
 
-세 작업은 각각 Ubuntu 24.04 x64에서 Python 3.11을 사용하며 한 작업이 실패해도 나머지는 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
+네 작업은 Ubuntu 24.04 x64에서 독립적으로 실행하며 한 작업이 실패해도 나머지는 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. Kafka 시험은 호스트 포트를 열지 않고 Compose 내부 네트워크에서 실행합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
 
 **실패 시 확인 순서**
 
 1. PR의 **Checks**에서 최신 커밋과 실패한 단계를 확인합니다. 도구 설치 오류라면 공식 릴리스의 Linux AMD64 해시, 공급자 잠금 파일, [스키마 URL과 SHA-256](../scripts/alb_schema.py)을 대조합니다. 해시가 다르면 사용을 중단하고 출처와 버전을 재확인합니다.
-2. 아래의 같은 스크립트로 재현합니다. 워크플로 변경 시 저장소 루트에서 `actionlint .github/workflows/infra-ci.yml`과 `shellcheck scripts/check-terraform.sh scripts/check-alb.sh scripts/check-gitops.sh scripts/fetch-argocd.sh`도 실행합니다.
-3. 수정 커밋을 Push하고 세 결과를 다시 확인합니다. 일시적인 다운로드 장애라면 복구 후 Actions에서 해당 실행의 **Re-run failed jobs**를 선택합니다.
+2. 아래의 같은 스크립트로 재현합니다. 워크플로 변경 시 저장소 루트에서 `actionlint .github/workflows/infra-ci.yml`과 `shellcheck scripts/check-terraform.sh scripts/check-alb.sh scripts/check-gitops.sh scripts/check-kafka-outbox.sh scripts/fetch-argocd.sh scripts/fetch-vault.sh`도 실행합니다.
+3. 수정 커밋을 Push하고 네 결과를 다시 확인합니다. 일시적인 다운로드 장애라면 복구 후 Actions에서 해당 실행의 **Re-run failed jobs**를 선택합니다.
 
 ### 코드 동결 전 로컬 검증
+
+Python 3.11 이상과 Docker Compose v2 이상으로 `./scripts/check-kafka-outbox.sh`를 실행합니다. `--unit`은 Docker 없이 계약과 단위 시험만 수행합니다. CI에서는 [전체 연동 시험](../scripts/kafka-outbox/README.md)까지 통과해야 합니다.
 
 깨끗한 작업 사본에서 원격 상태에 연결하지 않고 두 환경을 검사합니다. 공급자가 없을 때는 `./scripts/check-terraform.sh --no-provider`로 주소 계산, 노드 접근 정책과 Python 회귀 검사를 따로 실행할 수 있습니다. 초기화 시 공급자를 내려받거나 로컬 미러를 사용합니다. [Controller 검사 준비](../kubernetes/controller/README.md)에 따라 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정합니다.
 

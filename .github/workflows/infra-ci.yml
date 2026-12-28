@@ -156,3 +156,18 @@ jobs:
           shellcheck scripts/check-gitops.sh scripts/fetch-argocd.sh scripts/fetch-vault.sh
           ./scripts/fetch-vault.sh
           ./scripts/check-gitops.sh
+
+  kafka-outbox:
+    if: github.event.action != 'edited' || github.event.changes.base != null
+    name: Kafka / Outbox Validation${{ github.event.action == 'edited' && github.event.changes.base == null && ' (metadata only)' || '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate return events with isolated PostgreSQL and Kafka
+        run: |
+          bash -n scripts/check-kafka-outbox.sh
+          shellcheck scripts/check-kafka-outbox.sh
+          ./scripts/check-kafka-outbox.sh

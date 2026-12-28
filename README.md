@@ -19,9 +19,11 @@
 
 [Vault 및 서비스별 Secret 운영 안내](docs/vault.md)에서 승인 전 설치 후보, [배포 단위별 공급표](docs/vault-matrix.md), 비밀값 교체·회수 기준을 확인합니다.
 
-`develop` 또는 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 세 스크립트를 독립적으로 실행합니다. PR 대상을 `develop`이나 `main`으로 바꾸면 새 커밋 없이도 새 병합 기준으로 검증합니다.
+`develop` 또는 `main` 대상 PR을 열거나 다시 열 때, 새 커밋을 Push할 때, 리뷰 준비 상태로 전환할 때 [Infrastructure CI](docs/infra-v3.md#인프라-ci)가 Terraform, Kubernetes·ALB, GitOps, Kafka·Outbox 검사를 독립적으로 실행합니다. PR 대상을 `develop`이나 `main`으로 바꾸면 새 커밋 없이도 새 병합 기준으로 검증합니다.
 
-같은 PR의 새 커밋이나 대상 변경은 이전 검증을 대체합니다. 제목·본문만 수정하면 세 검사를 생략하고 실행 중이거나 대기 중인 검증을 유지합니다. PR의 **Checks**에서 실제 검증 결과를 확인하세요.
+같은 PR의 새 커밋이나 대상 변경은 이전 검증을 대체합니다. 제목·본문만 수정하면 네 검사를 생략하고 실행 중이거나 대기 중인 검증을 유지합니다. PR의 **Checks**에서 실제 검증 결과를 확인하세요.
+
+[반납 이벤트와 Outbox 연동 검사](scripts/kafka-outbox/README.md)는 Python 3.11 이상과 Docker Compose v2 이상을 준비한 뒤 저장소 루트에서 `./scripts/check-kafka-outbox.sh`로 실행합니다. Docker 없이 계약과 단위 시험만 실행하려면 `--unit`을 붙입니다.
 
 [Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. [GitOps 검사 준비](argocd/README.md#로컬-검사)를 마친 뒤 `./scripts/check-gitops.sh`로 전체 서비스의 변경 범위와 복구 절차를 검사합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
 
@@ -145,7 +147,7 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 - **[데이터 계층](terraform/README.md#데이터-계층-활성화)** — 두 환경에서 RDS와 Redis는 기본 비활성입니다. demo 사용 승인 후 서로 다른 두 AZ의 데이터 전용 서브넷에 연결합니다. 기존 서비스별 전용 SG는 개별 승인합니다.
 - **[노드 그룹별 접근](terraform/modules/node-access/)** — 두 환경 모두 `node_data_access = {}`로 시작합니다. 중앙·서울·대전은 명시한 그룹과 목적지에만 전용 SG로 접근할 수 있습니다. AI·플랫폼과 클러스터 공용 SG는 허용 대상에서 제외합니다. 실제 서비스별 권한은 협의 중이며, 같은 워커의 Pod는 별도의 NetworkPolicy와 서비스 인증으로 구분해야 합니다.
 - **[공유 Kafka](terraform/README.md#kafka-활성화)** — 중앙·서울·대전이 워크로드 사설 서브넷의 EC2 한 대를 공유합니다. TCP 9092 수신은 승인한 서비스 또는 노드 그룹의 전용 SG로 제한합니다. EC2·암호화 gp3 기반과 모의 검사를 구현했습니다. 단일 KRaft 브로커의 설치·인증·[복구 시험](terraform/modules/kafka/README.md#장애와-재처리-시험)은 AWS 승인 후 진행합니다.
-- **반납과 적립** — 반납 이력과 발행 대기 이벤트(Outbox)를 PostgreSQL의 한 트랜잭션에 저장합니다. Kafka 장애 중에는 반납 후 적립이 대기할 수 있습니다. 복구 후 발행을 재시도하고 소비자가 같은 이벤트를 중복 적립하지 않도록 확인합니다.
+- **반납과 적립** — 반납 이력과 발행 대기 이벤트(Outbox)를 PostgreSQL의 한 트랜잭션에 저장합니다. Kafka 장애 중에는 반납 후 적립이 대기할 수 있습니다. [로컬 시험](scripts/kafka-outbox/README.md)에서는 서울·대전의 반납 입력과 중앙 적립을 모의 처리하고, 같은 `eventId`로 실제 브로커 응답과 소비 오프셋, 중복 적립 차단 결과를 대조합니다.
 - **대여소 재고** — Station이 Rental의 `EV-RNT-05` 이벤트를 받아 지자체·대여소별 수량을 저장합니다(F-STN-06). 같은 대여소의 이전 차수 이벤트가 최신 수량을 덮어쓰지 않도록 합니다.
 - **Redis** — 로그인 세션과 요청 한도를 관리합니다. [F-TNT-13·D-TNT-14 정정](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019358)에 따라 Tenant만 지자체 상태를 갱신하고 지도 조회에서 참고합니다. 대여와 이용권 구매는 각각 Rental과 Billing의 DB 사본으로 판단합니다. 일반 지도·검색 응답은 저장하지 않습니다.
 
