@@ -15,7 +15,7 @@ LATER = "2026-12-28T14:00:01+09:00"
 def api_sample(job_type, tenant_id, job_id, now, verified=None):
     data = dict(tenantId=tenant_id, jobId=job_id, checkedAt=now, reasonCode=None)
     if job_type == "DEPLOY":
-        data.update(isExecutable=True, currentJobId=job_id, jobStatus="WAITING")
+        data.update(isExecutable=True, currentJobId=job_id)
     elif job_type == "TEARDOWN":
         data.update(isApproved=True, evidenceId=verified["evidenceId"], endAppliedNo=verified["endAppliedNo"],
                     verifyRound=verified["verifyRound"])
@@ -40,10 +40,12 @@ def gateway_sample(evidence_id="evidence-example-001", verify_round=1, end_appli
         info = dict(podUid=uid, configVersion=version, checkedAt=verified_at)
         rows.append(dict(**info, regionalDetailStatus=410, regionalForwardCount=0,
                          centralDetailStatus=200, otherTenantsPassed=True))
+        probe = dict(checkedAt=verified_at, historyRef=fingerprint(["simulation", "same-history", "001"]))
         traces[uid] = dict(**info, tenantId="001", captureComplete=True,
-                           regional=dict(requestId="region-" + uid, route="RT-GWY-06", forwards=[]),
-                           central=dict(requestId="central-" + uid, route="RT-GWY-14",
-                                        servedBy="http://rental.central:8080"))
+                           regional=dict(**probe, requestId=fingerprint([evidence_id, uid, "regional"]),
+                                         route="RT-GWY-06", status=410, servedBy=None, forwards=[]),
+                           central=dict(**probe, requestId=fingerprint([evidence_id, uid, "central"]),
+                                        route="RT-GWY-14", status=200, servedBy="http://rental.central:8080"))
     payload = dict(tenantId="001", gatewayResults=rows, evidenceId=evidence_id, verifyRound=verify_round,
                    endAppliedNo=end_applied_no, verifiedAt=verified_at)
     review = dict(evidenceId=evidence_id, reviewer="simulation-operator", confirmed=True, confirmedAt=verified_at)
@@ -115,6 +117,35 @@ class TenantChecks(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.check("DEPLOY", Mock(return_value=response))
 
+    def test_six_fields_without_tenant_internal_status(self):
+        data = dict(tenantId="001", jobId="job-1", currentJobId="job-1",
+                    isExecutable=True, reasonCode=None, checkedAt=NOW)
+        self.assertEqual(self.check("DEPLOY", Mock(return_value=(200, {"data": data}))), NOW)
+        for changed in (dict(data, jobStatus="WAITING"), dict(data, isExecutable="true"),
+                        dict(data, reasonCode=""), dict(data, checkedAt=LATER)):
+            with self.subTest(keys=list(changed)), self.assertRaises(ValueError):
+                self.check("DEPLOY", Mock(return_value=(200, {"data": changed})))
+
+    def test_denial_codes_never_authorize_an_attempt(self):
+        for reason in ("JOB_MISMATCH", "JOB_NOT_WAITING", "TENANT_ENDED", "DEPLOYMENT_CANCELLED",
+                       "unknown", 1, [], {}):
+            for flag in (True, False):
+                status, body = api_sample("DEPLOY", "001", "job-1", NOW)
+                body["data"].update(reasonCode=reason, isExecutable=flag)
+                with self.subTest(reason=reason, flag=flag), self.assertRaises(ValueError):
+                    self.check("DEPLOY", Mock(return_value=(status, body)))
+
+    def test_malformed_transport_and_unexpected_failure(self):
+        ok = api_sample("DEPLOY", "001", "job-1", NOW)
+        for response in ((200.0, ok[1]), (200, dict(ok[1], extra={})), (200, {"data": []}),
+                         (403, {"code": "TNT_CALLER_DENIED"}), RuntimeError("private diagnostic")):
+            fetch = Mock(side_effect=[ok, response])
+            self.check("DEPLOY", fetch)
+            with self.assertRaises(ValueError) as caught:
+                self.check("DEPLOY", fetch)
+            self.assertNotIn("private diagnostic", str(caught.exception))
+            self.assertEqual(fetch.call_count, 2)
+
     def test_latest_teardown_approval_must_match_all_fields(self):
         for change in (dict(isApproved=False), dict(isApproved=1), dict(evidenceId="new"),
                        dict(endAppliedNo=6), dict(verifyRound=2), dict(verifyRound=True)):
@@ -143,8 +174,54 @@ class GatewayChecks(unittest.TestCase):
 
     def test_both_pods_and_operator_review(self):
         args = deepcopy(self.args)
-        check_gateway(*args)
+        request_ids = check_gateway(*args)
+        self.assertEqual(len(set(request_ids)), 4)
+        self.assertEqual(request_ids, sorted(request_ids))
         self.assertEqual(args, self.args)
+
+    def test_event_time_must_be_final_confirmation_even_if_attested(self):
+        args = deepcopy(self.args)
+        args[0]["verifiedAt"] = LATER
+        attest(*args)
+        with self.assertRaises(ValueError):
+            check_gateway(*args)
+
+    def test_trace_requires_request_time_and_explicit_forward_record(self):
+        for side, key in (("regional", "forwards"), ("regional", "checkedAt"),
+                          ("central", "checkedAt"), ("central", "servedBy")):
+            args = deepcopy(self.args)
+            traces = args[2]["gatewayReviews"][args[0]["evidenceId"]]["traces"]
+            del next(iter(traces.values()))[side][key]
+            attest(*args)
+            with self.subTest(side=side, key=key), self.assertRaises(ValueError):
+                check_gateway(*args)
+
+    def test_each_original_response_matches_its_probe_and_same_history(self):
+        for side, change in (("regional", dict(status=200)), ("central", dict(status=410)),
+                             ("central", dict(checkedAt=LATER)), ("regional", dict(historyRef="a" * 64)),
+                             ("central", dict(checkedAt="2026-12-28T05:00:00Z"))):
+            args = deepcopy(self.args)
+            traces = args[2]["gatewayReviews"][args[0]["evidenceId"]]["traces"]
+            next(iter(traces.values()))[side].update(change)
+            attest(*args)
+            with self.subTest(side=side, change=change), self.assertRaises(ValueError):
+                check_gateway(*args)
+
+    def test_review_requires_distinct_identifiers_and_untampered_original(self):
+        for case in ("duplicate", "altered", "wrong-tenant"):
+            args = deepcopy(self.args)
+            traces = args[2]["gatewayReviews"][args[0]["evidenceId"]]["traces"]
+            first, second = traces.values()
+            if case == "altered":
+                first["central"]["requestId"] = "unreviewed"
+            else:
+                if case == "duplicate":
+                    first["regional"]["requestId"] = second["central"]["requestId"]
+                else:
+                    second["tenantId"] = "002"
+                attest(*args)
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                check_gateway(*args)
 
     def test_gateway_requires_current_independent_rehearsal(self):
         for change in (dict(environment="demo"), dict(observations={}), dict(head="a" * 40)):

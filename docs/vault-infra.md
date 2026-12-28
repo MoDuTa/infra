@@ -1,17 +1,35 @@
 # 인프라 호출 인증과 Tenant 검증 해시
 
-**운영 활성화는 보류한다.** 2026년 12월 28일 문한일님과 합의한 내부 API 호출 주체는 `infra.central`이다. [업무 공급표](vault-matrix.md)의 Deployment 27개와 Flyway Job 25개를 유지한다. 인프라 호출 프로세스의 실행 위치와 실행 계정은 미정이다. 운영 네임스페이스, Pod, 새 서비스, 토큰을 만들지 않는다.
+**운영 활성화는 보류한다.** 인프라 내부 API 호출 주체는 `infra.central`이다. [업무 공급표](vault-matrix.md)의 Deployment 27개와 Flyway Job 25개를 유지한다. 실행 위치와 계정은 제안 단계다. 운영 네임스페이스, Pod, 새 서비스, 토큰을 만들지 않는다.
 
 ## 합의와 백엔드 반영 상태
 
 | 구분 | 확인 결과 |
 | --- | --- |
-| 합의 완료 | `X-Internal-Service` 값은 `infra`다. `X-Internal-Token`에는 발신자에게만 공급한 `MODUTA_INTERNAL_TOKEN`을 사용한다. Token 값과 헤더 본문은 로그·Git·검증 자료에서 제외한다. |
-| 제안 수용 | [Tenant 계약](../scripts/gitops/tenant_checks.py)의 배포 유효성 확인과 철거 직전 승인 확인 두 GET만 허용 후보에 포함한다. Kafka 주체, 실제 ACL과 작업 실행 권한은 별도로 승인한다. |
-| 백엔드 구현 대기 | 조사한 [ServiceModule](https://github.com/MoDuTa/backend/blob/e668d201409320e1079ea91929fcfa2f207e8729/common/core/src/main/java/com/moduta/common/core/service/ServiceModule.java)의 19개 모듈에는 `infra`가 없다. [TrustedRequestFilter](https://github.com/MoDuTa/backend/blob/e668d201409320e1079ea91929fcfa2f207e8729/common/web/src/main/java/com/moduta/common/web/auth/TrustedRequestFilter.java)는 등록된 모듈에서 호출자를 찾고 [AllowedCallers](https://github.com/MoDuTa/backend/blob/e668d201409320e1079ea91929fcfa2f207e8729/common/web/src/main/java/com/moduta/common/web/auth/AllowedCallers.java)는 이 모듈 타입으로 권한을 지정한다. 파일 추가만으로 인증할 수 없다. |
-| 추가 협의 | 한일님·규성님과 모듈 등록 방식, 인증 처리와 토큰 생성 규격, 각 메서드의 호출자 제한, 공통 코드 담당자와 명세 갱신, [백엔드 #89](https://github.com/MoDuTa/backend/issues/89)의 비밀값·Kafka 목록, 실제 연동 가능 일정을 정한다. 인프라 측은 실행 주체, 전용 VSO 인증 SA, 네임스페이스, 대상 Secret 이름과 회수 책임자를 별도로 승인받는다. |
-| 로컬 구현·검증 | [합성 후보](../scripts/gitops/vault_infra.py)와 [회귀 시험](../scripts/gitops/test_vault_infra.py)은 기존 공급안을 메모리에서만 조합한다. 실제 VSO CRD·Kubernetes 스키마, Tenant Kustomize 렌더링, 허용 키와 교체 증빙을 검사한다. |
-| 운영 검증 대기 | 백엔드에 호출 주체가 등록되고 세부 권한·발급 방식과 실행 위치를 승인한 뒤 실제 인증, 거부, 재읽기와 회수까지 검증한다. 기존 `prepared.secretsVerified` 및 GitOps 승인 상태를 바꾸지 않는다. |
+| 합의 완료 | [백엔드 #243](https://github.com/MoDuTa/backend/issues/243)과 [#259](https://github.com/MoDuTa/backend/issues/259)에 따라 `ServiceModule.INFRA`는 호출 전용이다. 기존 19개 모듈의 기동·라우팅 대상을 유지한다. [배포 유효성 확인](https://github.com/MoDuTa/backend/issues/245)과 [철거 승인 확인](tenant-checks.md)의 두 GET에만 `@AllowedCallers(INFRA)`를 적용한다. |
+| 백엔드 구현 대기 | 대조한 [ServiceModule](https://github.com/MoDuTa/backend/blob/ffdf86abfd0df041ff51145f16f02991e24ccef5/common/core/src/main/java/com/moduta/common/core/service/ServiceModule.java)에는 아직 `infra`가 없다. [TrustedRequestFilter](https://github.com/MoDuTa/backend/blob/ffdf86abfd0df041ff51145f16f02991e24ccef5/common/web/src/main/java/com/moduta/common/web/auth/TrustedRequestFilter.java#L136)와 [AllowedCallers](https://github.com/MoDuTa/backend/blob/ffdf86abfd0df041ff51145f16f02991e24ccef5/common/web/src/main/java/com/moduta/common/web/auth/AllowedCallers.java)의 공통 인증 변경과 명세는 한일님이 준비하고 규성님이 리뷰한다. 규성님이 [#89](https://github.com/MoDuTa/backend/issues/89)에 비밀값과 Kafka 권한 목록을 반영한다. |
+| 인프라 로컬 구현·모의 시험 | [합성 후보](../scripts/gitops/vault_infra.py)와 [회귀 시험](../scripts/gitops/test_vault_infra.py)은 실제 VSO CRD·Kubernetes 스키마와 Tenant Kustomize 렌더링, 허용 키, 교체 증빙, 요청 헤더·경로와 인증 거부를 검사한다. |
+| 제안·협의 대기 | 실행 위치와 계정, 전용 VSO 인증 SA, 대상 Secret 이름, 통신 허용 목록, Kafka 계정·그룹·ACL, 회수 책임자, 승인·재승인 이력과 연동 일정을 확정해야 한다. |
+| 운영 검증 대기 | AWS 승인과 백엔드 구현 이후 실제 통신 범위, 인증·거부, 모든 Pod의 재읽기와 회수를 시험한다. 기존 `prepared.secretsVerified` 및 GitOps 승인 상태를 바꾸지 않는다. |
+
+## 호출 규격
+
+토큰은 `openssl rand -base64 32`의 출력에서 마지막 줄바꿈을 뺀 표준 Base64 문자열이다. 검증값은 `printf '%s' "$TOKEN" | sha256sum` 출력 앞의 소문자 16진수 64자리다. 디코딩 전 문자열을 그대로 해시한다. 실제 생성은 별도 승인 이후 인프라팀이 담당한다. 모의 시험은 고정된 합성 바이트를 메모리에서만 처리한다. 토큰, 해시 원문, 인증 헤더를 로그·Git·증빙에 남기지 않는다.
+
+| 발신 애플리케이션 헤더 | 조건 |
+| --- | --- |
+| `X-Internal-Service` | `infra` |
+| `X-Internal-Token` | 발신 주체의 `MODUTA_INTERNAL_TOKEN` |
+| `X-Request-ID` | [공통 필터](https://github.com/MoDuTa/backend/blob/ffdf86abfd0df041ff51145f16f02991e24ccef5/common/web/src/main/java/com/moduta/common/web/auth/TrustedRequestFilter.java#L33)의 `[A-Za-z0-9._:-]{1,80}` 형식에 맞는 추적 번호. 발신자는 누락·형식 오류를 거부한다. |
+
+중앙 간 호출이므로 `X-Tenant-ID`는 보내지 않는다. 경로의 지자체와 작업 번호를 요청 대상과 대조한다. 기존 공통 필터는 잘못된 요청 번호를 대체할 수 있으므로 발신 단계에서 검사한다. 합성 전송 함수는 인증 실패와 허용 범위 밖의 호출을 HTTP 403 `TNT_CALLER_DENIED`로 처리한다. 매번 응답을 새로 확인하고 실패 시 과거 성공 결과를 재사용하지 않는다.
+
+## 실행 주체와 통신 범위 제안
+
+1. `infra-ops`의 `infra-deployer`를 중앙 업무 서비스와 분리하는 안이다. 실행 SA는 자동 토큰 마운트를 끄고 Secret 조회·목록·감시, VSO 인증 SA의 TokenRequest, Vault 직접 접근 권한을 받지 않는다. 승인된 발신 Secret의 지정 키만 주입한다. Pod 작성 권한과 SA 지정·Secret 참조 권한을 함께 통제해야 한다.
+2. 기본 차단 후 승인된 인프라 Pod의 송신과 중앙 Tenant Pod의 수신에 TCP 8080만 허용하는 안이다. [내부 Service](../kubernetes/common/tenant/service.yaml)는 `tenant.central:8080`이다. NetworkPolicy는 네임스페이스·Pod 선택자와 포트로 통신 대상을 제한한다. HTTP 메서드·경로는 Tenant가 별도로 인가한다. 실제 CNI 적용과 DNS 조회 허용 범위도 확인한다.
+3. [Kafka 업무 권한](tenant-topics.md)은 전용 계정과 별도 통신 승인을 사용한다. HTTP 토큰을 Kafka에 전달하지 않는다. 기존 배포 권한을 실행 SA에 복사하지 않는다. Git 반영 전 [지자체별 차단 기록과 승인·작업 잠금](tenant-checks.md)을 다시 확인한다.
+4. `executionProposal`은 비활성 검토 자료다. 실제 리소스와 NetworkPolicy는 생성하지 않는다. VSO 공급 후보의 네임스페이스, 인증 SA, 대상 Secret은 기존대로 `lab-*` 입력만 받는다. 제안한 이름을 실제 렌더링에 사용하지 않는다.
 
 ## 공급 범위
 
@@ -40,8 +58,8 @@ done
 
 ## 교체와 회수
 
-1. [기존 교체 절차](vault-rotation.md)에 따라 합성 시험에서도 HEAD, 업무 잠금, 승인 유효 기간과 재사용 여부, Tenant 이미지·Pod UID, 공급 후보 지문, 양쪽의 기존 버전을 먼저 대조한다. 실환경에서는 발급 규격과 변경 권한을 별도로 승인받는다.
-2. 기존 호출자 키를 보존하고 검증 목록의 `infra.central`에만 신구 검증값을 함께 둔다. 목록의 KV 버전과 Secret 동기화 증빙을 대조한다. [공통 검증기](https://github.com/MoDuTa/backend/blob/e668d201409320e1079ea91929fcfa2f207e8729/common/web/src/main/java/com/moduta/common/web/auth/InternalTokenVerifier.java)는 [기본 1분 주기](https://github.com/MoDuTa/backend/blob/e668d201409320e1079ea91929fcfa2f207e8729/common/web/src/main/java/com/moduta/common/web/auth/InternalAuthProperties.java)로 디렉터리를 재읽는다. 빈 디렉터리 또는 손상된 파일은 이전 값을 유지할 수 있다. 단순 경과 시간으로 판정하지 않고 모든 Tenant Pod에서 재읽기 및 신구 인증 성공을 확인한다.
+1. [기존 교체 절차](vault-rotation.md)에 따라 합성 시험에서도 HEAD, 업무 잠금, 승인 유효 기간과 재사용 여부, Tenant 이미지·Pod UID, 공급 후보 지문, 양쪽의 기존 버전을 먼저 대조한다. 실환경에서는 발급과 변경 권한을 별도로 승인받는다.
+2. 기존 호출자 키를 보존하고 검증 목록의 `infra.central`에만 신구 검증값을 함께 둔다. 목록의 KV 버전과 Secret 동기화 증빙을 대조한다. [공통 검증기](https://github.com/MoDuTa/backend/blob/ffdf86abfd0df041ff51145f16f02991e24ccef5/common/web/src/main/java/com/moduta/common/web/auth/InternalTokenVerifier.java)는 [기본 1분 주기](https://github.com/MoDuTa/backend/blob/ffdf86abfd0df041ff51145f16f02991e24ccef5/common/web/src/main/java/com/moduta/common/web/auth/InternalAuthProperties.java)로 디렉터리를 재읽는다. 빈 디렉터리 또는 손상된 파일은 이전 값을 유지할 수 있다. 단순 경과 시간으로 판정하지 않고 모든 Tenant Pod에서 재읽기 및 신구 인증 성공을 확인한다.
 3. 발신 경로에서 허용한 한 키만 새 KV 버전으로 전환한다. Secret 갱신 후 실행 중인 프로세스가 새 환경변수를 받았는지 별도 확인한다. 자동 교체를 가정하지 않는다. 새 인증 성공과 구 버전 사용처 0건이 확인될 때까지 다음 단계로 넘어가지 않는다.
 4. 공유 목록에서 해당 발신자의 구 검증값만 제거하고 새 버전 동기화, 모든 Tenant Pod 재읽기, 구 인증 거부와 신 인증 성공을 다시 확인한다. 구 자격 증명을 발급처에서도 회수한다. 복구 시 직전 정상·미폐기·미유출 값만 별도 재승인하고 새 버전으로 기록한다. 이전 목록 전체를 덮어쓰지 않는다.
 5. 호출 주체 자체를 폐기할 때는 호출과 재기동을 차단하고 전용 TokenRequest, Vault 인증 역할과 읽기 권한, 유효 세션, VSO 공급자를 회수한다. 발신 Secret과 실행 중인 원문을 제거한 후 공유 목록의 해당 키만 제거한다. 다른 호출자 정상, 폐기된 호출 거부, 재동기화 후 미생성을 확인한다. 노출 사고는 즉시 차단·폐기를 우선한다.

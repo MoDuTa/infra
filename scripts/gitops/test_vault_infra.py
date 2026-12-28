@@ -1,22 +1,33 @@
 """infra.central 합성 공급, Kustomize 소비자, Vault 교체 증빙 검사."""
 
+import base64
 from copy import deepcopy
 from dataclasses import asdict
+import hashlib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from catalog import dump
 from manifests import documents, render
 from policy import fingerprint
 from rehearsal import state
+from tenant_checks import check_api
+from test_tenant_checks import NOW, api_sample, gateway_sample
 from test_vault_contract import samples
 from test_vault_rotation import envelope, issue
 from vault_consumers import render_candidate
 from vault_contract import HASH_PATH, SENDERS, TOKEN, bundle, filtered, parse_policy, policy
-from vault_infra import (ADDRESS, HASH_FILE, TENANT, Sender, candidate, check,
-                         check_projection, check_rotation, receiver)
+from vault_infra import (ADDRESS, HASH_FILE, TENANT, Sender, authenticated_fetch, candidate, check,
+                         check_projection, check_request, check_rotation, receiver, request_headers)
 
 SENDER = Sender("lab-scope", "lab-auth", "lab-sender")
+
+
+def synthetic_inputs(octet=0):
+    value = base64.b64encode(bytes([octet]) * 32).decode("ascii")
+    shared = samples(receiver())
+    shared[ADDRESS] = hashlib.sha256(value.encode("ascii")).hexdigest()
+    return {TOKEN: value}, shared
 
 
 def added(data, kind):
@@ -57,6 +68,96 @@ def rotation(auth, restore=None):
     return issue(auth, ticket, report)
 
 
+class InfraRequests(unittest.TestCase):
+    path = "/internal/tenant/tenants/001/deployment-jobs/job-1/eligibility"
+
+    def setUp(self):
+        self.source, self.hashes = synthetic_inputs()
+        self.headers = request_headers("trace-1", self.source)
+
+    def authenticate(self, headers, digest, *, method="GET", path=None):
+        check_request("DEPLOY", "001", "job-1", method, path or self.path, headers, digest)
+
+    def test_exact_central_headers_and_request_id(self):
+        self.assertEqual(set(self.headers), {"X-Internal-Service", "X-Internal-Token", "X-Request-ID"})
+        self.assertEqual(self.headers["X-Internal-Service"], "infra")
+        self.assertEqual(self.headers["X-Request-ID"], "trace-1")
+        self.authenticate(self.headers, self.hashes[ADDRESS])
+        self.authenticate(request_headers("0._:" * 20, self.source), self.hashes[ADDRESS])
+        for value in (None, True, "", " ", "x\r\n", "x y", "x" * 81):
+            with self.assertRaises(ValueError):
+                request_headers(value, self.source)
+            with self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+                self.authenticate({**self.headers, "X-Request-ID": value}, self.hashes[ADDRESS])
+
+    def test_reject_missing_and_untrusted_headers(self):
+        for key in self.headers:
+            with self.subTest(missing=key), self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+                self.authenticate({k: v for k, v in self.headers.items() if k != key}, self.hashes[ADDRESS])
+        for change in ({"X-Tenant-ID": "001"}, {"X-Internal-Service": ADDRESS},
+                       {"X-Internal-Service": "tenant"}, {"x-internal-service": "infra"},
+                       {"X-Internal-Token": synthetic_inputs(1)[0][TOKEN]}):
+            with self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+                self.authenticate({**self.headers, **change}, self.hashes[ADDRESS])
+
+    def test_token_is_canonical_base64_of_32_bytes(self):
+        value = self.source[TOKEN]
+        for malformed in (None, "", value + "\n", value[:-1], value[:-2] + "B=", value + "=",
+                          base64.b64encode(bytes(31)).decode(), base64.b64encode(bytes(33)).decode(),
+                          self.hashes[ADDRESS], value.replace("A", "_")):
+            with self.assertRaises(ValueError):
+                request_headers("trace-1", {TOKEN: malformed})
+            # A verifier computed from the same malformed value must not make the request valid.
+            digest = hashlib.sha256(str(malformed).encode()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+                self.authenticate({**self.headers, "X-Internal-Token": malformed}, digest)
+        for source in ({}, self.hashes, {**self.source, ADDRESS: self.hashes[ADDRESS]},
+                       {**self.source, "kafka": "synthetic"}):
+            with self.assertRaises(ValueError):
+                request_headers("trace-1", source)
+
+    def test_hash_covers_exact_token_text_and_never_leaks(self):
+        value = self.source[TOKEN]
+        digest = self.hashes[ADDRESS]
+        for malformed in (None, "", digest.upper(), digest[:-1], digest + "0", digest + "," + digest,
+                          hashlib.sha256((value + "\n").encode()).hexdigest(),
+                          hashlib.sha256(base64.b64decode(value)).hexdigest()):
+            with self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+                self.authenticate(self.headers, malformed)
+        rendered = dump(candidate(SENDER))
+        self.assertTrue(value not in rendered and digest not in rendered)
+
+    def test_overlap_then_revocation(self):
+        new, shared = synthetic_inputs(1)
+        new_headers = request_headers("trace-2", new)
+        for headers in (self.headers, new_headers):
+            self.authenticate(headers, self.hashes[ADDRESS] + "\n" + shared[ADDRESS])
+        self.authenticate(new_headers, shared[ADDRESS])
+        with self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+            self.authenticate(self.headers, shared[ADDRESS])
+
+    def test_only_matching_tenant_job_and_method(self):
+        for method, path in (("POST", self.path), ("GET", self.path.replace("001", "002")),
+                             ("GET", self.path.replace("job-1", "job-2")), ("GET", self.path + "?admin=1"),
+                             ("GET", "/internal/tenant/tenants/001/teardown-jobs/job-1/approval"),
+                             ("GET", "/internal/account")):
+            with self.assertRaisesRegex(ValueError, "^403 TNT_CALLER_DENIED$"):
+                self.authenticate(self.headers, self.hashes[ADDRESS], method=method, path=path)
+
+    def test_both_gets_deny_after_success_without_reusing_it(self):
+        for kind, proof in (("DEPLOY", None), ("TEARDOWN", gateway_sample()[0])):
+            respond = Mock(return_value=api_sample(kind, "001", "job-1", NOW, proof))
+            hashes = self.hashes.copy()
+            fetch = authenticated_fetch(kind, "001", "job-1", "trace-1", self.source, hashes, respond)
+            self.assertEqual(check_api(kind, "001", "job-1", fetch, NOW, proof), NOW)
+            args = respond.call_args.args
+            del hashes[ADDRESS]
+            self.assertEqual(fetch(*args), (403, {"code": "TNT_CALLER_DENIED"}))
+            with self.assertRaises(ValueError):
+                check_api(kind, "001", "job-1", fetch, NOW, proof)
+            respond.assert_called_once()
+
+
 class InfraIdentity(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -69,7 +170,8 @@ class InfraIdentity(unittest.TestCase):
         self.assertEqual(bundle(), base)
         self.assertFalse(self.plan["enabled"])
         self.assertEqual(self.plan["caller"], {"X-Internal-Service": "infra",
-                                               "X-Internal-Token": {"fromEnv": "MODUTA_INTERNAL_TOKEN"}})
+                                               "X-Internal-Token": {"fromEnv": "MODUTA_INTERNAL_TOKEN"},
+                                               "X-Request-ID": {"fromRequest": "requestId"}})
         records = self.plan["additions"] + [self.plan["replacement"]]
         self.assertEqual(records, documents("---\n".join(dump(r) for r in records)))
         self.assertEqual({x["kind"] for x in records}, {"Role", "RoleBinding", "ServiceAccount",
@@ -100,10 +202,30 @@ class InfraIdentity(unittest.TestCase):
         self.assertNotIn(SENDER.name, dump(actual))
         self.assertEqual([x["valueFrom"]["secretKeyRef"]["name"] for x in container["env"]
                           if x["name"] == TOKEN], ["tenant-secrets"])
+        service, = [r for r in actual[TENANT] if r["kind"] == "Service"]
+        port, = service["spec"]["ports"]
+        host = service["metadata"]["name"] + "." + service["metadata"]["namespace"]
+        self.assertEqual(self.plan["executionProposal"]["tenantPeer"],
+                         dict(host=host, protocol=port["protocol"], port=port["port"]))
+
+    def test_proposed_execution_has_no_live_grants(self):
+        proposed = self.plan["executionProposal"]
+        self.assertEqual((proposed["namespace"], proposed["serviceAccount"]), ("infra-ops", "infra-deployer"))
+        self.assertIsNone(proposed["vsoServiceAccount"])
+        self.assertEqual(proposed["tenantPeer"], dict(host="tenant.central", protocol="TCP", port=8080))
+        for name in ("infra-ops", "infra-deployer"):
+            self.assertNotIn(name, dump(self.plan["additions"]))
+            with self.assertRaises(ValueError):
+                Sender(name, SENDER.auth, SENDER.name)
+        for change in (dict(namespace="central"), dict(serviceAccount=SENDER.auth), dict(defaultDeny=False),
+                       dict(gitWrite=True), dict(automountServiceAccountToken=True), dict(secretVerbs=["get"]),
+                       dict(kafkaGrants=["*"]), dict(tenantPeer=dict(host="*", protocol="TCP", port=8080))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(SENDER, {**self.plan, "executionProposal": {**proposed, **change}})
 
     def test_only_tenant_adds_the_new_hash(self):
-        shared = samples(receiver())
-        check_projection(SENDER, self.plan, samples(SENDER), shared)
+        raw, shared = synthetic_inputs()
+        check_projection(SENDER, self.plan, raw, shared)
         self.assertEqual(set(shared), set(SENDERS) | {"infra.central"})
         self.assertEqual(len(SENDERS), 26)
         spec = self.plan["replacement"]["spec"]
@@ -117,12 +239,12 @@ class InfraIdentity(unittest.TestCase):
                 self.assertEqual(set(kept), set(SENDERS))
 
     def test_missing_or_mixed_credentials(self):
-        shared = samples(receiver())
+        source, shared = synthetic_inputs()
         missing = shared.copy()
         del missing[SENDERS[0]]
         for raw, hashes in (({}, shared), (shared, shared), ({TOKEN: shared[ADDRESS]}, shared),
-                            (samples(SENDER), missing), (samples(SENDER), {**shared, TOKEN: "synthetic"}),
-                            (samples(SENDER), {**shared, ADDRESS: "synthetic"})):
+                            (source, missing), (source, {**shared, TOKEN: "synthetic"}),
+                            (source, {**shared, ADDRESS: "synthetic"}), (source, synthetic_inputs(1)[1])):
             with self.assertRaises(ValueError):
                 check_projection(SENDER, self.plan, raw, hashes)
 

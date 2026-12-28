@@ -2,17 +2,22 @@
 
 from copy import deepcopy
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from policy import canonical, fingerprint
 from rehearsal import state
-from tenant_lifecycle import (CANCEL, INVALID, RECOVERED, REQUEST, RESEND, RESULT, VERIFIED, WRITERS,
+from tenant_events import check_cancel_reply, validate_event
+from tenant_lifecycle import (CANCEL, CANCEL_RESULT, INVALID, RECOVERED, REQUEST, RESEND, RESULT, VERIFIED, WRITERS,
                               Lifecycle, Recovery, prerequisites)
-from test_tenant_checks import api_sample, gateway_sample
+from test_tenant_checks import api_sample, attest, gateway_sample
 from test_tenant_events import event
+from test_vault_infra import synthetic_inputs
+from vault_infra import authenticated_fetch
 import test_vault_rotation
 
 NOW = "2026-12-28T14:00:01+09:00"
 NEXT = "2026-12-28T14:00:02+09:00"
+LATER = "2026-12-28T14:00:03+09:00"
 
 
 def request(kind="DEPLOY", job="A", tenant="001"):
@@ -125,6 +130,167 @@ class Requests(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             flow.deploy("A", fetch, NOW, self.auth)
+        flow.receive(REQUEST, request())
+        with self.assertRaises(ValueError):
+            flow.deploy("A", fetch, NEXT, self.auth, retry=True)
+        self.api.assert_called_once()
+        self.assertIsNone(flow.deployment_result("A"))
+
+    def test_authenticated_deploy_and_redeliver_result_without_executing_again(self):
+        source, hashes = synthetic_inputs()
+        flow = self.flow
+        flow.receive(REQUEST, request())
+        fetch = authenticated_fetch("DEPLOY", "001", "A", "probe-1", source, hashes, self.api)
+        stamp = flow.deploy("A", fetch, NOW, self.auth)
+        flow.recheck_write("A", "merge", stamp, self.auth)
+        original = outcome("DEPLOY", "COMPLETED")
+        flow.finish(original)
+        original["result"] = "FAILED"
+        result = flow.deployment_result("A")
+        validate_event(RESULT, "001", event(RESULT, result, occurred_at=NEXT))
+        result.clear()
+        self.assertEqual(flow.deployment_result("A"), outcome("DEPLOY", "COMPLETED"))
+        self.assertEqual(flow.resend("A"), "reconcile")
+        with self.assertRaises(ValueError):
+            flow.deploy("A", fetch, NEXT, self.auth)
+        self.api.assert_called_once()
+
+    def test_first_cancel_reply_survives_later_completion_failure_and_restart(self):
+        for result in ("COMPLETED", "FAILED"):
+            with self.subTest(result=result):
+                flow = Lifecycle("001")
+                flow.receive(REQUEST, request())
+                flow.deploy("A", self.api, NOW, self.auth)
+                cancel = stop()
+                eid = cancel["eventId"]
+                flow.receive(CANCEL, cancel)
+                first = flow.cancellation(eid, NOW)
+                self.assertEqual((first["result"], first["checkedAt"]), ("CANCEL_FAILED", NOW))
+                check_cancel_reply("001", cancel, event(CANCEL_RESULT, first, occurred_at=NOW))
+                self.assertIsNone(flow.deployment_result("A"))
+                saved = deepcopy(first)
+                first.clear()
+                flow.finish(outcome("DEPLOY", result))
+                flow.receive(CANCEL, cancel)
+                self.assertEqual(flow.cancellation(eid, NEXT), saved)
+                flow = Lifecycle.restart(*flow.checkpoint())
+                flow.receive(CANCEL, cancel)
+                self.assertEqual(flow.cancellation(eid, LATER), saved)
+                self.assertEqual(flow.deployment_result("A"), outcome("DEPLOY", result))
+                new = stop()
+                flow.receive(CANCEL, new)
+                latest = flow.cancellation(new["eventId"], LATER)
+                self.assertEqual((latest["result"], latest["checkedAt"]), ("ALREADY_" + result, LATER))
+                self.assertEqual(flow.cancellation(eid, LATER), saved)
+                with self.assertRaises(ValueError):
+                    flow.deploy("A", self.api, LATER, self.auth, retry=True)
+
+    def test_cancel_before_request_preserves_first_answer_and_scope(self):
+        msg = stop()
+        eid = msg["eventId"]
+        self.flow.receive(CANCEL, msg)
+        first = self.flow.cancellation(eid, NOW)
+        self.assertEqual(first["result"], "CANCELLED")
+        self.flow.receive(REQUEST, request())
+        self.flow.receive(CANCEL, msg)
+        self.assertEqual(self.flow.cancellation(eid, NEXT), first)
+        for change in (dict(jobId="B"), dict(tenantId="002"), dict(requestedAt=NEXT)):
+            changed = event(CANCEL, dict(msg["payload"], **change), eid)
+            with self.assertRaises(ValueError):
+                self.flow.receive(CANCEL, changed)
+        with self.assertRaises(ValueError):
+            self.flow.deploy("A", self.api, NOW, self.auth)
+        self.api.assert_not_called()
+        self.assertIsNone(self.flow.deployment_result("A"))
+
+    def test_no_reconstruction_of_lost_or_cross_job_cancel_reply(self):
+        msg = stop()
+        eid = msg["eventId"]
+        self.flow.receive(CANCEL, msg)
+        self.flow.cancellation(eid, NOW)
+        checkpoint = self.flow.checkpoint()
+        for key in ("checkedAt", "jobId", "tenantId", "requestEventId", "missing", "pending", "legacy"):
+            flow = Lifecycle.restart(*checkpoint)
+            s = flow.state
+            record = s["messages"][eid]["cancel"]
+            if key == "legacy":
+                del s["version"]
+                del s["messages"][eid]["cancel"]
+            elif key == "missing":
+                del record["reply"]
+            elif key == "pending":
+                record["reply"] = None
+            else:
+                record["reply"][key] = dict(checkedAt=NEXT, jobId="B", tenantId="002",
+                                            requestEventId=stop()["eventId"])[key]
+                if key != "checkedAt":
+                    record["pin"] = fingerprint([s["messages"][eid]["stamp"], record["reply"]])
+            with self.subTest(field=key):
+                with self.assertRaises(ValueError):
+                    flow.cancellation(eid, NEXT)
+                with self.assertRaises(ValueError):
+                    Lifecycle.restart(canonical(s), fingerprint(s))
+
+    def test_original_terminal_result_must_be_intact(self):
+        self.flow.receive(REQUEST, request())
+        self.flow.deploy("A", self.api, NOW, self.auth)
+        self.flow.finish(outcome("DEPLOY", "FAILED"))
+        self.flow.state["jobs"]["A"]["result"]["checkedAt"] = LATER
+        with self.assertRaises(ValueError):
+            self.flow.deployment_result("A")
+        with self.assertRaises(ValueError):
+            Lifecycle.restart(*self.flow.checkpoint())
+
+    def test_approval_revoked_or_lease_lost_during_eligibility(self):
+        for change in (lambda a: a["approved"]["image:seoul/bike"]["values"].clear(),
+                       lambda a: a.update(singleWriter=False), lambda a: a.update(serializedThroughMerge=False)):
+            auth = deepcopy(self.auth)
+            flow = Lifecycle("001")
+            flow.receive(REQUEST, request())
+
+            def fetch(*_):
+                change(auth)
+                return self.api()
+
+            with self.assertRaises(ValueError):
+                flow.deploy("A", fetch, NOW, auth)
+            with self.assertRaises(ValueError):
+                flow.deploy("A", self.api, NOW, self.auth, retry=True)
+            self.assertEqual(flow.state["jobs"]["A"]["phase"], "waiting")
+            with self.assertRaises(ValueError):
+                flow.deploy("A", self.api, NOW, auth, retry=True)
+
+    def test_failed_authentication_and_transport_never_start_writes(self):
+        flow = self.flow
+        flow.receive(REQUEST, request())
+        before = flow.checkpoint()
+        source, _ = synthetic_inputs()
+        _, wrong = synthetic_inputs(1)
+        denied = authenticated_fetch("DEPLOY", "001", "A", "probe-1", source, wrong, self.api)
+        for fetch in (denied, Mock(side_effect=RuntimeError()), Mock(side_effect=TimeoutError())):
+            with self.assertRaises(ValueError):
+                flow.deploy("A", fetch, NOW, self.auth, retry=True)
+            self.assertEqual(flow.checkpoint(), before)
+        self.api.assert_not_called()
+
+    def test_teardown_during_lookup_does_not_change_another_tenant(self):
+        other = Lifecycle("002")
+        other.receive(REQUEST, request(tenant="002"))
+        stamp = other.deploy("A", Mock(return_value=api_sample("DEPLOY", "002", "A", NOW)), NOW, self.auth)
+        before = other.checkpoint()
+        self.flow.receive(REQUEST, request())
+
+        def fetch(*_):
+            self.flow.receive(REQUEST, request("TEARDOWN", "T"))
+            return self.api()
+
+        with self.assertRaises(ValueError):
+            self.flow.deploy("A", fetch, NOW, self.auth)
+        self.assertEqual(self.flow.state["jobs"]["A"]["phase"], "waiting")
+        self.assertEqual(other.checkpoint(), before)
+        other.recheck_write("A", "git", stamp, self.auth)
+        other.finish(dict(outcome("DEPLOY", "COMPLETED"), tenantId="002"))
+        self.assertEqual(other.deployment_result("A")["tenantId"], "002")
 
     def test_teardown_before_queued_write_blocks_all_producers(self):
         flow = self.flow
@@ -195,6 +361,31 @@ class RecoveryOrder(unittest.TestCase):
         with self.assertRaises(ValueError):
             view.receive(RESULT, event(RESULT, outcome("DEPLOY", "COMPLETED")))
 
+    def test_recovered_before_failure_leads_to_only_one_authorized_new_job(self):
+        flow = Lifecycle("001")
+        auth = state()[1]
+        flow.receive(REQUEST, request())
+        flow.deploy("A", Mock(return_value=api_sample("DEPLOY", "001", "A", NOW)), NOW, auth)
+        flow.finish(self.failed["payload"])
+        view = Recovery("001", "A")
+        view.receive(RECOVERED, self.resolved)
+        with self.assertRaises(ValueError):
+            view.redeploy("B", self.current)
+        view.receive(RESULT, event(RESULT, flow.deployment_result("A")))
+        fresh = event(REQUEST, view.redeploy("B", self.current))
+        flow.receive(REQUEST, fresh)
+        lookup = Mock(return_value=api_sample("DEPLOY", "001", "B", LATER))
+        with self.assertRaises(ValueError):
+            flow.deploy("B", lookup, LATER, auth)
+        lookup.assert_not_called()
+        auth["lifecycle"]["001"].update(jobId="B", currentJobId="B")
+        flow.deploy("B", lookup, LATER, auth)
+        flow.receive(REQUEST, fresh)
+        with self.assertRaises(ValueError):
+            flow.deploy("B", lookup, LATER, auth)
+        lookup.assert_called_once()
+        self.assertEqual(flow.deployment_result("A"), self.failed["payload"])
+
 
 class Decommission(unittest.TestCase):
     @classmethod
@@ -230,6 +421,11 @@ class Decommission(unittest.TestCase):
         flow = Lifecycle.restart(*self.flow.checkpoint())
         with self.assertRaises(ValueError):
             flow.verify(self.proof, self.steps)
+        for field in ("invalid", "messages"):
+            damaged = deepcopy(flow.state)
+            damaged[field].clear()
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                Lifecycle.restart(canonical(damaged), fingerprint(damaged))
 
     def test_only_new_evidence_and_explicit_reapproval_after_change(self):
         self.prepare()
@@ -239,13 +435,93 @@ class Decommission(unittest.TestCase):
             self.start()
         with self.assertRaises(ValueError):
             self.flow.verify(self.proof, self.steps)
-        self.proof = gateway_sample("new-evidence", verify_round=2)
+        self.proof = gateway_sample("new-evidence", verify_round=2, verified_at=NOW)
         self.flow.verify(self.proof, prerequisites("001", self.proof[0]))
         self.flow.invalidate(invalidation(self.original[0]))
         for denied in (api_sample("TEARDOWN", "001", "A", NOW, self.original[0]), (403, {})):
             with self.assertRaises(ValueError):
                 self.start(fetch=Mock(return_value=denied))
         self.start(now=NEXT)
+
+    def test_new_evidence_cannot_wrap_old_request_traces(self):
+        self.prepare()
+        self.flow.invalidate(invalidation(self.proof[0]))
+        replay = gateway_sample("other", verify_round=2, verified_at=NEXT)
+        old = self.proof[2]["gatewayReviews"][self.proof[0]["evidenceId"]]["traces"]
+        for uid, trace in replay[2]["gatewayReviews"]["other"]["traces"].items():
+            trace["central"]["requestId"] = old[uid]["central"]["requestId"]
+        attest(*replay)
+        with self.assertRaisesRegex(ValueError, "already used"):
+            self.flow.verify(replay, prerequisites("001", replay[0]))
+        stale = gateway_sample("stale", verify_round=2)
+        with self.assertRaisesRegex(ValueError, "predates"):
+            self.flow.verify(stale, prerequisites("001", stale[0]))
+
+    def test_authority_expiration_during_lookup_blocks_removal(self):
+        self.prepare()
+        deadline = self.proof[2]["expires"]
+        with patch("policy.time.time", return_value=self.proof[2]["issued"]) as clock:
+            def fetch(*_):
+                clock.return_value = deadline
+                return api_sample("TEARDOWN", "001", "A", NOW, self.proof[0])
+
+            with self.assertRaisesRegex(ValueError, "expired"):
+                self.start(fetch=fetch)
+        self.assertEqual(self.flow.state["jobs"]["A"]["phase"], "waiting")
+        with self.assertRaisesRegex(ValueError, "replayed"):
+            self.start()
+
+    def test_writer_lock_lost_after_final_observation(self):
+        self.prepare()
+        lock = fence(self.flow)
+        lease = Mock(side_effect=[lock, lock, dict(lock, exclusive=False)])
+        with self.assertRaises(ValueError):
+            self.start(lease=lease)
+        self.assertEqual(self.flow.state["jobs"]["A"]["phase"], "waiting")
+        with self.assertRaisesRegex(ValueError, "replayed"):
+            self.start()
+
+    def test_approval_expiring_at_last_fence_is_not_consumed_as_permission(self):
+        self.prepare()
+        with patch("policy.time.time", return_value=self.proof[2]["issued"]) as clock:
+            def acquire():
+                if lease.call_count == 3:
+                    clock.return_value = self.proof[2]["expires"]
+                return fence(self.flow)
+
+            lease = Mock(side_effect=acquire)
+            with self.assertRaisesRegex(ValueError, "expired"):
+                self.start(lease=lease)
+        self.assertEqual(self.flow.state["jobs"]["A"]["phase"], "waiting")
+
+    def test_review_mismatch_in_ledger_blocks_before_lookup(self):
+        self.prepare()
+        self.flow.state["evidence"][self.proof[0]["evidenceId"]]["review"]["reviewer"] = "other"
+        api = Mock()
+        with self.assertRaises(ValueError):
+            self.start(fetch=api)
+        api.assert_not_called()
+
+    def test_restart_preserves_stops_tombstones_and_first_answers(self):
+        msg = stop()
+        msg["payload"]["jobId"] = "prior"
+        self.flow.receive(CANCEL, msg)
+        reply = self.flow.cancellation(msg["eventId"], NOW)
+        self.prepare()
+        stale = self.flow.checkpoint()
+        self.flow.invalidate(invalidation(self.proof[0]))
+        latest = self.flow.checkpoint()
+        with self.assertRaises(ValueError):
+            Lifecycle.restart(stale[0], latest[1])
+        self.flow = Lifecycle.restart(*latest)
+        self.assertEqual(self.flow.cancellation(msg["eventId"], NEXT), reply)
+        with self.assertRaises(ValueError):
+            self.flow.verify(self.proof, self.steps)
+        with self.assertRaises(ValueError):
+            self.start(now=NEXT)
+        for writer in WRITERS:
+            with self.assertRaises(ValueError):
+                self.flow.guard("prior", writer, self.flow.state["epoch"])
 
     def test_final_checks_after_api_catch_concurrent_invalidation(self):
         for reason in ("CONFIG_CHANGED", "ROLLBACK", "POD_REPLACED"):
@@ -267,6 +543,13 @@ class Decommission(unittest.TestCase):
             self.start(observe=Mock(side_effect=[self.proof, changed]))
         with self.assertRaises(ValueError):
             self.start(now=NEXT)
+        self.flow = Lifecycle.restart(*self.flow.checkpoint())
+        stale = gateway_sample("old-probes", verify_round=2)
+        with self.assertRaisesRegex(ValueError, "predates"):
+            self.flow.verify(stale, prerequisites("001", stale[0]))
+        self.proof = gateway_sample("after-replacement", verify_round=2, verified_at=NEXT)
+        self.flow.verify(self.proof, prerequisites("001", self.proof[0]))
+        self.start(now=LATER)
 
     def test_late_git_merge_or_vso_blocks_replay_of_success(self):
         self.prepare()
@@ -295,6 +578,13 @@ class Decommission(unittest.TestCase):
         self.assertEqual(returned, result)
         returned["checkedAt"] = NOW
         self.assertEqual(self.flow.receive(RESEND, self.resend), result)
+        restored = Lifecycle.restart(*self.flow.checkpoint())
+        self.assertEqual(restored.receive(RESEND, self.resend), result)
+        with self.assertRaises(ValueError):
+            restored.deployment_result("A")
+        restored.state["jobs"]["A"]["result"]["checkedAt"] = LATER
+        with self.assertRaises(ValueError):
+            restored.resend("A")
         with self.assertRaises(ValueError):
             self.start(now=NEXT)
 

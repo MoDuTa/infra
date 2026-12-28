@@ -1,9 +1,11 @@
 """Synthetic Kafka envelopes. No broker, credentials or operational attestations."""
 
 from copy import deepcopy
+from dataclasses import replace
 from datetime import timedelta
 from itertools import count
 import unittest
+from unittest.mock import patch
 
 from catalog import ROOT
 from tenant_events import (CANCEL, CANCEL_RESULT, INVALIDATED, RECOVERED, REQUEST, RESEND, RESULT,
@@ -41,6 +43,38 @@ def examples():
 
 
 class TopicContracts(unittest.TestCase):
+    def test_proposals_remain_unassigned_and_match_the_rehearsal(self):
+        proposals = {CANCEL: "EV-TNT-07", RESEND: "EV-TNT-08", RECOVERED: "EV-INF-02",
+                     CANCEL_RESULT: "EV-INF-03", VERIFIED: "EV-INF-04", INVALIDATED: "EV-INF-05"}
+        topics = access_contract()["topics"]
+        self.assertEqual({k: v["proposal"] for k, v in topics.items() if v["proposal"]}, proposals)
+        self.assertEqual({k: v["reference"] for k, v in topics.items() if v["reference"]},
+                         {REQUEST: "EV-TNT-06", RESULT: "EV-INF-01"})
+        for name, number in proposals.items():
+            self.assertIsNone(topics[name]["reference"])
+            self.assertEqual(simulation_type(name), number)
+
+    def test_invalid_source_numbers_block_both_review_and_simulation(self):
+        for changes in (dict(proposal=None), dict(reference="EV-INF-02"), dict(proposal="EV-INF-01"),
+                        dict(proposal="EV-INF-05"), dict(proposal="EV-TNT-09"), dict(proposal="EV-INF-2")):
+            bad = replace(TOPICS[RECOVERED], **changes)
+            with self.subTest(changes=changes), patch.dict(TOPICS, {RECOVERED: bad}):
+                with self.assertRaises(ValueError):
+                    access_contract()
+                with self.assertRaises(ValueError):
+                    topic_table()
+                with self.assertRaises(ValueError):
+                    simulation_type(RECOVERED)
+
+    def test_candidate_cannot_confirm_or_reassign_a_proposal(self):
+        for changes in (dict(proposal=None, reference="EV-INF-02"), dict(proposal="EV-INF-03"),
+                        dict(proposal="EV-INF-09"), dict(producer="tenant", consumer="infra",
+                             operations={"tenant": ["Write"], "infra": ["Read"]})):
+            candidate = access_contract()
+            candidate["topics"][RECOVERED].update(changes)
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                validate_access(candidate)
+
     def test_direction_and_approved_topic_inventory(self):
         data = access_contract()
         validate_access(data)
@@ -59,6 +93,7 @@ class TopicContracts(unittest.TestCase):
         for service in ("tenant", "infra"):
             for field, value in (("account", "kafka-replay.central"), ("account", "DeadLetterReplayApplication"),
                                  ("account", "OutboxResendApplication"), ("account", "infra.central"),
+                                 ("account", "MODUTA_INTERNAL_TOKEN"), ("credential", "X-Internal-Token"),
                                  ("consumerGroup", "*"), ("consumerGroup", "unapproved")):
                 data = access_contract()
                 data["principals"][service][field] = value
@@ -88,6 +123,31 @@ class TopicContracts(unittest.TestCase):
 
 
 class Envelopes(unittest.TestCase):
+    def test_all_cross_topic_codes_and_legacy_placeholders_are_rejected(self):
+        for name, payload in examples().items():
+            message = event(name, payload)
+            wrong = [simulation_type(other) for other in TOPICS if other != name]
+            for number in [*wrong, "simulation:" + name]:
+                with self.subTest(name=name, number=number), self.assertRaises(ValueError):
+                    validate_event(name, "003", dict(message, eventType=number))
+
+    def test_allocated_tenant_range_and_city_isolation(self):
+        for topic, payload in examples().items():
+            for tenant in ("001", "002", "999"):
+                message = event(topic, dict(payload, tenantId=tenant))
+                validate_event(topic, tenant, message)
+                with self.subTest(topic=topic, tenant=tenant), self.assertRaises(ValueError):
+                    validate_event(topic, "002" if tenant == "001" else "001", message)
+            with self.subTest(topic=topic), self.assertRaises(ValueError):
+                validate_event(topic, "000", event(topic, dict(payload, tenantId="000")))
+
+    def test_verified_event_must_follow_both_pod_observations(self):
+        for pod in range(2):
+            message = event(VERIFIED, examples()[VERIFIED])
+            message["payload"]["gatewayResults"][pod]["checkedAt"] = "2026-12-28T14:00:01+09:00"
+            with self.subTest(pod=pod), self.assertRaises(ValueError):
+                validate_event(VERIFIED, "003", message)
+
     def test_all_eight_and_only_two_assigned_event_types(self):
         self.assertEqual({name: rule.reference for name, rule in TOPICS.items() if rule.reference},
                          {REQUEST: "EV-TNT-06", RESULT: "EV-INF-01"})
