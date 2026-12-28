@@ -160,7 +160,9 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 
 ## 반납과 이벤트 처리
 
-[백엔드 PR #14](https://github.com/MoDuTa/backend/pull/14)의 검토 중인 설계(`ace8f10`)를 통합 시험 기준으로 사용한다. [공통 규격 4·10장](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/공통_API·DB규격.md)과 [Rental API 4장](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/rental/Rent_API명세서.md#L3213-L3225)을 따른다. 실제 서비스 구현과 운영 합의는 별도로 확인한다.
+[WBS 4.3.1.3.3 로컬 연동 시험](../../../scripts/kafka-outbox/README.md)은 PostgreSQL 16.16과 Kafka 4.4.0 단일 KRaft 브로커를 Compose 내부 네트워크에서 실행한다. [EV-RNT-03 대여 종료](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/rental/Rent_API명세서.md#ev-rnt-03)를 기준으로 서울·대전의 `ride-ended` 발행 ACK와 중앙 소비 그룹의 커밋 오프셋을 확인한다. 최초 이력과 발행을 이벤트 ID로 연결하고, Mileage 모의 소비는 대여별 최초 종료·정정 기록으로 중복을 막는다. 지역 불일치는 계약 오류로 가정해 실패 토픽 ACK 전에는 원본 위치를 유지하며, 이후 동일 파티션의 정상 반납 처리를 확인한다. 반납·적립 업무는 모의 처리하고 로컬 통신은 평문을 사용한다. AWS 시험 후보 4.3.2와 SASL_SSL·SCRAM, TLS 및 ACL은 별도 승인 후 검증한다.
+
+아래 통합 시험 항목은 [백엔드 PR #14](https://github.com/MoDuTa/backend/pull/14)의 설계(`ace8f10`)를 기준으로 작성했다. [공통 규격 4·10장](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/공통_API·DB규격.md)과 [Rental API 4장](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/rental/Rent_API명세서.md#L3213-L3225)을 실제 시험 전에 최신 서비스 구현 및 운영 합의와 대조한다.
 
 지역 Rental은 업무 변경과 Outbox를 같은 PostgreSQL 트랜잭션에 저장한다. 브로커 응답을 받기 전에 완료로 표시하지 않는다. 같은 Outbox 행을 재시도할 때 `eventId`를 유지한다. 소비자는 업무 키로 중복·순서를 판정하고 처리 기록과 업무 변경을 함께 커밋한 뒤 오프셋을 커밋한다. 토픽 접두사 `{tenantId}.rental.`와 봉투·자원의 소속을 대조한다.
 

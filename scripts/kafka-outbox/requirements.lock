@@ -1,0 +1,8 @@
+# CPython 3.13 on Linux arm64 / amd64
+psycopg==3.3.11 --hash=sha256:df7bcaeacddfe33dd05bf8d83b1ea575af3a1f79346f6a675f5f78d32eccc94e
+psycopg-binary==3.3.11 \
+    --hash=sha256:d641d30966b584e9569cb9b05caa15d00d5555e976adef2235e6cbd3f4b573ee \
+    --hash=sha256:5bdf244a0d35ab4cf7b2223e5acacd787092bd6648faf90f2c0f256eb70e4abe
+confluent-kafka==2.16.2 \
+    --hash=sha256:f369a3ac057506aa93f8699175d74474520a719673927d63427a0de3d0e805e0 \
+    --hash=sha256:66faaa9eb2160d6acde7e03900db7845c0e5e9e60e18de73dd728735a0d4fc36
