@@ -1,0 +1,65 @@
+networks:
+  default:
+    internal: true
+
+x-station: &station
+  image: ${STATION_IMAGE:?run via run.sh}
+  volumes:
+    - ${BACKEND_DIR}/local/local.yaml:/config-local.yaml:ro
+  environment: &env
+    SPRING_CONFIG_IMPORT: file:/config-local.yaml
+    SPRING_PROFILES_ACTIVE: local
+    SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/moduta
+    SPRING_DATA_REDIS_HOST: redis
+    SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SERVER_PORT: "8080"
+  depends_on:
+    db: {condition: service_healthy}
+    redis: {condition: service_healthy}
+    kafka: {condition: service_healthy}
+
+services:
+  db:
+    extends: {file: ../../scripts/kafka-outbox/compose.yaml, service: db}
+    environment:
+      POSTGRES_DB: moduta
+      POSTGRES_PASSWORD: local
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+    volumes:
+      - ${BACKEND_DIR}/local/init-schemas.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "moduta"]
+      interval: 3s
+      retries: 30
+  redis:
+    image: redis:8.12.2-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      retries: 30
+  kafka:
+    extends: {file: ../../scripts/kafka-outbox/compose.yaml, service: kafka}
+    environment:
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 5s
+      timeout: 10s
+      retries: 24
+  seoul:
+    <<: *station
+    environment:
+      <<: *env
+      MODUTA_TENANT_ID: "001"
+  daejeon:
+    <<: *station
+    environment:
+      <<: *env
+      MODUTA_TENANT_ID: "002"
+  probe:
+    image: node:22-alpine
+    volumes:
+      - ../../scripts/k6:/scripts/k6:ro
+      - .:/tests/integration:ro
+    working_dir: /tests/integration
+    command: ["node", "probe.mjs"]
