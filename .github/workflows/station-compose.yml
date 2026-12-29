@@ -3,6 +3,12 @@ on:
   pull_request:
     paths:
       - 'tests/integration/**'
+      - 'scripts/k6/checks.mjs'
+      - 'scripts/k6/config.mjs'
+      - 'scripts/k6/mock.mjs'
+      - 'scripts/k6/seoul.json'
+      - 'scripts/k6/daejeon.json'
+      - 'scripts/kafka-outbox/compose.yaml'
       - '.github/workflows/station-compose.yml'
 permissions:
   contents: read
