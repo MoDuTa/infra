@@ -29,7 +29,8 @@
 
 - 공개 접근 차단 4개를 모두 켜고 `BucketOwnerEnforced`로 ACL을 비활성화한다. 웹사이트 호스팅과 교차 계정 허용 정책을 구성하지 않는다.
 - [HTTPS 전용 정책](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html)은 버킷과 모든 객체에서 `aws:SecureTransport = false`인 요청을 거부한다. `Principal = "*"`와 `s3:*`는 이 명시적 거부에만 사용한다. 별도의 읽기·쓰기 허용은 없다.
-- 기본 암호화는 SSE-S3(AES256)다. 별도 KMS 키를 만들지 않는다. 객체는 향후 발행 단계에서 S3 Standard를 사용한다. [버전 관리](https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html)는 최초 활성화 후 전파를 위해 쓰기 전 15분 대기를 권장한다.
+- 기본 암호화는 SSE-S3(AES256)다. sandbox와 demo 모두 단일 규칙으로 고객 제공 키(SSE-C)를 차단하고 버킷 키를 비활성화한다(`blocked_encryption_types = ["SSE-C"]`, `bucket_key_enabled = false`). 별도 KMS 키를 만들지 않는다.
+- 승인 후 실제 계획에서 기존 버킷의 이름·ARN·주소와 저장된 모델 버전이 유지되는지, 암호화 규칙 외의 교체·삭제가 없는지 확인한다. 이관 원본 및 상태 버킷은 대상에서 제외한다. 객체는 향후 발행 단계에서 S3 Standard를 사용한다. [버전 관리](https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html)는 최초 활성화 후 전파를 위해 쓰기 전 15분 대기를 권장한다.
 - 버전 관리는 같은 키의 덮어쓰기를 허용하면서 이전 내용을 보존한다. 현재·이전 버전 모두 자동 만료 정책이 없다. 100GB는 신청 견적 기준이며 저장 한도는 아니다. 이전 버전, 미완료 업로드, 요청과 전송량도 비용에 반영될 수 있다. [미완료 업로드 정리](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)는 최대 업로드·재시도 시간을 검토한 후에만 켠다.
 
 ## 발행과 복원 설계
