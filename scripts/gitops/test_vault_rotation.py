@@ -222,25 +222,31 @@ class Rotation(unittest.TestCase):
                     check_rotation(*issue(auth, ticket, report))
 
 
+def retirement(auth):
+    auth["vault"] = {}
+    ticket, report = envelope(auth)
+    ticket["role"] = "seoul"
+    retired_units = [uid for uid in UNITS if uid.startswith("seoul/")]
+    report["steps"] = [
+        dict(phase="fence", role="seoul", writersDisabled=True, syncDisabled=True, vaultAccessRevoked=True),
+        dict(phase="drain", activePods=[], runningJobs=[], activeSessions=[]),
+        dict(phase="revoke", credentials={u: sorted(s.name for s in supplies(u) if s.kind != "hashes")
+                                         for u in retired_units}, oldAccessDenied=True),
+        dict(phase="cleanup", deleted={u: sorted(s.name for s in supplies(u)) for u in retired_units},
+             remainingSecrets=[], recreated=[]),
+        dict(phase="verify", healthy=sorted(set(UNITS) - set(retired_units)), retiredCallersRejected=sorted(
+            UNITS[uid].name + ".region-001" for uid in retired_units)),
+    ]
+    return issue(auth, ticket, report)
+
+
 class Retirement(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        _, auth, _ = retired(WEB)
-        auth["vault"] = {}
-        ticket, report = envelope(auth)
-        ticket["role"] = "seoul"
-        retired_units = [uid for uid in UNITS if uid.startswith("seoul/")]
-        report["steps"] = [
-            dict(phase="fence", role="seoul", writersDisabled=True, syncDisabled=True, vaultAccessRevoked=True),
-            dict(phase="drain", activePods=[], runningJobs=[], activeSessions=[]),
-            dict(phase="revoke", credentials={u: sorted(s.name for s in supplies(u) if s.kind != "hashes")
-                                             for u in retired_units}, oldAccessDenied=True),
-            dict(phase="cleanup", deleted={u: sorted(s.name for s in supplies(u)) for u in retired_units},
-                 remainingSecrets=[], recreated=[]),
-            dict(phase="verify", healthy=sorted(set(UNITS) - set(retired_units)), retiredCallersRejected=sorted(
-                UNITS[uid].name + ".region-001" for uid in retired_units)),
-        ]
-        cls.args = issue(auth, ticket, report)
+        # The Secret retirement receipt must refer to the approved BLOCKED pair.
+        # Only after completion can the REMOVED rollout replace those Pods.
+        _, auth, _ = retired(WEB, completed=False)
+        cls.args = retirement(auth)
 
     def test_confirm_retirement_after_gateway_handover(self):
         check_retirement(*self.args)

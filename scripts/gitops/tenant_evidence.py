@@ -3,7 +3,14 @@
 from catalog import require
 from policy import canonical, fingerprint, parse, string
 from tenant_checks import GATEWAY
-from tenant_events import INVALIDATED, VERIFIED, check_payload, check_tenant_id, check_time
+from tenant_events import INVALIDATED, OBSERVATION, VERIFIED, check_payload, check_tenant_id, check_time
+from vault_infra import execution_contract
+
+
+def _response(probe):
+    """The Job records the response, not the upstream's independently collected log."""
+    response = {k: v for k, v in probe.items() if k != "processing"}
+    return dict(response, code=probe["processing"]["code"], forwarded=True)
 
 
 def check_delivery(payload, auth, review):
@@ -13,7 +20,9 @@ def check_delivery(payload, auth, review):
         receipt = auth["gatewayReviews"][payload["evidenceId"]]
         run = receipt["executionId"]
         string(run, r"[0-9a-f]{64}", "Gateway simulation execution ID")
-        require(receipt["namespace"] == "infra-ops" and receipt["serviceAccount"] == "infra-gateway-verifier"
+        actor = execution_contract()["verification"]
+        require(all(canonical(receipt[key]) == canonical(actor[key]) for key in (
+                    "namespace", "serviceAccount", "labels", "egress", "kafkaGrants", "publishEvents"))
                 and type(receipt["exitCode"]) is int and receipt["exitCode"] == 0,
                 "unsuccessful Gateway verification Job")
         deliveries = auth["gatewayJobResults"]
@@ -25,27 +34,30 @@ def check_delivery(payload, auth, review):
         require(receipt["approval"] == fingerprint(review) and review["confirmed"] is True
                 and receipt["resultPin"] == fingerprint([run, result, review]),
                 "unapproved Gateway result")
-        expected = {k: payload[k] for k in ("tenantId", "endAppliedNo", "verifyRound", "evidenceId")}
+        expected = {k: payload[k] for k in OBSERVATION}
         expected.update(executionId=run, pods=[])
         requests = []
         access = receipt["accessCheck"]
         for row in payload["gatewayResults"]:
             trace = receipt["traces"][row["podUid"]]
-            for side in ("regional", "central"):
+            for side in ("regional", "central", "other"):
                 probe = trace[side]
-                require(probe["historyRef"] == access["historyRef"], "unexpected citizen history")
+                reference = "otherHistoryRef" if side == "other" else "historyRef"
+                require(probe["historyRef"] == access[reference], "unexpected citizen history")
                 requests.append(probe["requestId"])
             expected["pods"].append(dict(
                 podUid=row["podUid"], configVersion=row["configVersion"], checkedAt=row["checkedAt"],
+                address=trace["address"], port=trace["port"],
                 otherTenantsPassed=row["otherTenantsPassed"], captureComplete=trace["captureComplete"],
-                regional=trace["regional"], central=dict(trace["central"], forwarded=True)))
+                regional=trace["regional"], central=_response(trace["central"]), other=_response(trace["other"])))
         require(canonical(result) == canonical(expected), "Gateway result differs from original observations")
         # Trusted observations contain outcomes and credential *types* only. No session
         # identifier, account or bearer material travels with the Job result.
         session = dict(executionId=run, role="CITIZEN", ordinarySession=True, approvedLogin=True,
                        credentials=["Access Token"], authenticated=True, validThroughout=True,
                        oneSession=True, loginPerPod=False, sameCitizen=True,
-                       historyRef=access["historyRef"], requestIds=sorted(requests))
+                       historyRef=access["historyRef"], otherHistoryRef=access["otherHistoryRef"],
+                       existingTarget=payload["verificationType"] == "WITH_HISTORY", requestIds=sorted(requests))
         require(canonical(access) == canonical(session), "unverified citizen access")
         return run
     except (KeyError, IndexError, TypeError, AttributeError, RecursionError):

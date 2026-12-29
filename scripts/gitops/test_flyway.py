@@ -4,12 +4,13 @@ import copy
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import cli
 import test_cli
 from manifests import materialize, render
 from policy import encode, fingerprint
-from rehearsal import RENTAL, advance, confirm, mock_image, options, state
+from rehearsal import RENTAL, advance, confirm, mock_image, options, replica, state
 from release import judge, propose, replay
 from test_operations import PAYMENT, move, observe_again
 from test_review import issue
@@ -337,8 +338,12 @@ class FlywayReview(unittest.TestCase):
         self.assertEqual(judge(back, back, restored, second, True, True)[0]["status"], "verified")
 
     def test_retained_observation_predating_failure_is_not_current(self):
-        before, live, _ = state()
-        live["controllers"][SEOUL][0]["replicaSet"]["createdAt"] -= 3600
+        # The older ReplicaSet must already exist when the issuer seals its initial evidence.
+        def original(uid, docs, head, digest, now):
+            return replica(uid, docs, head, digest, now - 3600 if uid == SEOUL else now)
+
+        with patch("rehearsal.replica", original):
+            before, live, _ = state()
         files, auth, report = restore(*stopped(before, live, RENTAL, {SEOUL: "failed"}))
         report["issued"] -= 60
         with self.assertRaises(ValueError):

@@ -2,11 +2,15 @@
 
 import unittest
 from copy import deepcopy
+from datetime import datetime, timedelta
 from unittest.mock import Mock
 
 from policy import canonical, fingerprint
 from tenant_checks import LookupPolicy, TenantDenied, check_api, check_gateway, check_results, first_denial
+from tenant_events import OBSERVATION
+from tenant_handover import CENTRAL_OUTCOME, simulation_handover
 from test_review import config_map, issue, observed
+from vault_infra import execution_contract
 
 NOW = "2026-12-28T14:00:00+09:00"
 LATER = "2026-12-28T14:00:01+09:00"
@@ -25,51 +29,92 @@ def api_sample(job_type, tenant_id, job_id, now, verified=None):
 
 
 def attest(payload, files, auth, data, review):
-    # Reissue the review to test semantic failures independently of fingerprint mismatches.
+    # Reissue a synthetic review to exercise semantics independently of fingerprint mismatches.
     receipt = auth["gatewayReviews"][payload["evidenceId"]]
-    review.update(payload=fingerprint(payload), rollout=fingerprint(data), traces=fingerprint(receipt["traces"]))
-    receipt["approval"] = fingerprint(review)
-    # Synthetic Job output travels separately from the independent collector's receipt.
     run = receipt["executionId"]
-    result = dict(executionId=run, tenantId=payload["tenantId"], evidenceId=payload["evidenceId"],
-                  endAppliedNo=payload["endAppliedNo"], verifyRound=payload["verifyRound"], pods=[])
+    receipt["observation"]["executionId"] = run
+    review.update(payload=fingerprint(payload), rollout=fingerprint(data), traces=fingerprint(receipt["traces"]),
+                  observation=fingerprint(receipt["observation"]), comparison=fingerprint(receipt["comparison"]))
+    receipt["approval"] = fingerprint(review)
+    # Job output excludes the independent Rental processing logs.
+    result = {key: payload[key] for key in OBSERVATION}
+    result.update(executionId=run, pods=[])
+    ids = []
     for trace in receipt["traces"].values():
         pod = deepcopy(trace)
         pod.pop("tenantId", None)
         pod["otherTenantsPassed"] = True
-        pod["central"]["forwarded"] = True
+        for side in ("central", "other"):
+            log = pod[side].pop("processing", {})
+            pod[side].update(forwarded=True, code=log.get("code"))
         result["pods"].append(pod)
+        ids.extend(pod[side]["requestId"] for side in ("regional", "central", "other"))
     auth["gatewayJobResults"] = {run: canonical(result)}
     receipt["resultPin"] = fingerprint([run, result, review])
-    ids = [t[side]["requestId"] for t in receipt["traces"].values() for side in ("regional", "central")]
-    receipt["accessCheck"] = dict(
-        role="CITIZEN", ordinarySession=True, approvedLogin=True, authenticated=True, validThroughout=True,
-        oneSession=True, loginPerPod=False, credentials=["Access Token"], sameCitizen=True,
-        executionId=run, historyRef=fingerprint(["simulation", "same-history", "001"]), requestIds=sorted(ids))
+    receipt["accessCheck"].update(executionId=run, requestIds=sorted(ids))
 
 
-def gateway_sample(evidence_id="evidence-example-001", verify_round=1, end_applied_no=5, verified_at=NOW):
-    files, auth, data = deepcopy(observed("route:001"))
+def gateway_sample(evidence_id="evidence-example-001", verify_round=1, end_applied_no=5, verified_at=NOW, *,
+                   verification_type="WITH_HISTORY", history_ref=None, rollout=None, deployment_evidence_id=None,
+                   comparison=None, times=None):
+    if verification_type == "NEVER_DEPLOYED" and deployment_evidence_id is None:
+        deployment_evidence_id = "deployment-001"
+    if rollout is None:
+        rollout = observed("route:001", verification=verification_type, verify_round=verify_round,
+                           end_applied_no=end_applied_no, deployment_evidence_id=deployment_evidence_id, times=times)
+    files, auth, data = deepcopy(rollout)
     version = config_map(files)["metadata"]["name"]
+    verification = datetime.fromisoformat(verified_at)
+    # The observer starts with the rollout, an independent record and a trusted clock.
+    # Its sample predates the EV-INF-04 payload. This lifetime is a fixture only.
+    observer = dict(observationId=fingerprint(["observer", evidence_id]), tenantId="001",
+                    checkedAt=verified_at, expiresAt=(verification + timedelta(minutes=5)).isoformat(),
+                    infra=data["infra"], configVersion=version, targets={})
+    if comparison is None:
+        comparison = simulation_handover("001", verification_type, end_applied_no, verify_round, deployment_evidence_id)
+        if times is not None:
+            comparison["handover"].update(verifiedAt=times[0], switchedAt=times[1])
+    access = dict(role="CITIZEN", ordinarySession=True, approvedLogin=True, authenticated=True, validThroughout=True,
+                  oneSession=True, loginPerPod=False, credentials=["Access Token"], sameCitizen=True,
+                  historyRef=history_ref or fingerprint(["simulation", "same-history", "001"]),
+                  existingTarget=verification_type == "WITH_HISTORY",
+                  otherHistoryRef=fingerprint(["simulation", "same-history", "002"]))
+    status, code = CENTRAL_OUTCOME[verification_type]
     rows, traces = [], {}
-    for pod in data["units"]["central/gateway"]["pods"]:
+    for index, pod in enumerate(data["units"]["central/gateway"]["pods"]):
         uid = pod["uid"]
-        info = dict(podUid=uid, configVersion=version, checkedAt=verified_at)
-        rows.append(dict(**info, regionalDetailStatus=410, regionalForwardCount=0,
-                         centralDetailStatus=200, otherTenantsPassed=True))
-        probe = dict(checkedAt=verified_at, historyRef=fingerprint(["simulation", "same-history", "001"]))
-        traces[uid] = dict(**info, tenantId="001", captureComplete=True,
-                           regional=dict(**probe, requestId=fingerprint([evidence_id, uid, "regional"]),
-                                         route="RT-GWY-06", status=410, servedBy=None, forwards=[]),
-                           central=dict(**probe, requestId=fingerprint([evidence_id, uid, "central"]),
-                                        route="RT-GWY-14", status=200, servedBy="http://rental.central:8080"))
+        endpoint = dict(address="192.0.2." + str(index + 1), port=8080)
+        observer["targets"][uid] = dict(**endpoint, ready=True, configVersion=version)
+        meta = dict(podUid=uid, configVersion=version, checkedAt=verified_at)
+        trace = dict(**meta, **endpoint, tenantId="001", captureComplete=True)
+        for side, tenant, route, http, upstream in (
+            ("regional", "001", "RT-GWY-06", 410, None),
+            ("central", "001", "RT-GWY-14", status, "http://rental.central:8080"),
+            ("other", "002", "RT-GWY-06", 200, "http://rental.region-002:8080"),
+        ):
+            query = fingerprint([evidence_id, uid, side])
+            ref = access["otherHistoryRef" if side == "other" else "historyRef"]
+            probe = dict(requestId=query, historyRef=ref, tenantId=tenant, checkedAt=verified_at,
+                         route=route, status=http, servedBy=upstream)
+            if upstream is None:
+                probe["forwards"] = []
+            else:
+                probe["processing"] = dict(requestId=query, tenantId=tenant, podUid=uid, handler=upstream,
+                                           status=http, code=code if side == "central" else None,
+                                           tenantDataMixed=False)
+            trace[side] = probe
+        traces[uid] = trace
+        rows.append(dict(**meta, regionalDetailStatus=410, regionalForwardCount=0, centralRouteVerified=True,
+                         centralDetailStatus=status, centralResponseCode=code, otherTenantsPassed=True))
     payload = dict(tenantId="001", gatewayResults=rows, evidenceId=evidence_id, verifyRound=verify_round,
-                   endAppliedNo=end_applied_no, verifiedAt=verified_at)
+                   endAppliedNo=end_applied_no, verifiedAt=verified_at, verificationType=verification_type,
+                   observationId=observer["observationId"], deploymentEvidenceId=deployment_evidence_id)
     review = dict(evidenceId=evidence_id, reviewer="simulation-operator", confirmed=True, confirmedAt=verified_at)
-    auth["gatewayReviews"] = {evidence_id: dict(reviewer=review["reviewer"], traces=traces,
-                                                executionId=fingerprint(["simulation-run", evidence_id]),
-                                                namespace="infra-ops", serviceAccount="infra-gateway-verifier",
-                                                exitCode=0)}
+    actor = execution_contract()["verification"]
+    receipt = {k: actor[k] for k in ("namespace", "serviceAccount", "labels", "egress", "kafkaGrants", "publishEvents")}
+    receipt.update(reviewer=review["reviewer"], traces=traces, exitCode=0, comparison=comparison,
+                   observation=observer, accessCheck=access, executionId=fingerprint(["simulation-run", evidence_id]))
+    auth["gatewayReviews"] = {evidence_id: receipt}
     args = payload, files, auth, data, review
     attest(*args)
     return args
@@ -174,7 +219,8 @@ class TenantChecks(unittest.TestCase):
             with self.subTest(code=code):
                 self.assertEqual(first_denial(reasons[index:][::-1]), code)
                 response = api_sample("TEARDOWN", "001", "job-1", NOW, self.verified)
-                response[1]["data"].update(isApproved=False, reasonCode=code)
+                response[1]["data"].update(isApproved=False, reasonCode=code, evidenceId=None,
+                                             endAppliedNo=None, verifyRound=None)
                 fetch = Mock(return_value=response)
                 with self.assertRaises(TenantDenied) as err:
                     check_api("TEARDOWN", "001", "job-1", fetch, NOW, self.verified)
@@ -274,7 +320,7 @@ class GatewayChecks(unittest.TestCase):
     def test_both_pods_and_operator_review(self):
         args = deepcopy(self.args)
         request_ids = check_gateway(*args)
-        self.assertEqual(len(set(request_ids)), 4)
+        self.assertEqual(len(set(request_ids)), 6)
         self.assertEqual(request_ids, sorted(request_ids))
         self.assertEqual(args, self.args)
 

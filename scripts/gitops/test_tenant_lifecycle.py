@@ -5,9 +5,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 from policy import canonical, fingerprint
-from rehearsal import state
+from rehearsal import options, state
+from test_operations import GATEWAY, move
+from tenant_access import scope
 from tenant_checks import LookupPolicy, TenantDenied
 from tenant_events import check_cancel_reply, validate_event
+from tenant_handover import required_access
 from tenant_lifecycle import (CANCEL, CANCEL_RESULT, INVALID, RECOVERED, REQUEST, RESEND, RESULT, VERIFIED, WRITERS,
                               Lifecycle, Recovery, prerequisites)
 from test_tenant_checks import api_sample, attest, gateway_sample
@@ -39,10 +42,20 @@ def invalidation(payload, reason="ROLLBACK"):
     return event(INVALID, dict(**scope, reason=reason, invalidatedAt=NOW))
 
 
-def fence(flow):
+def reapproval(payload, when):
+    return dict(scope(payload), jobId="A", phase="WAITING", explicit=True, approvedAt=when)
+
+
+def fence(flow, when=NOW):
+    proof = flow.state["evidence"][flow.state["active"]]
+    payload = proof["payload"]
     return dict(tenantId="001", jobId="A", epoch=flow.state["epoch"], exclusive=True,
                 blocked=list(WRITERS), inFlight=[], pendingMerges=[], autoSync=False,
-                handoverStillValid=True, tenantRechecked=True)
+                handoverStillValid=True, tenantRechecked=True,
+                currentBasis=dict(scope(payload), observationId=payload["observationId"],
+                                  deploymentEvidenceId=payload["deploymentEvidenceId"],
+                                  historyRef=proof["historyRef"], independentlyRechecked=True,
+                                  checkedAt=when, **required_access(payload["verificationType"])))
 
 
 class Requests(unittest.TestCase):
@@ -469,7 +482,7 @@ class Decommission(unittest.TestCase):
         proof = self.proof[0]
         fetch = fetch or Mock(return_value=api_sample("TEARDOWN", "001", "A", now, proof))
         self.flow.teardown("A", proof["evidenceId"], fetch, now,
-                           observe or (lambda: self.proof), lease or (lambda: fence(self.flow)), **options)
+                           observe or (lambda: self.proof), lease or (lambda: fence(self.flow, now)), **options)
 
     def test_require_preservation_cleanup_handover_and_sequential_changes(self):
         for steps in (self.steps[1:], self.steps[:-1], self.steps[::-1],
@@ -500,6 +513,7 @@ class Decommission(unittest.TestCase):
         self.flow.verify(self.proof, prerequisites("001", self.proof[0]))
         self.flow.confirm_invalidation(old, delivered=True)
         self.flow.invalidate(invalidation(self.original[0]))
+        self.flow.reapprove("A", reapproval(self.proof[0], NOW))
         for denied in (api_sample("TEARDOWN", "001", "A", NOW, self.original[0]), (403, {})):
             with self.assertRaises(ValueError):
                 self.start(fetch=Mock(return_value=denied))
@@ -512,6 +526,7 @@ class Decommission(unittest.TestCase):
         old = self.proof[2]["gatewayReviews"][self.proof[0]["evidenceId"]]["traces"]
         for uid, trace in replay[2]["gatewayReviews"]["other"]["traces"].items():
             trace["central"]["requestId"] = old[uid]["central"]["requestId"]
+            trace["central"]["processing"]["requestId"] = trace["central"]["requestId"]
         attest(*replay)
         with self.assertRaisesRegex(ValueError, "already used"):
             self.flow.verify(replay, prerequisites("001", replay[0]))
@@ -602,10 +617,12 @@ class Decommission(unittest.TestCase):
     def test_new_denial_blocks_older_authorization_after_restart(self):
         self.prepare()
         denied = api_sample("TEARDOWN", "001", "A", NEXT, self.proof[0])
-        denied[1]["data"].update(isApproved=False, reasonCode="REAPPROVAL_REQUIRED")
+        denied[1]["data"].update(isApproved=False, reasonCode="REAPPROVAL_REQUIRED",
+                                 evidenceId=None, endAppliedNo=None, verifyRound=None)
         with self.assertRaises(TenantDenied):
             self.start(fetch=Mock(return_value=denied), now=NEXT)
         self.flow = Lifecycle.restart(*self.flow.checkpoint())
+        self.flow.reapprove("A", reapproval(self.proof[0], NEXT))
         old = api_sample("TEARDOWN", "001", "A", NOW, self.proof[0])
         with self.assertRaisesRegex(ValueError, "replayed"):
             self.start(fetch=Mock(return_value=old), now=LATER, policy=LookupPolicy(skew_seconds=2))
@@ -649,6 +666,7 @@ class Decommission(unittest.TestCase):
                 self.prepare()
                 old = invalidation(self.proof[0])
                 old["payload"]["invalidatedAt"] = NEXT
+                old["occurredAt"] = NEXT
                 key = self.proof[0]["evidenceId"]
                 epoch = self.flow.state["epoch"]
 
@@ -712,10 +730,13 @@ class Decommission(unittest.TestCase):
         self.assertEqual(self.flow.state["invalid"][key], old["payload"])
         self.assertEqual(self.flow.state["active"], "new-proof")
         denied = api_sample("TEARDOWN", "001", "A", NEXT, self.proof[0])
-        denied[1]["data"].update(isApproved=False, reasonCode="REAPPROVAL_REQUIRED")
+        self.flow.reapprove("A", reapproval(self.proof[0], NEXT))
+        denied[1]["data"].update(isApproved=False, reasonCode="REAPPROVAL_REQUIRED",
+                                 evidenceId=None, endAppliedNo=None, verifyRound=None)
         with self.assertRaisesRegex(TenantDenied, "REAPPROVAL_REQUIRED"):
             self.start(fetch=Mock(return_value=denied), now=NEXT)
         self.assertEqual(self.flow.state["jobs"]["A"]["phase"], "waiting")
+        self.flow.reapprove("A", reapproval(self.proof[0], LATER))
         self.start(now=LATER)
         self.assertEqual(self.flow.state["jobs"]["A"]["evidence"], "new-proof")
 
@@ -731,7 +752,8 @@ class Decommission(unittest.TestCase):
     def test_job_mismatch_stops_even_after_restart(self):
         self.prepare()
         denied = api_sample("TEARDOWN", "001", "A", NOW, self.proof[0])
-        denied[1]["data"].update(isApproved=False, reasonCode="JOB_MISMATCH")
+        denied[1]["data"].update(isApproved=False, reasonCode="JOB_MISMATCH",
+                                 evidenceId=None, endAppliedNo=None, verifyRound=None)
         with self.assertRaises(TenantDenied):
             self.start(fetch=Mock(return_value=denied))
         self.flow = Lifecycle.restart(*self.flow.checkpoint())
@@ -863,8 +885,10 @@ class Decommission(unittest.TestCase):
         notice = invalidation(self.proof[0], "POD_REPLACED")
         self.flow.invalidate(notice)
         self.flow.confirm_invalidation(notice, delivered=True)
-        self.proof = gateway_sample("after-replacement", verify_round=2, verified_at=NEXT)
+        updated = move(self.proof[1], self.proof[2], GATEWAY, options(GATEWAY)[1])
+        self.proof = gateway_sample("after-replacement", verified_at=NEXT, rollout=updated)
         self.flow.verify(self.proof, prerequisites("001", self.proof[0]))
+        self.flow.reapprove("A", reapproval(self.proof[0], NEXT))
         self.start(now=LATER)
 
     def test_late_git_merge_or_vso_blocks_replay_of_success(self):

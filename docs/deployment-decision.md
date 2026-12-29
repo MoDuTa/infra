@@ -61,20 +61,22 @@
 
 ### 철거 전 조회 전환과 검증
 
+[지역별 상태와 다섯 가지 모의 증빙](gateway-regions.md)을 먼저 확인한다. 아래 순서는 지역 Rental이 배포된 경우다. 등록 취소와 미배포가 독립 확인된 예외에는 API-RNT-52~54를 수행하지 않는다.
+
 중앙 Rental은 이전 번호의 **상세 조회처**를 기록하고, Gateway는 **지역 요청을 전달할지** 결정한다. [D-GWY-19](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_%EA%B8%B0%EB%8A%A5%EB%AA%85%EC%84%B8%EC%84%9C.md#L428)에 따라 중앙 Rental에 먼저 기록한 뒤 두 Gateway에 설정을 배포한다.
 
 1. **인계 검증**　종료 후 업무를 정리하는 동안 [중앙 MASTER의 지역 신고 경로](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_%EA%B8%B0%EB%8A%A5%EB%AA%85%EC%84%B8%EC%84%9C.md#L53-L56)를 유지한다. 마감 대조와 데이터 보존·이관을 마치고 지역 원본과 중앙 데이터의 건수·번호·최종 차수·상세, 권한별 조회 결과를 대조한다. [F-RNT-34](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/rental/Rent_%EA%B8%B0%EB%8A%A5%EB%AA%85%EC%84%B8%EC%84%9C.md#L2490-L2495)에 따라 통과한 검증 차수를 확인한다. 전환 후 실제 중앙 상세 조회는 5단계에서 별도로 검증한다.
 2. **중앙 전환 요청**　지역 Rental 운영 작업이 중앙 Rental의 [API-RNT-54](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/rental/Rent_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L3125-L3150)에 `POST /internal/rental-history/handovers/{prevTenantId}/switches`로 `SWITCH`를 요청한다. 이전 지자체 번호(`prevTenantId`), 종료 적용 번호(`endAppliedNo`), 통과한 검증 차수(`verifyRound`)를 대조하고 응답의 `data.prevTenantId`가 이전 번호와 일치하고 `data.isSwitched=true`인지 확인한다. 무응답이면 같은 작업을 멱등하게 재시도한다. 완료 여부가 불명확하면 다음 단계로 넘어가지 않는다.
 3. **조회처 확인**　중앙 전환 기록이 생기면 이전 번호의 목록에 `detailSource=CENTRAL`이 표시된다. API는 Gateway 설정을 바꾸지 않는다. 각 Gateway에 새 설정을 적용하기 전까지 해당 인스턴스를 통해 지역과 중앙 양쪽에서 상세를 조회할 수 있다.
-4. **Gateway 순차 배포**　이전 번호의 이용 내역 중앙 전환과 지역 전달 차단을 한 설정으로 묶어 한 대씩 배포한다. 첫 번째 인스턴스가 정상인지 확인한 뒤 두 번째에 적용하고 상태를 확인한다. [지역 상세 경로 `RT-GWY-06`](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L167)가 `410`을 반환하면 앱이 이전 번호로 [중앙 경로 `RT-GWY-14`](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L175)를 호출한다. [Gateway는 요청을 자동 재전송하거나 리다이렉트하지 않는다](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L21).
-5. **두 인스턴스 검증**　두 Gateway 각각에서 이전 번호의 실제 중앙 이용 내역 상세 조회 성공, 지역 요청 차단(`410`), 다른 지역의 정상 동작을 확인한다. 한 대라도 실패하거나 증빙이 부족하면 철거를 보류하고 지역 원본·서비스·전용 스키마를 유지한다. 두 Pod의 지역 전달 0건과 중앙 Rental 처리 증빙을 [7개 필드 및 요청 추적 기록](tenant-checks.md)에 묶는다. 담당자 최종 확인 뒤 검증 완료 이벤트를 발행한다.
+4. **Gateway 순차 배포**　마감 정리 중에는 `ACTIVE`를 유지한다. 중앙 전환을 확인한 다음 이전 번호만 `BLOCKED`로 한 대씩 배포한다. 첫 번째 인스턴스가 정상인지 확인한 뒤 두 번째에 적용하고 상태를 확인한다. [지역 상세 경로 `RT-GWY-06`](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L167)가 `410`을 반환하면 앱이 이전 번호로 [중앙 경로 `RT-GWY-14`](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L175)를 호출한다. [Gateway는 요청을 자동 재전송하거나 리다이렉트하지 않는다](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_API%EB%AA%85%EC%84%B8%EC%84%9C.md#L21).
+5. **두 인스턴스 검증**　두 Gateway 각각에서 이전 번호의 실제 중앙 Rental 처리 결과(유형별 200·404·409), 지역 요청 차단(`410`), 다른 지역의 정상 동작을 확인한다. 한 대라도 실패하거나 증빙이 부족하면 철거를 보류하고 지역 원본·서비스·전용 스키마를 유지한다. 두 Pod의 지역 전달 0건과 중앙 Rental 처리 증빙을 [Pod별 9개 필드 및 요청 추적 기록](tenant-checks.md)에 묶는다. 담당자 최종 확인 뒤 검증 완료 이벤트를 발행한다.
 6. **철거 요청과 회신**　모든 서비스의 검증과 인계 조건이 충족되면 Tenant가 `EV-TNT-06`으로 `TEARDOWN`을 요청한다. 인프라는 이전 번호, 보존 증빙과 두 Gateway의 결과를 재확인한다. [이전 배포와 GitOps 동기화에 의한 재생성](#5-요청-순서가-바뀌어도-이전-배포를-막는-기준)을 차단한 뒤 [해당 번호의 지역 서비스와 전용 스키마만 철거](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/tenant/Tenant_%EA%B8%B0%EB%8A%A5%EB%AA%85%EC%84%B8%EC%84%9C.md#L1961-L1963)한다. 잔여 자원과 두 Gateway의 경로를 확인하고 `EV-INF-01`로 실제 결과를 회신한다.
 
 12월 28일 합의에서 Tenant는 최종 조건과 중복 여부를 확인한 뒤 철거 번호를 발급한다. [기존 백엔드 명세](https://github.com/MoDuTa/backend/blob/e668d201409320e1079ea91929fcfa2f207e8729/docs/tenant/Tenant_API명세서.md#L2815-L2834)의 미정 사항 중 이 순서와 철거 승인 GET을 인프라 후보에 반영했다. 실제 호출과 이벤트 발행은 백엔드 구현 및 연동 검증 이후에만 허용한다.
 
 중앙 이력 조회 전환만으로는 구독을 해제하지 않는다. 철거 작업자는 기존 소비 중지를 확인하고 중앙 소비자 7종의 `MODUTA_TENANTS`를 서비스별로 갱신해 순차 재기동한다. 철거 완료 후 각 소비자의 다음 배포와 복구는 [서비스별 구독 승인](../argocd/README.md#중앙-소비자-구독-승인)에 따라 활성 번호만 반영한다. 서울 철거 시 `002`, 대전 철거 시 `001`을 유지한다. 이전 이미지 복구도 같은 기준이다. 승인 누락이나 과거 목록 재사용은 보류한다.
 
-현재 GitOps 도구는 승인된 이미지 변경과 해당 서비스의 목록 갱신을 함께 검사한다. 구독 단독 변경과 기존 Pod 정리는 별도 운영 절차가 필요하다. 다른 서비스의 매니페스트와 전체 번호표는 보존한다. 철거 후에도 두 Gateway에서 이전 번호의 지역 요청 410과 별도 중앙 이력 조회 200을 확인한다.
+현재 GitOps 도구는 승인된 이미지 변경과 해당 서비스의 목록 갱신을 함께 검사한다. 구독 단독 변경과 기존 Pod 정리는 별도 운영 절차가 필요하다. 다른 서비스의 매니페스트와 전체 번호표는 보존한다. 철거 후에도 두 Gateway에서 이전 번호의 지역 요청 410과 별도 중앙 요청의 유형별 응답을 확인한다. 실제 철거 완료 후 `REMOVED`를 유지한다.
 
 철거 범위에서 공용 RDS, 중앙 서비스·데이터, 타 지역 서비스와 스키마, 동일 기관이 다시 등록한 새 번호의 자원은 제외한다. 인프라가 보존 증빙이나 대상 범위를 확인할 수 없으면 삭제를 보류하고 사유를 회신한다.
 
@@ -84,7 +86,7 @@
 
 **전환 취소**　원본 변경 등으로 철거 전에 전환을 되돌려야 할 때는 [D-RNT-163](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/rental/Rent_%EA%B8%B0%EB%8A%A5%EB%AA%85%EC%84%B8%EC%84%9C.md#L2741)에 따라 아래 순서를 지킨다. 철거가 끝난 자원을 자동으로 재생성하는 절차는 없다.
 
-1. 지역 원본과 서비스를 사용할 수 있는지 확인한다. Gateway 설정을 먼저 한 대씩 복구하고 두 대 모두 이전 번호의 지역 경로에서 상세 조회가 정상인지 확인한다.
+1. 지역 원본과 서비스를 사용할 수 있는지 확인한다. Gateway 설정을 먼저 한 대씩 복구하고 두 대 모두 이전 번호의 지역 경로에서 상세 조회가 정상인지 확인한다. [전체 탈퇴 등 지역 404를 인정하는 조건](tenant-checks.md#시민-탈퇴-이후-보류와-원복)은 실제 처리와 타 지역 격리 증빙까지 요구한다.
 2. 한 대라도 복구되지 않으면 중앙 전환 기록을 유지하고 원복 완료로 판정하지 않는다. 두 대 모두 복구한 뒤에만 지역 Rental 운영 작업이 중앙 Rental의 `API-RNT-54`에 `INVALIDATE`를 보내 검증과 전환 기록을 무효화한다.
 3. 원본과 중앙 데이터의 차이를 다시 반영하고 인계 검증을 반복한다. 새로 통과한 검증 차수로 `SWITCH`부터 다시 진행한다.
 
@@ -117,7 +119,7 @@
 
 - [등록 도구](../argocd/README.md#승인-후-최초-기동)의 `register --enable`은 최초 비활성 등록을 확인한 뒤 자동 동기화 검토본을 만든다. 철거 후 기존 번호 재등록이나 재활성화는 지원하지 않는다. 새 번호·대상·소유권·권한·네트워크·경로와 구독을 별도로 심사하고 기존 차단 기록과 충돌하지 않는 별도 변경을 승인한다. 이전 Application, 늦은 요청, 재시도와 자동 동기화가 철거 지역을 재생성하지 못함을 확인한다.
 - 중앙 소비자 7종(`billing`, `mileage`, `notification`, `simulator`, `statistics`, `tenant`, `rental-central`)은 대상별 [구독 승인](../argocd/README.md#중앙-소비자-구독-승인) 외에 실행 중 구독의 실제 중지·갱신, 잔여 처리, 재기동 후 미구독을 각각 확인한다. 로컬 도구는 이미 실행 중인 프로세스의 구독을 변경하지 않는다.
-- 인프라는 `/etc/moduta/routes/routes.yaml`을 마운트하고 [백엔드 Gateway](https://github.com/MoDuTa/backend/blob/a3aa0f266446d66a0b5e8749b070f10013c4750e/gateway/src/main/resources/application.yaml#L6)는 `classpath:routes.yaml`을 지정한다. 외부 설정의 실제 로딩과 두 Gateway 각각의 두 번호 지역·중앙 응답을 확인하기 전에는 `routesConfirmed`를 활성화하지 않는다.
+- 인프라는 `/etc/moduta/routes/routes.yaml`을 마운트하고 [백엔드 Gateway](https://github.com/MoDuTa/backend/blob/a6c567666926643e055b50d196b8122a31cadf8a/gateway/src/main/resources/application.yaml)는 `classpath:routes.yaml`을 지정한다. 외부 설정의 실제 로딩과 두 Gateway 각각의 두 번호 지역·중앙 응답을 확인하기 전에는 `routesConfirmed`를 활성화하지 않는다.
 
 ### 구현 시 확인할 순서
 
@@ -135,9 +137,9 @@
 
 - **배포·중단**　중단 기록은 작업 번호에 붙는다. 완료된 작업의 실제 상태는 유지하고 처리 중이면 실행 결과부터 대조한다. 최초 실행과 재시도마다 새 조회를 요구한다. 이미 시작한 작업은 두 번 실행하지 않는다. 기존 GitOps의 배포 승인·준비·실패 이력 검사도 통과해야 한다.
 - **중복 중단 응답**　[백엔드 #246](https://github.com/MoDuTa/backend/issues/246)의 대조 기준과 [리뷰](https://github.com/MoDuTa/infra/pull/26#discussion_r5070124278)를 반영했다. 지자체·작업·원래 요청의 이벤트 번호가 모두 같으면 최초 결과와 사유, 확인 시각까지 여섯 필드를 그대로 반환한다. 실행 전에 차단하면 `CANCELLED`, 실행 중 대조가 필요하면 `CANCEL_FAILED`다. 이후 완료·실패해도 같은 요청의 회신은 유지한다. 새 번호로 요청하면 `ALREADY_COMPLETED` 또는 `ALREADY_FAILED`를 판단한다. 확정된 배포 결과는 [EV-INF-01](tenant-topics.md)로 따로 제공한다. 최초 응답 보존은 12월 28일 확정했다.
-- **재시작**　모의 체크포인트 3판은 검증 Job별 실행 번호와 무효화 통지 전달 상태, 중단 원본과 최초 응답 또는 명시적인 미응답 상태, 작업별 최종 결과와 증빙 무효화 기록을 대조한다. 구판, 외부 최신 지문과 다른 사본, 유실·변조·대상 불일치는 복원을 중단한다. 원래 요청과 회신을 대조해 복구하기 전까지 작업을 보류하며 현재 상태로 과거 응답을 추정하지 않는다.
+- **재시작**　모의 체크포인트 4판은 관측 식별자, 시민 연결 변화와 재승인 이력, 검증 Job별 실행 번호와 무효화 통지 전달 상태, 중단 원본과 최초 응답 또는 명시적인 미응답 상태, 작업별 최종 결과와 증빙 무효화 기록을 대조한다. 구판, 외부 최신 지문과 다른 사본, 유실·변조·대상 불일치는 복원을 중단한다. 원래 요청과 회신을 대조해 복구하기 전까지 작업을 보류하며 현재 상태로 과거 응답을 추정하지 않는다.
 - **장애 해소**　EV-INF-02가 실패보다 일찍 와도 최초 유효한 `payload.recoveredAt`을 보존한다. 잘못된 값을 `occurredAt`으로 대체하거나 중복·역순 통지로 바꾸지 않는다. Tenant 측 모형은 같은 번호와 작업의 실패 결과와 장애 해소를 모두 확인한다. 현재 실패 작업이 그대로이며 중단·등록 취소·종료·철거 상태가 없고 행 잠금이 확인될 때만 새 번호를 한 번 수용한다. 실제 작업 번호 발급과 아웃박스 저장은 Tenant 담당이다.
-- **무효화**　설정 변경·원복·Pod 교체를 확인하면 검증 완료보다 먼저 도착한 무효화도 증빙 ID별로 보존한다. 이전 ID 무효화는 새 ID에 적용하지 않는다. Gateway 증빙 무효화는 지역 Rental이 중앙 전환을 되돌리는 `INVALIDATE`와 별개다. 승인 조회 직후에도 원본 보존, 담당자 확인, 두 Pod UID·설정, 잠금과 대기 중 쓰기를 재대조한다. 달라지면 삭제를 멈추고 두 Gateway 재검증과 새 증빙, Tenant 재승인을 요구한다.
+- **무효화**　설정 변경·원복·Pod 교체·시민 탈퇴를 확인하면 검증 완료보다 먼저 도착한 무효화도 증빙 ID별로 보존한다. 이전 ID 무효화는 새 ID에 적용하지 않는다. Gateway 증빙 무효화는 지역 Rental이 중앙 전환을 되돌리는 `INVALIDATE`와 별개다. 승인 조회 직후에도 원본 보존, 담당자 확인, 두 Pod UID·설정, 잠금과 대기 중 쓰기를 재대조한다. 달라지면 삭제를 멈추고 두 Gateway 재검증과 새 증빙, Tenant 재승인을 요구한다.
 - **철거 차단**　유효한 철거 요청을 접수하면 해당 번호의 전체 배포를 막는다. 실패·완료·재시작 후에도 유지한다. 지연된 Git 쓰기·병합, Argo CD 동기화, VSO 재공급 및 과거 SA·Vault 역할 재사용을 막고 [비밀값 회수](vault-rotation.md#지자체-등록중단철거)를 검증한다. 철거 성공은 승인한 작업 번호, Git revision, Gateway Pod와 철거 증빙이 일치해야 한다. 새 지자체는 새 번호와 별도 카탈로그 심사가 필요하다.
 - **결과 재전송**　EV-INF-01 최종 결과 6개 필드를 그대로 돌려주고 실제 철거는 반복하지 않는다. 처리 중인 경우 대기하고 기록이 없거나 불확실하면 자원 대조와 담당자 확인을 요청한다. 재전송 대기 시간은 최초 실측 후 정한다. 실패 토픽 재처리나 Outbox 재발송 권한을 사용하지 않는다.
 

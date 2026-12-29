@@ -79,7 +79,10 @@ def constraints(auth, units):
              for n, gate in auth["lifecycle"].items()}
     schemas = {uid: auth["prepared"][uid]["currentSchema"] for uid in units
                if uid in UNITS and UNITS[uid].db}
-    return fingerprint([gates, schemas])
+    inputs = [gates, schemas, auth["installationPin"]]
+    if "central/gateway" in units:
+        inputs.append(auth["routeApprovals"])
+    return fingerprint(inputs)
 
 
 def attempt_pin(auth, event, head, tree, lease):
@@ -111,13 +114,41 @@ def resolution(auth, failure, success):
                         observation(auth, success), success["key"], success["value"]])
 
 
+def removal_resolution(auth, event):
+    """Preserve the original incident and the independent, read-only recheck together."""
+    receipt = auth["removalChecks"][attempt_key(event)]
+    return fingerprint([auth["history"][event["key"]], observation(auth, event), receipt])
+
+
+def verified_or_rechecked(auth, event):
+    if event["verified"] is True:
+        return event["result"] == "healthy"
+    if not (event["key"].startswith("route:") and event["value"] == "REMOVED"
+            and event["action"] == "deploy" and event["result"] == "failed" and event["verified"] is False):
+        return False
+    slot = attempt_key(event)
+    receipt = auth.get("removalChecks", {}).get(slot)
+    if receipt is None or slot not in auth.get("resolutions", {}):
+        return False
+    controllers = [item for item in auth["controllers"]["central/gateway"] if attempt_key(item) == slot]
+    require(event == auth["history"][event["key"]][-1]
+            and auth["resolutions"][slot] == removal_resolution(auth, event)
+            and controllers == [receipt["report"]["controller"]], "invalid removal resolution")
+    return True
+
+
 def check_open_failures(auth, recovering=None):
     """A generated patch, a changed HEAD or even a healthy rollout alone cannot close an incident."""
+    for slot, receipt in auth.get("removalChecks", {}).items():
+        entries = auth["history"].get(receipt["appliedController"]["key"], [])
+        require(entries and attempt_key(entries[-1]) == slot and entries[-1]["value"] == "REMOVED"
+                and entries[-1]["verified"] is False and entries[-1]["result"] == "failed",
+                "missing original removal failure")
     for key, entries in auth["history"].items():
         if not key.startswith(("image:", "route:", "base:")):
             continue
         for i, event in enumerate(entries):
-            if event["verified"] is True and event["result"] == "healthy":
+            if verified_or_rechecked(auth, event):
                 continue
             require(event["verified"] is False and event["result"] == "failed"
                     and event["action"] == "deploy", "unresolved recovery failure")

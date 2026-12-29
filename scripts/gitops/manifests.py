@@ -15,7 +15,7 @@ from jsonschema import Draft4Validator
 
 from catalog import (AI, COMPARE, REGIONAL, RELEASES, ROLES, ROOT, ROUTES, TENANTS, UNITS, application,
                      dump, kustomization, project, require, service, source, workload)
-from policy import REVIEW, canonical, encode, parse, regular, shape, subscriber
+from policy import REVIEW, canonical, check_region, encode, parse, regular, shape, subscriber
 
 sys.path.insert(0, str(ROOT / "scripts"))
 from alb_schema import validators, validate_documents  # noqa: E402
@@ -136,6 +136,30 @@ def common_grace(text):
     return documents(text)[0]["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
 
 
+def routes_yaml(regions):
+    """Produce one byte representation, including quoted leading zeroes."""
+    require(isinstance(regions, dict) and regions, "empty Gateway routes")
+    for number, status in regions.items():
+        check_region(number, status)
+    return "moduta:\n  gateway:\n    regions:\n" + "".join(
+        f'      "{number}": {regions[number]}\n' for number in sorted(regions))
+
+
+def parse_routes(text, enabled):
+    try:
+        config, = documents(text)
+    except yaml.YAMLError as exc:
+        raise ValueError("invalid Gateway YAML") from exc
+    if not enabled:
+        require(config == {}, "routes before Gateway commissioning")
+        return {}
+    for key in ("moduta", "gateway", "regions"):
+        require(isinstance(config, dict) and set(config) == {key}, "unexpected Gateway fields")
+        config = config[key]
+    routes_yaml(config)
+    return config
+
+
 def desired(values, restores=(), review=None):
     files = STATIC.copy()
     images, routes, ai = {}, {}, {}
@@ -153,7 +177,7 @@ def desired(values, restores=(), review=None):
         elif kind == "model" or target.startswith("ai/"):
             ai[key] = value
     require(all(k[13:] in images for k in values if k.startswith("subscription:")), "orphan subscription")
-    files[ROUTES] = encode(routes)
+    files[ROUTES] = routes_yaml(routes) if routes else encode({})
     files[RELEASES] = encode(images)
     files[AI] = encode(ai)
     files[REVIEW] = encode(review or {})
@@ -177,7 +201,7 @@ def decode(files, lab=False):
         if subscriber(uid):
             values["subscription:" + uid] = item.pop("tenants", None)
         values["image:" + uid] = item
-    routes = parse(files[ROUTES])
+    routes = parse_routes(files[ROUTES], "image:central/gateway" in values)
     if "image:central/gateway" in values:
         require(set(routes) == set(TENANTS.values()), "Gateway routes missing")
     for tenant, config in routes.items():
@@ -220,6 +244,19 @@ def render_one(path, inputs):
     return docs
 
 
+@lru_cache(maxsize=128)
+def route_version(content):
+    # Rebuild using only the approved file. Never trust a pair of matching
+    # ConfigMap/volume names or an obsolete retained object as proof of content.
+    spec = kustomization([])
+    spec["namespace"] = "central"
+    spec["configMapGenerator"] = [dict(name="gateway-routes", files=["routes.yaml"],
+                                        options=dict(annotations={COMPARE: "IgnoreExtraneous"}))]
+    config, = render_one("routes", (("routes/kustomization.yaml", dump(spec)),
+                                    ("routes/routes.yaml", content)))
+    return config["metadata"]["name"]
+
+
 def check_unit(u, items, values, restores):
     release = values.get("image:" + u.id)
     expected = {"Service"}
@@ -248,11 +285,18 @@ def check_unit(u, items, values, restores):
     if u.key == "gateway":
         spec = dep["template"]["spec"]
         config = docs["ConfigMap"]
-        mounted = next(v["configMap"]["name"] for v in spec["volumes"] if v["name"] == "routes")
-        expected_routes = {k.split(":")[1]: v for k, v in values.items() if k.startswith("route:")}
-        require(mounted == config["metadata"]["name"] and re.fullmatch(r"gateway-routes-[a-z0-9]{10}", mounted)
-                and parse(config["data"]["routes.yaml"]) == expected_routes,
+        routes = routes_yaml({k[6:]: v for k, v in values.items() if k.startswith("route:")})
+        version = route_version(routes)
+        require(config["metadata"]["name"] == version and re.fullmatch(r"gateway-routes-[a-z0-9]{10}", version)
+                and config["data"] == {"routes.yaml": routes} and "binaryData" not in config,
+                "unexpected Gateway configuration or hash")
+        require([v for v in spec["volumes"] if v["name"] == "routes"] ==
+                [dict(name="routes", configMap=dict(name=version))]
+                and [v for v in spec["containers"][0]["volumeMounts"] if v["name"] == "routes"] ==
+                [dict(name="routes", mountPath="/etc/moduta/routes", readOnly=True)],
                 "Gateway must mount the rendered, versioned routes")
+        require(dep["strategy"] == dict(type="RollingUpdate", rollingUpdate=dict(maxSurge=1, maxUnavailable=0)),
+                "Gateway availability contract")
     for kind in ("Job", "Deployment"):
         if kind not in docs:
             continue

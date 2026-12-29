@@ -40,17 +40,21 @@ class GatewayDelivery(unittest.TestCase):
     def test_two_direct_targets_and_four_requests_before_teardown_job(self):
         result = parse(self.text)
         self.assertEqual(set(result), {"tenantId", "endAppliedNo", "verifyRound", "evidenceId",
-                                       "executionId", "pods"})
+                                       "executionId", "pods", "verificationType", "observationId",
+                                       "deploymentEvidenceId"})
         self.assertEqual(len({p["podUid"] for p in result["pods"]}), 2)
         probes = [p[side] for p in result["pods"] for side in ("regional", "central")]
         self.assertEqual(len({p["requestId"] for p in probes}), 4)
         self.assertEqual(len({p["historyRef"] for p in probes}), 1)
+        probes.extend(p["other"] for p in result["pods"])
+        self.assertEqual(len({p["requestId"] for p in probes}), 6)
         self.flow.verify(self.sample, self.steps)
         proof = self.flow.state["evidence"][self.evidence]
         self.assertEqual(proof["executionId"], self.run_id)
         self.assertEqual(proof["payload"]["verifiedAt"], self.sample[-1]["confirmedAt"])
         self.assertEqual(set(proof["payload"]), {"tenantId", "endAppliedNo", "verifyRound",
-                                                 "evidenceId", "gatewayResults", "verifiedAt"})
+                                                 "evidenceId", "gatewayResults", "verifiedAt",
+                                                 "verificationType", "observationId", "deploymentEvidenceId"})
         self.assertFalse(self.flow.state["jobs"])
 
     def test_output_without_successful_job_and_independent_approval_is_rejected(self):
@@ -70,7 +74,7 @@ class GatewayDelivery(unittest.TestCase):
         self.reject()
         for change in (dict(role="INFRA"), dict(authenticated=False), dict(authenticated=1),
                        dict(sameCitizen=False), dict(requestIds=check["requestIds"][:-1]),
-                       dict(requestIds=["other"] * 4)):
+                       dict(requestIds=["other"] * 6)):
             self.receipt["accessCheck"] = dict(check, **change)
             with self.subTest(change=change):
                 self.reject()
@@ -193,9 +197,10 @@ class GatewayDelivery(unittest.TestCase):
             proof[2][key].clear()
             flow = Lifecycle.restart(*self.flow.checkpoint())
             fetch = Mock()
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                flow.teardown("A", self.evidence, fetch, NEXT, lambda: proof, lambda: fence(flow))
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "gateway proof changed"):
+                flow.teardown("A", self.evidence, fetch, NEXT, lambda: proof, lambda: fence(flow, NEXT))
             fetch.assert_not_called()
+            self.assertIsNone(flow.state["active"])
             self.assertEqual(flow.state["jobs"]["A"]["phase"], "waiting")
 
 

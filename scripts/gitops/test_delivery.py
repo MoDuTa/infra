@@ -54,7 +54,7 @@ class Admission(unittest.TestCase):
         r.update(head=a["head"], lease=fingerprint(a["lifecycle"]))
         plan, _, _ = propose(f, f, a, r, True)
         self.assertIn(ROUTES, plan["files"])
-        a["initialRoutes"]["002"] = a["initialRoutes"]["001"]
+        a["approved"]["route:002"] = a["approved"]["route:001"]
         with self.assertRaises(ValueError):
             propose(f, f, a, r, True)
 

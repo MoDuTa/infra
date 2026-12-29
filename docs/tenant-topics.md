@@ -1,6 +1,6 @@
 # Tenant와 인프라의 Kafka 연동 계약
 
-**운영 권한은 비활성이다.** 2026년 12월 28일 협의한 업무 토픽 8개의 방향·필드·허용값을 [계약 코드](../scripts/gitops/tenant_events.py)에서 관리한다. 업무 이벤트 번호 8개와 계정별 역할을 확정했다. 다음 표는 원본 메시지의 정상 흐름을 나타낸다. [토픽 생성 및 재처리 권한](#토픽-생성과-권한)은 별도로 검사한다.
+**운영 권한은 비활성이다.** 2026년 12월 29일 협의까지 반영한 업무 토픽 8개의 방향·필드·허용값을 [계약 코드](../scripts/gitops/tenant_events.py)에서 관리한다. 업무 이벤트 번호 8개와 계정별 역할을 확정했다. 다음 표는 원본 메시지의 정상 흐름을 나타낸다. [토픽 생성 및 재처리 권한](#토픽-생성과-권한)은 별도로 검사한다.
 
 ## 업무 토픽
 
@@ -12,16 +12,19 @@
 | 확정 EV-INF-01 | `central.infra.deployment-result` | infra | tenant | tenantId | tenantId, jobId, jobType, result, failureReason, checkedAt | jobType DEPLOY, TEARDOWN / result COMPLETED, FAILED | 대기 중인 동일 지자체·작업·종류에 한 번만 반영 | 비활성 |
 | 확정 EV-INF-02 | `central.infra.deployment-recovered` | infra | tenant | tenantId | tenantId, jobId, recoveredAt | 없음 | 실패 작업별 최초 유효 recoveredAt 유지. 재배포에는 새 작업 번호 사용 | 비활성 |
 | 확정 EV-INF-03 | `central.infra.deployment-cancel-result` | infra | tenant | tenantId | tenantId, jobId, requestEventId, result, failureReason, checkedAt | result CANCELLED, ALREADY_COMPLETED, ALREADY_FAILED, CANCEL_FAILED | 원 중단 요청의 eventId와 작업을 대조해 한 번만 반영 | 비활성 |
-| 확정 EV-INF-04 | `central.infra.gateway-routes-verified` | infra | tenant | tenantId | tenantId, endAppliedNo, verifyRound, gatewayResults, evidenceId, verifiedAt | 없음 | 무효화된 증빙의 재수용 금지 | 비활성 |
-| 확정 EV-INF-05 | `central.infra.gateway-routes-invalidated` | infra | tenant | tenantId | tenantId, endAppliedNo, verifyRound, evidenceId, reason, invalidatedAt | reason CONFIG_CHANGED, ROLLBACK, POD_REPLACED | 해당 증빙만 무효화. 선도착 이력 유지 | 비활성 |
+| 확정 EV-INF-04 | `central.infra.gateway-routes-verified` | infra | tenant | tenantId | tenantId, endAppliedNo, verifyRound, verificationType, observationId, deploymentEvidenceId, evidenceId, gatewayResults, verifiedAt | verificationType WITH_HISTORY, ZERO_HISTORY, WITHDRAWN_ONLY, NEVER_DEPLOYED, EXPIRED_ONLY (로컬 모의) | 무효화된 증빙의 재수용 금지 | 비활성 |
+| 확정 EV-INF-05 | `central.infra.gateway-routes-invalidated` | infra | tenant | tenantId | tenantId, endAppliedNo, verifyRound, evidenceId, reason, invalidatedAt | reason CONFIG_CHANGED, ROLLBACK, POD_REPLACED, HISTORY_ACCESS_CHANGED | 해당 증빙만 무효화. 선도착 이력 유지 | 비활성 |
 
 저장소 루트에서 `python3 scripts/gitops/tenant_events.py candidate`로 비활성 검토용 JSON, `python3 scripts/gitops/tenant_events.py table`로 이 표를 확인한다. [회귀 시험](../scripts/gitops/test_tenant_events.py)은 문서와 생성한 표를 대조하고 실제 계약 입력의 권한·대상·봉투·payload를 바꿔 거부를 확인한다.
 
 ## 합의와 구현의 경계
 
+[유형별 계약과 재검증](gateway-regions.md)은 12월 29일 협의에 따른 로컬 대조 기준이다. 확정 표기는 이벤트 번호를 뜻한다. EV-INF-04의 새 필드가 없는 종전 성공 기록은 재사용하지 않는다. EV-INF-05의 `HISTORY_ACCESS_CHANGED`는 [추가 합의](https://github.com/MoDuTa/backend/issues/261#issuecomment-8175111352)에 따른다. 운영 전 생산자와 소비자의 필드, null 처리, 버전 호환성 및 독립 자료 전달 경로를 함께 검증한다.
+
 - [공통 설계](https://github.com/MoDuTa/backend/blob/bd315276c9c6e8114d21d00eb428edd2ab08f600/docs/공통_설계문서.md#L367-L368)와 [Tenant API](https://github.com/MoDuTa/backend/blob/bd315276c9c6e8114d21d00eb428edd2ab08f600/docs/tenant/Tenant_API명세서.md#L2815-L2857)에 기록된 기존 두 번호를 유지한다. 신규 여섯 번호와 방향은 [백엔드 #243](https://github.com/MoDuTa/backend/issues/243), 필수 필드는 [#259](https://github.com/MoDuTa/backend/issues/259)의 합의를 따른다. 검토용 JSON의 `reference`와 봉투의 `eventType`은 동일한 확정 번호를 사용한다. 번호 중복, 같은 발신자의 번호 교환, 반대 방향, 과거 시험용 `simulation:` 값은 거부한다.
 - [백엔드 develop의 Tenant 설정](https://github.com/MoDuTa/backend/blob/bd315276c9c6e8114d21d00eb428edd2ab08f600/services/tenant/src/main/resources/application.yaml#L10-L14)에는 세 원본 중 `deployment-requested`만 선언돼 있다. [PR #260의 리스너](https://github.com/MoDuTa/backend/blob/22bf735d37606235b8f3e16baa1e7ca6eba226d5/services/tenant/src/main/java/com/moduta/tenant/infra/event/consume/TenantLifecycleHandler.java#L30-L64)는 EV-INF-01·02를 처리한다. 나머지 발신·수신 코드와 운영 권한은 실제 배포 전에 양측이 대조한다.
-- [Gateway 검증 Job](tenant-evidence.md)은 작업별 결과 JSON만 기록한다. `infra-deployer`가 독립 관측 원본과 담당자 최종 승인을 대조한 후 EV-INF-04를 발행한다. `verifiedAt`에는 최종 확인 시각을 사용한다. 설정 변경·롤백·Pod 교체에 따른 무효화와 철거 차단을 먼저 기록한 다음 EV-INF-05를 발행한다. 통지가 실패하거나 전달 여부가 불명확하면 철거를 보류한다.
+- [Gateway 검증 Job](tenant-evidence.md)은 작업별 결과 JSON만 기록한다. `infra-deployer`가 독립 관측 원본과 담당자 최종 승인을 대조한 후 EV-INF-04를 발행한다. `verifiedAt`에는 최종 확인 시각을 사용한다. 설정 변경·롤백·Pod 교체·회원 탈퇴에 따른 무효화와 철거 차단을 먼저 기록한 다음 EV-INF-05를 발행한다. 통지가 실패하거나 전달 여부가 불명확하면 철거를 보류한다.
+- [1년 경과로 조회가 막힌 경우](https://github.com/MoDuTa/backend/issues/375#issuecomment-8176049458)는 로컬에서 EV-INF-05의 `HISTORY_ACCESS_CHANGED`로 기존 증빙만 무효화한다. 회원 연결이 남고 기존 차수·전환이 유효하면 같은 차수에서 두 Pod를 다시 검증해 EV-INF-04의 `EXPIRED_ONLY`로 새 증빙을 만든다. 기존 철거 작업에 명시적으로 재승인하고 삭제 직전 API-TNT-34를 다시 조회한다. 이 확장은 백엔드 공통 명세와 연동이 확정될 때까지 모의 검증에만 사용한다.
 
 ## 봉투와 예외 처리
 
@@ -29,7 +32,7 @@
 
 1. 봉투는 `eventId`, `eventType`, `schemaVersion`, `occurredAt`, `tenantId`, `payload`로 구성한다. `eventId`와 중단 결과의 `requestEventId`는 소문자 하이픈 표기의 UUIDv7이다. 메시지 키와 봉투 및 payload의 `tenantId`는 [지자체 번호 규칙](https://github.com/MoDuTa/backend/blob/bd315276c9c6e8114d21d00eb428edd2ab08f600/docs/tenant/Tenant_기능명세서.md#L246)에 따라 모두 같은 ASCII 숫자 세 자리 문자열(`001`~`999`)이어야 한다. `000`과 정수 `3`은 거부한다. 필드 확장은 단일 계약과 양측 처리를 함께 검토한다. 현재 모의 검사에서는 버전 1과 정의된 필드만 받는다.
 2. `occurredAt`, `requestedAt`, `checkedAt`, `verifiedAt`, `invalidatedAt`, `recoveredAt`은 한국 시간대의 ISO 8601 형식이다. 예시는 `2026-12-28T14:00:00+09:00`이다. 오프라인 검사는 초 단위 또는 소수점 이하 1~6자리를 허용하며 시간대 누락·UTC·다른 오프셋을 거부한다. GitOps 내부의 Unix 시각·만료 계산과 Kubernetes 자체 시각은 유지한다.
-3. [작업 원장](https://github.com/MoDuTa/backend/blob/bd315276c9c6e8114d21d00eb428edd2ab08f600/docs/tenant/Tenant_ERD.md#L233-L252)의 작업 ID 길이와 내부 API 경로에 맞춰 `jobId`는 영숫자·밑줄·하이픈 1~40자로 검사한다. `endAppliedNo`와 `verifyRound`는 양의 JSON 정수다. [Gateway 검사](../scripts/gitops/tenant_checks.py)에서 두 Pod의 각 7개 필드를 검사한다. 현장 증빙·담당자 확인과 철거 직전 재승인은 따로 대조한다.
+3. [작업 원장](https://github.com/MoDuTa/backend/blob/bd315276c9c6e8114d21d00eb428edd2ab08f600/docs/tenant/Tenant_ERD.md#L233-L252)의 작업 ID 길이와 내부 API 경로에 맞춰 `jobId`는 영숫자·밑줄·하이픈 1~40자로 검사한다. `endAppliedNo`와 `verifyRound`는 양의 JSON 정수다. 단, 미배포가 입증된 건은 차수 키를 유지하고 명시적 null로 기록한다. [Gateway 검사](../scripts/gitops/tenant_checks.py)에서 두 Pod의 각 9개 필드를 검사한다. 현장 증빙·담당자 확인과 철거 직전 재승인은 따로 대조한다.
 4. 결과의 `failureReason` 필드는 항상 포함한다. `EV-INF-01` 완료 시 null, 실패 시 비어 있지 않은 사유가 필요하다. 중단 결과의 세부 규칙은 모의 기준으로 `CANCELLED`·`ALREADY_COMPLETED`는 null, `CANCEL_FAILED`는 사유 필수, `ALREADY_FAILED`는 이전 실패 사유 또는 null을 허용한다. 운영 전 백엔드와 확정한다.
 5. 이벤트 번호 순으로 업무 순서를 판단하지 않는다. [상태 검사](../scripts/gitops/tenant_lifecycle.py)는 [중단 요청 대조 기준](https://github.com/MoDuTa/backend/issues/246)에 따라 `tenantId + jobId + requestEventId`를 비교한다. [합의한 중단 결과](https://github.com/MoDuTa/backend/issues/259)는 최초 `result`, `failureReason`, `checkedAt`을 유지한다. 최초 `CANCEL_FAILED` 이후 배포가 완료되거나 재시작해도 같은 요청에 대한 응답은 변하지 않는다. 확정된 배포 결과는 `EV-INF-01`로 별도 재전송하고, 새 중단 요청은 새 `eventId`로 판단한다.
 6. EV-INF-02의 장애 해소 시각은 실패 작업별 첫 유효 통지의 `payload.recoveredAt`이다. 중복이나 역순 통지가 먼저 기록한 시각을 바꾸지 않는다. 누락·형식 오류 시 봉투의 `occurredAt`으로 대체하지 않는다.

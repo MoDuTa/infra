@@ -104,7 +104,7 @@ MoDuTa/infra/
 | --- | --- |
 | `common/<모듈>/kustomization.yaml` | 관리자 웹과 중앙 백엔드 12종이 각자 독립된 경로를 사용합니다. |
 | `common/admin-web/` | SSR을 수행하는 Next.js 관리자 웹의 Deployment와 Service를 관리합니다. SSR 데이터도 Gateway를 통해 조회합니다. |
-| `common/gateway/routes.yaml` | Gateway에 마운트할 지역 경로 계약안입니다. 기본값은 빈 표이며 백엔드의 설정 로더와 다음 동작은 실환경 확인이 필요합니다. 앞의 `/api`를 제거하고 공통·지자체별 업무에 따라 전달할 서비스를 선택합니다. |
+| `common/gateway/routes.yaml` | 미배포 시 `{}`를 유지합니다. 배포 시 [지역 번호와 상태](gateway-regions.md)를 `moduta.gateway.regions`에 기록합니다. Gateway가 주소를 생성하며 파일 로딩과 두 Pod의 실제 처리는 별도 확인합니다. |
 | `base/rental-regional/`, `base/station/` | 지역 대여·반납 서비스와 대여소 서비스의 공통 YAML입니다. Station은 Rental의 `EV-RNT-05`를 받아 지자체·대여소별 재고를 저장합니다(F-STN-06). 전국 중복 대여를 확인하는 중앙 Rental은 `common/`에 둡니다. |
 | `overlays/seoul/`, `overlays/daejeon/` | 각 지자체가 사용할 기본 리소스를 선택하고 네임스페이스, 이미지 태그와 노드 조건 차이만 적용합니다. |
 | [`controller/`](../kubernetes/controller/README.md) | `kube-system`의 AWS Load Balancer Controller 설치 구성입니다. 플랫폼 노드에서 전용 Pod Identity를 사용합니다. |
