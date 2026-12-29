@@ -1,0 +1,56 @@
+networks:
+  default:
+    internal: true
+
+x-java: &java
+  network_mode: service:db
+  volumes:
+    - ${BACKEND_DIR}/local/local.yaml:/local.yaml:ro
+  environment: &env
+    SPRING_PROFILES_ACTIVE: local
+    SPRING_CONFIG_IMPORT: file:/local.yaml
+    SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SPRING_DATA_REDIS_HOST: redis
+    JAVA_TOOL_OPTIONS: -Xmx512m -XX:ActiveProcessorCount=2
+
+services:
+  db:
+    extends: {file: ../integration/compose.yaml, service: db}
+  kafka:
+    extends: {file: ../integration/compose.yaml, service: kafka}
+  redis:
+    extends: {file: ../integration/compose.yaml, service: redis}
+  account:
+    <<: *java
+    image: ${PREFIX}-account
+    environment:
+      <<: *env
+      SPRING_CONFIG_IMPORT: file:/local.yaml,file:/keys/signing.properties
+    volumes:
+      - ${BACKEND_DIR}/local/local.yaml:/local.yaml:ro
+      - keys:/keys:ro
+  tenant:
+    <<: *java
+    image: ${PREFIX}-tenant
+  gateway:
+    <<: *java
+    image: ${PREFIX}-gateway
+    environment:
+      <<: *env
+      MODUTA_GATEWAY_LIMIT_KEY: ${LIMIT_KEY}
+  web:
+    image: ${PREFIX}-web
+    network_mode: service:db
+    environment:
+      ADMIN_WEB_LOCAL_MODE: "true"
+      MODUTA_GATEWAY_URL: http://127.0.0.1:8080
+      ADMIN_WEB_ORIGIN: http://127.0.0.1:3000
+      TRUST_CLOUDFRONT_VIEWER_ADDRESS: "false"
+  probe:
+    image: ${PREFIX}-probe
+    network_mode: service:db
+    shm_size: 1gb
+    volumes:
+      - keys:/keys
+volumes:
+  keys:

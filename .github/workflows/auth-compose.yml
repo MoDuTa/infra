@@ -1,0 +1,31 @@
+name: Admin authentication integration
+on:
+  pull_request:
+    paths:
+      - 'tests/auth/**'
+      - 'tests/integration/compose.yaml'
+      - 'scripts/kafka-outbox/compose.yaml'
+      - '.github/workflows/auth-compose.yml'
+permissions:
+  contents: read
+jobs:
+  auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Run isolated admin integration
+        env:
+          BACKEND_REF: 105c9fcdb684a71164d570f892f9659fd77db415
+          WEB_REF: 480393b7d4c9661ef7b2e3282fa7b09499fee038
+        run: |
+          export BACKEND_REPO="$RUNNER_TEMP/backend" WEB_REPO="$RUNNER_TEMP/admin-web"
+          for repo in backend admin-web; do
+            ref="$BACKEND_REF"
+            if [[ $repo == admin-web ]]; then ref="$WEB_REF"; fi
+            git init -q "$RUNNER_TEMP/$repo"
+            git -C "$RUNNER_TEMP/$repo" fetch --depth=1 "https://github.com/MoDuTa/$repo.git" "$ref"
+          done
+          bash tests/auth/run.sh
