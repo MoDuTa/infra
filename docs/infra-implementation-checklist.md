@@ -139,7 +139,7 @@ AWS 사용 승인 후 [토픽 준비](../terraform/modules/kafka/README.md#서�
 - [x] **P3 · [신규 배포 경로 검사](https://github.com/MoDuTa/infra/pull/8#discussion_r4974019373)** — 기존 경로는 변경 전후 렌더링 결과를 비교한다. Git에서 새로 추가된 경로는 변경 후 렌더링과 Argo CD의 `spec.source.path` 연결을 확인한다. 기존 경로 누락, 렌더링 실패, 빈 결과는 모두 검증 실패로 처리한다.
 
 - [x] [GitOps 로컬 검사](../argocd/README.md)로 27개 Service와 비활성 등록, 합성 승격·장애·최종 정상 버전 복구, 중단·철거 후 지연 작업 차단을 확인한다.
-- [x] **지역별 설정 모의 검증** — [Gateway 계약](gateway-regions.md)을 기준으로 ConfigMap 해시·두 Pod 순차 교체·원복·철거 번호 보존과 네 가지 합성 증빙을 대조한다.
+- [x] **지역별 설정 모의 검증** — [Gateway 계약](gateway-regions.md)을 기준으로 ConfigMap 해시·두 Pod 순차 교체·원복·철거 번호 보존과 다섯 가지 합성 증빙을 대조한다. 기간 경과 유형은 [로컬 모의 검증](tenant-checks.md#철거-유형과-중앙-rental의-독립-검증)으로 한정한다.
 - [ ] **실제 연동** — 외부 파일 로딩, 서로 다른 Gateway UID, 새 증빙과 기존 증빙 무효화, Tenant의 현재 회원 상태 조회와 삭제 직전 승인 재조회, 결과 전달 실패 시 보류를 실측한다. 서울 철거 시험은 로컬 격리 환경에서만 진행한다.
 - [ ] **플랫폼·보안** — 교육기관 demo 승인, main 기준 트리, 보호 규칙·신뢰할 증빙 발급자·병합까지 유지하는 직렬화, Argo CD 설치와 최소 권한을 확인한다. 코드 및 합성 증빙만으로 배포를 개시하지 않는다.
 - [ ] **백엔드·웹** — 실제 지자체 번호·Gateway 설정, 두 Gateway의 권한·경로, ALB 등록, 앱과 Flyway의 별도 계정·Secret, DB 연결 상한, 과거 이미지의 새 스키마 호환성을 확인한다.

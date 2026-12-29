@@ -11,7 +11,7 @@ from manifests import decode, render
 from policy import canonical, fingerprint, integer, string
 from release import judge
 import tenant_events
-from tenant_handover import CENTRAL_OUTCOME, check_handover
+from tenant_handover import CENTRAL_OUTCOME, check_handover, required_access
 
 GATEWAY = "central/gateway"
 RESPONSE_LIMIT_SECONDS = 3
@@ -160,7 +160,7 @@ def _targets(payload, approval, receipt, data, version, as_of):
     return checked
 
 
-def _compare_traces(payload, data, receipt, start, other):
+def _compare_traces(payload, data, receipt, start, other, rollout_type):
     """Bind the six independent request records to current Pods and actual Rental handlers."""
     traces = receipt["traces"]
     require(set(traces) == {row["podUid"] for row in payload["gatewayResults"]}, "missing request traces")
@@ -192,8 +192,12 @@ def _compare_traces(payload, data, receipt, start, other):
             histories["other" if side == "other" else "target"].add(sample["historyRef"])
             require(start <= tenant_events.check_time(sample["checkedAt"])
                     <= tenant_events.check_time(row["checkedAt"]), "request outside observation window")
-            response = responses[number, endpoint]  # Independently validated by judge().
-            require(response["servedBy"] == handler and response["status"] == status, "wrong rollout destination")
+            # The original rollout may have served a ride that has since expired.
+            # Verify that immutable probe and the current trace against their own types.
+            response = responses[number, endpoint]
+            applied_status = CENTRAL_OUTCOME[rollout_type][0] if side == "central" else status
+            require(response["servedBy"] == handler and response["status"] == applied_status,
+                    "wrong rollout destination")
             record = dict(requestId=request_id, historyRef=sample["historyRef"], checkedAt=sample["checkedAt"],
                           route=endpoint, tenantId=number, status=status, servedBy=handler)
             if side == "regional":
@@ -235,14 +239,23 @@ def _verify_gateway(payload, files, auth, data, review, as_of):
     evidence = payload["evidenceId"]
     receipt = auth["gatewayReviews"][evidence]
     approval = auth["routeApprovals"][tenant]
-    require(all(canonical(approval[k]) == canonical(payload[k])
-                for k in ("tenantId", "verificationType", "endAppliedNo", "verifyRound", "deploymentEvidenceId")),
+    original, current = approval["verificationType"], payload["verificationType"]
+    expired = (original, current) == ("WITH_HISTORY", "EXPIRED_ONLY")
+    require((original == current or expired) and all(canonical(approval[k]) == canonical(payload[k])
+                for k in ("tenantId", "endAppliedNo", "verifyRound", "deploymentEvidenceId")),
             "route approval does not cover this verification")
     # Recheck Tenant's projection independently. Never grant the deployer access to Rental.
     proof = receipt["comparison"]
     check_handover(proof, tenant, payload["verificationType"], payload["endAppliedNo"],
                    payload["verifyRound"], payload["deploymentEvidenceId"], approval["checkedAt"])
-    require(canonical(proof) == canonical(approval["proof"]), "Tenant comparison differs from route approval")
+    expected_proof = approval["proof"]
+    if expired:
+        check_handover(expected_proof, tenant, original, approval["endAppliedNo"], approval["verifyRound"],
+                       approval["deploymentEvidenceId"], approval["checkedAt"])
+        # Only request-time access may change. Keep the approved deployment and
+        # every stored Rental field, including the original query samples.
+        expected_proof = dict(expected_proof, handover=dict(expected_proof["handover"], **required_access(current)))
+    require(canonical(proof) == canonical(expected_proof), "Tenant comparison differs from route approval")
     start = _targets(payload, approval, receipt, data, version, as_of)
     string(receipt["reviewer"], r"[A-Za-z0-9_-]+", "independent reviewer reference")
     confirmed = tenant_events.check_time(review["confirmedAt"])
@@ -255,7 +268,7 @@ def _verify_gateway(payload, files, auth, data, review, as_of):
                     comparison=fingerprint(proof))
     require(canonical(review) == canonical(expected) and receipt["approval"] == fingerprint(review),
             "untrusted or incomplete infrastructure review")
-    return _compare_traces(payload, data, receipt, start, other)
+    return _compare_traces(payload, data, receipt, start, other, original)
 
 
 def check_gateway(payload, files, auth, data, review, *, as_of=None):

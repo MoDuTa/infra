@@ -6,12 +6,13 @@ from catalog import TENANTS, UNITS, require
 from ledger import attempt_key, check_open_failures
 from policy import approved, canonical, fingerprint, fresh_through_fence, integer, parse, string
 from release import context, history_for
-from tenant_access import check_replacement, check_restoration, review_current, scope
+from tenant_access import check_replacement, check_restoration, detail_outcome, review_current, scope
 from tenant_checks import LookupPolicy, TenantDenied, check_api, check_gateway
 from tenant_evidence import check_delivery
 from tenant_events import TOPICS, check_payload, check_time, validate_event
 from tenant_handover import required_access
 from vault_rotation import check_retirement
+from waiting import check_receipt
 
 REQUEST, CANCEL, RESEND, RESULT, RECOVERED, CANCEL_RESULT, VERIFIED, INVALID = TOPICS
 WRITERS = ("deploy", "retry", "git", "merge", "argocd", "vso", "secret", "serviceaccount", "vault")
@@ -108,8 +109,12 @@ class Lifecycle:
                 and (not active or s["lastEvidence"] == s["active"]), "lost evidence chain")
         for key, change in s["accessChanges"].items():
             require(key in s["invalid"] and key in s["evidence"], "unbound history change")
-            if "decision" in change:
-                review_current(s["evidence"][key], change["decision"], s["notices"][key]["at"])
+            if "decision" in change or "decisions" in change:
+                history = change["decisions"]
+                require(type(history) is list and history and canonical(change["decision"]) == canonical(history[-1])
+                        and history[-1]["jobId"] in s["teardowns"], "missing access decision history")
+                for index, entry in enumerate(history):
+                    review_current(s["evidence"][key], entry, s["notices"][key]["at"], history[:index])
         for key, notice in s["invalid"].items():
             if notice and notice["reason"] == "HISTORY_ACCESS_CHANGED" and key in s["evidence"]:
                 require(key in s["accessChanges"], "missing history access hold")
@@ -147,7 +152,7 @@ class Lifecycle:
         s = self.state
         require(s["active"] == key and key in s["evidence"], "inactive evidence")
         payload = s["evidence"][key]["payload"]
-        require(payload["verificationType"] == "WITH_HISTORY"
+        require(payload["verificationType"] in ("WITH_HISTORY", "EXPIRED_ONLY")
                 and check_time(when) >= check_time(payload["verifiedAt"]), "invalid history change")
         self._revoke(key, when)
         s["accessChanges"][key] = {}
@@ -155,16 +160,53 @@ class Lifecycle:
     def record_access(self, key, decision):
         """Independent local input. Missing or inconclusive records leave the hold in place."""
         s = self.state
-        require(s["lastEvidence"] == key and s["accessChanges"].get(key) == {},
-                "unexpected linkage decision")
-        review_current(s["evidence"][key], decision, s["notices"][key]["at"])
-        s["accessChanges"][key]["decision"] = deepcopy(decision)
+        change = s["accessChanges"].get(key)
+        require(s["lastEvidence"] == key and s["active"] is None and key in s["invalid"]
+                and len(s["teardowns"]) == 1 and change is not None
+                and not {"recoveryStarted", "restored", "roundInvalidatedAt"}.intersection(change)
+                and type(decision) is dict, "unexpected linkage decision")
+        job, = s["teardowns"]
+        row = self._job(job, "TEARDOWN")
+        prior = change.get("decisions", [])
+        record = deepcopy(decision)
+        if not prior:
+            # The original single-decision collector used the only waiting job.
+            record.setdefault("jobId", job)
+        require(record.get("jobId") == job and row["phase"] == "waiting" and not row.get("superseded"),
+                "wrong access decision job")
+        review_current(s["evidence"][key], record, s["notices"][key]["at"], prior)
+        change.setdefault("decisions", []).append(record)
+        change["decision"] = deepcopy(record)
+        s["epoch"] += 1
+
+    def recheck_detail(self, key, result, *, confirmed_unavailable=False):
+        """Model the #375 proposal without an API client or any user/session identifiers."""
+        s = self.state
+        require(s["active"] == key and key in s["evidence"], "inactive evidence")
+        proof = s["evidence"][key]
+        # Fail closed even if the observation is incomplete. Never persist raw responses.
+        s["epoch"] += 1
+        proof["detailHold"] = True
+        outcome = detail_outcome(proof, result)
+        at = result["checkedAt"]
+        require("detailCheckedAt" not in proof or check_time(at) > check_time(proof["detailCheckedAt"]),
+                "stale citizen recheck")
+        if confirmed_unavailable:
+            require(confirmed_unavailable is True and outcome == "CHECK_AUTH",
+                    "unrelated operator confirmation")
+            outcome = "HISTORY_ACCESS_CHANGED"
+        proof.update(detailCheckedAt=at, detailHold=outcome != "KEEP")
+        if outcome == "HISTORY_ACCESS_CHANGED":
+            self.access_changed(key, at)
+        return outcome
 
     def regional_recovery(self, key, rollout, receipt):
         s = self.state
         change = s["accessChanges"].get(key, {})
-        require(s["lastEvidence"] == key and set(change) == {"decision"}, "no pending restoration")
+        require(s["lastEvidence"] == key and "decision" in change and "restored" not in change,
+                "no pending restoration")
         try:
+            check_receipt(change, rollout[1], "ACTIVE")
             restored = check_restoration(s["evidence"][key], change["decision"], rollout, receipt)
         except (KeyError, IndexError, AttributeError, TypeError):
             raise ValueError("incomplete recovery observations") from None
@@ -199,7 +241,7 @@ class Lifecycle:
             require(p["reason"] == "HISTORY_ACCESS_CHANGED", "wrong history change reason")
         history_change = key in s["evidence"] and p["reason"] == "HISTORY_ACCESS_CHANGED"
         if history_change:
-            require(original["verificationType"] == "WITH_HISTORY", "invalid history change")
+            require(original["verificationType"] in ("WITH_HISTORY", "EXPIRED_ONLY"), "invalid history change")
         self._revoke(key, p["invalidatedAt"])
         if s["invalid"][key] is None:
             notice = s["notices"][key]
@@ -439,6 +481,7 @@ class Lifecycle:
             previous = s["lastEvidence"]
             change = s["accessChanges"].get(previous)
             if change and "decision" in change:
+                require(s["teardowns"] == [change["decision"]["jobId"]], "changed revalidation job")
                 revoked = max(revoked, check_time(change["decision"]["checkedAt"]))
             traces = receipt["traces"]
             require(check_time(receipt["observation"]["checkedAt"]) >= revoked
@@ -447,6 +490,8 @@ class Lifecycle:
                     "review predates invalidation or citizen check")
             check_replacement(s["evidence"][previous], s["invalid"][previous], change,
                               payload, history_ref, handover, auth)
+            if change and change.get("decision", {}).get("finding") == "ALL_WITHDRAWN":
+                check_receipt(change, auth, "BLOCKED")
         s["evidence"][key] = dict(payload=deepcopy(payload), executionId=run,
                                   attempt=attempt_key(auth["history"][observed["key"]][-1]),
                                   historyRef=history_ref, handover=fingerprint(handover),
@@ -501,9 +546,12 @@ class Lifecycle:
         require(s["active"] == key and key not in s["invalid"], "no valid evidence")
         proof = s["evidence"][key]
         require(check_time(now) >= check_time(proof["payload"]["verifiedAt"]), "future verification")
+        require(not proof.get("detailHold") and ("detailCheckedAt" not in proof
+                or check_time(proof["detailCheckedAt"]) <= check_time(now)), "citizen recheck pending")
         observed_pin = proof["proof"]
         observed_at = now
         binding = fingerprint(proof)
+        job_pin = fingerprint(row)
         current = proof["payload"]
         if row.get("approvals"):
             latest = row["approvals"][-1]
@@ -525,13 +573,18 @@ class Lifecycle:
             lease = fence()
             require(isinstance(lease, dict), "missing writer fence")
             basis = lease.get("currentBasis")
-            changed = (current["verificationType"] == "WITH_HISTORY" and isinstance(basis, dict)
-                       and basis.get("hasViewableRides") is False)
+            changed = isinstance(basis, dict) and (
+                (current["verificationType"] == "WITH_HISTORY" and basis.get("hasViewableRides") is False)
+                or (current["verificationType"] == "EXPIRED_ONLY" and basis.get("hasLinkedRides") is False))
             if (lease.get("historyAccessChanged") is True or changed) and s["active"] == key:
                 self.access_changed(key, observed_at)
                 raise ValueError("citizen access changed")
+            # Only the time advances after the fresh GET. Keep every original
+            # approval, evidence, writer and epoch binding across the call.
+            expected["currentBasis"]["checkedAt"] = observed_at
             require(canonical(lease) == canonical(expected), "incomplete writer fence")
             require(s["active"] == key and s["epoch"] == epoch and key not in s["invalid"]
+                    and s["jobs"].get(job) is row and fingerprint(row) == job_pin
                     and s["teardowns"] == [job] and row["phase"] == "waiting" and not row.get("superseded")
                     and self._notices_confirmed() and binding == fingerprint(s["evidence"][key]), "changed before teardown")
 
@@ -562,7 +615,8 @@ class Lifecycle:
         if row.get("approvals"):
             require(check_time(checked) >= check_time(row["approvals"][-1]["approvedAt"]),
                     "approval response predates reapproval")
-        observed_at = max(now, checked, key=check_time)
+        require(check_time(checked) >= check_time(now), "Tenant approval clock moved backwards")
+        observed_at = checked
         recheck(final=True)
         row.update(phase="running", evidence=key, epoch=epoch)
 

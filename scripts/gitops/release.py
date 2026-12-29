@@ -9,9 +9,10 @@ from pathlib import Path
 import gateway
 from catalog import AI, REGIONAL, ROOT, ROUTES, TENANTS, UNITS, require
 from ledger import (attempt_key, check_attempt, check_binding, check_open_failures, check_renewal, failure_pin,
-                    deployment_id, identity, observation, retry_authorized)
+                    deployment_id, identity, observation, removal_resolution, retry_authorized,
+                    verified_or_rechecked)
 from manifests import changed, decode, desired, materialize, render, resources, route_version
-from policy import (REVIEW, approved, canonical, fence, fingerprint, fresh, integer, parse,
+from policy import (REVIEW, approved, canonical, fence, fingerprint, fresh, installation_services, integer, parse,
                     readiness, revision, shape, string, subscriber, subscription, DIGEST)
 
 
@@ -44,7 +45,10 @@ def context(auth, head, units, restoring=False, key=None, removing=False):
         if key.startswith("route:") and not removing:
             direct.add(key.split(":")[1])
         observers = set(TENANTS.values()) - direct
-    fence(auth, head, leased(units, observe_all=bool(observers)), observers)
+    route = None
+    if key and key.startswith("route:") and units == [gateway.GATEWAY] and not (restoring or removing):
+        route = key[6:]
+    fence(auth, head, leased(units, observe_all=bool(observers)), observers, gateway_route=route)
     return readiness(auth, units, restoring)
 
 
@@ -125,19 +129,40 @@ def first_success(auth, uid):
     return first, control
 
 
+def installation_evidence(auth):
+    """Bind every first successful report, including images without a configuration baseline."""
+    receipts = {}
+    for uid in installation_services(auth):
+        first, control = first_success(auth, uid)
+        require(first.get("installationPin") == auth["installationPin"], "changed initial approval")
+        receipts[uid] = [fingerprint(first), observation(auth, first), fingerprint(control)]
+    return fingerprint([auth["installationPin"], auth["firstFullKey"], receipts])
+
+
+def check_installation(auth):
+    required = {"route:" + n for n in TENANTS.values()} | {"base:" + k for k in REGIONAL}
+    require(required == auth["configurationProofs"].keys(), "no verified history for initial configuration")
+    for key in sorted(required):
+        history_for(auth, key)
+    require(auth.get("installationEvidence") == installation_evidence(auth),
+            "missing or changed initial workload")
+
+
 def check_baseline(auth, key, event):
     """A configuration was observed with the image rollout, never as a second rollout."""
     proof = event.get("origin")
     require(isinstance(proof, dict) and event["action"] == "baseline" and event["verified"]
+            and proof.get("installationPin") == auth["installationPin"]
             and proof["key"] == key and proof["revision"] == event["revision"] == auth["startup"]["firstFull"]
             and proof["firstFullKey"] == auth["firstFullKey"]
-            and proof["firstFullObservation"] == auth["observations"][proof["firstFullKey"]]
+            and proof["firstFullObservation"] == auth["observations"].get(proof["firstFullKey"])
             and auth["configurationProofs"].get(key) == fingerprint(proof), "missing configuration origin")
     fresh(proof)
     string(proof["firstFullObservation"], r"[0-9a-f]{64}", "unverified first full deployment")
     kind, name = key.split(":")
     original = auth["initialRoutes" if kind == "route" else "initialBases"][name]
-    require(proof["value"] == event["value"] == original and set(proof["units"]) == set(targets(key)),
+    expected = set(targets(key)) & installation_services(auth)
+    require(proof["value"] == event["value"] == original and expected and set(proof["units"]) == expected,
             "wrong configuration baseline")
     for uid, source in proof["units"].items():
         first, control = first_success(auth, uid)
@@ -153,10 +178,11 @@ def check_baseline(auth, key, event):
         string(source["observation"], r"[0-9a-f]{64}", "initial observation")
         if kind == "route":
             values = {"route:" + number: value for number, value in auth["initialRoutes"].items()}
+            approvals = {n: dict(verificationType=t) for n, t in auth["installation"]["verificationTypes"].items()}
             require(set(source["probes"]) == set(control["podUids"]) and len(source["probes"]) == 2,
                     "missing original Gateway")
             for pod, rows in source["probes"].items():
-                require(history_smoke(rows, pod, sha, values, set()), "unverified initial Gateway route")
+                require(history_smoke(rows, pod, sha, values, set(), approvals), "unverified initial Gateway route")
         else:
             check_job(uid, control["job"], sha, first["value"]["digest"])
             require(source["grace"] == original and control["job"]["result"] == "success",
@@ -170,7 +196,14 @@ def operating(auth, values, key):
             "missing or ambiguous startup approval")
     removed = retired(auth)
     absent = gateway.never_deployed(auth, values)
-    eligible = {uid for uid, unit in UNITS.items() if unit.role not in removed | absent}
+    roster = installation_services(auth)
+    types = auth["installation"]["verificationTypes"]
+    require(absent == {role for role, n in TENANTS.items() if types[n] == "NEVER_DEPLOYED"},
+            "non-deployment differs from approved installation")
+    if not auth["configurationProofs"]:
+        require(all(auth["routeApprovals"][n]["verificationType"] == t for n, t in types.items()),
+                "changed initial verification type")
+    eligible = {uid for uid in roster if UNITS[uid].role not in removed}
     running = {uid for uid in eligible if "image:" + uid in values}
     recorded = {uid for uid in eligible if "image:" + uid in auth["history"]}
     require(stage["revision"] == auth["head"] and stage["operating"] == sorted(running)
@@ -382,7 +415,8 @@ def recovery_evidence(auth, failed, good, values, rendered, verifying=False):
         require(attempt["phase"] in (("PreSync",) if stopped else ("Rollout", "Reactivated"))
                 and (attempt["replicaSet"] is None) == stopped, "conflicting rollout evidence")
         previous_event = good if prior["key"] == good["key"] else history_for(auth, prior["key"])[-1]
-        require(previous_event["verified"] and matches_event(prior, previous_event), "unverified controller baseline")
+        require(verified_or_rechecked(auth, previous_event) and matches_event(prior, previous_event),
+                "unverified controller baseline")
         if prior["phase"] == "Resumed":
             check_resumed(auth, uid, previous_event, log[:-1])
         else:
@@ -492,11 +526,14 @@ def propose(main, candidate, auth, request, lab=False, restore=False):
             gateway.current_pair(previous_pair, route_version(main[ROUTES]))
     running = operating(auth, values, key)
     check_open_failures(auth, key if restore else None)
-    if not restore and old is not None:
-        require(auth["startup"]["phase"] == "FULL", "version change during initial startup")
-        required = {"route:" + n for n in TENANTS.values()} | {"base:" + k for k in REGIONAL}
-        require(required <= auth["configurationProofs"].keys(), "no verified history for initial configuration")
+    if old is not None:
+        if restore:
+            require(auth["startup"]["phase"] == "FULL", "no previous release during initial startup")
+        else:
+            require(auth["startup"]["phase"] == "FULL", "version change during initial startup")
+        check_installation(auth)
     if key.startswith("image:") and units[0] in UNITS and old is None:
+        require(units[0] in installation_services(auth), "service outside approved installation")
         require(auth["prepared"][units[0]]["registeredDisabled"] is True, "register disabled first")
     if key == "image:central/gateway" and old is None:
         for tenant in TENANTS.values():
@@ -560,6 +597,7 @@ def propose(main, candidate, auth, request, lab=False, restore=False):
     deploy_id = deployment_id(head, key, operation, old, new)
     require(deploy_id not in auth["consumed"], "duplicate request")
     result = dict(id=deploy_id, operation=operation, key=key, head=head, current=old, next=new,
+                  installationPin=auth["installationPin"],
                   approvedHistory=healthy["revision"] if restore else None, units=units,
                   files=changed(main, actual), changes=fingerprint(actual), peak=peak,
                   lease=fingerprint(auth["lifecycle"]), environment=auth["environment"])
@@ -570,6 +608,9 @@ def propose(main, candidate, auth, request, lab=False, restore=False):
     if baseline:
         result["baseline"] = baseline
     result["delta"] = fingerprint({k: [main[k], actual[k]] for k in result["files"]})
+    if key.startswith("route:") and new != "REMOVED" and auth["lifecycle"][key[6:]]["teardowns"]:
+        delta = auth["waitingApprovals"][key[6:]]["pin"]["delta"]
+        require(delta is None or delta == result["delta"], "wrong waiting recovery delta")
     if restore:
         result["failedAttempt"] = identity(failed)
         require(failed["rollbackDelta"] == result["delta"], "recovery delta changed since deployment")
@@ -657,7 +698,8 @@ def smoke(data, head, values, auth, running, failed_jobs, retained):
                                                             replicaSetUid=gateway["replicaSet"]["uid"],
                                                             podUid=blocked["uid"]),
                 "unconfirmed second Pod timeout")
-    removed = retired(auth)
+    removed = retired(auth) | {role for role, n in TENANTS.items()
+                               if auth["installation"]["verificationTypes"][n] == "NEVER_DEPLOYED"}
     starting = auth["startup"]["phase"] == "STARTING"
     if "central/gateway" in running:
         require_destinations(values, running, auth if gateway is not None else None)
@@ -867,9 +909,14 @@ def judge(main, candidate, auth, data, lab=False, verify=False, observe_only=Fal
     approved(auth, key, values[key], lab)
     context(auth, auth["head"], units, verify, key, key.startswith("route:") and entry["value"] == "REMOVED")
     running = operating(auth, values, key)
-    if entry["attempt"] > 1 and auth["startup"]["phase"] == "FULL":
-        require(running == set(UNITS) and entry["verified"] and auth["startup"]["firstFull"] == head
-                and auth["firstFullKey"] == attempt_key(entry), "not the final startup retry")
+    if auth["startup"]["phase"] == "FULL":
+        if auth["configurationProofs"] or auth["startup"]["firstFull"] != head:
+            check_installation(auth)
+        else:
+            require(key.startswith("image:") and key[6:] in running and entry["verified"]
+                    and not any(e["verified"] for e in history[:-1])
+                    and running == installation_services(auth) and auth["firstFullKey"] == attempt_key(entry),
+                    "not the final startup attempt")
     if "image:central/gateway" in values:
         gateway_routes(auth, values, lab)
         if gateway.GATEWAY not in units:
@@ -908,11 +955,19 @@ def judge(main, candidate, auth, data, lab=False, verify=False, observe_only=Fal
         else:
             require(lab and data["units"][uid]["observed"] == values[key], "model evidence missing")
     ok &= smoke(data, head, values, auth, running, failed_jobs, retained)
+    if verify and gateway.GATEWAY in retained:
+        observed = data["units"][gateway.GATEWAY]
+        if observed["rollout"] == "success" and observed["replacement"]["remaining"]:
+            require(entry["observedAt"] == data["issued"] >= failed["observedAt"],
+                    "wrong retained Gateway observation time")
+            gateway.check_samples(observed, data["smoke"], [entry["deploymentId"], entry["attempt"], data["issued"]])
     if ok:
         require(entry["result"] == "healthy" and entry["verified"] is True, "unconfirmed result")
         return {"status": "verified", "infra": head, "key": key}, None
     require(not verify, "recovery failed, manual intervention required")
     require(entry["result"] == "failed" and not entry["verified"], "wrong failure or unconfirmed result")
+    if key.startswith("route:") and entry["value"] == "REMOVED":
+        return {"status": "failed", "applied": identity(entry), "recovery": "revalidate-removed"}, None
     if observe_only:
         return {"status": "failed", "applied": identity(entry), "recovery": "not prepared"}, None
     request = {"key": key, "head": auth["head"], "current": values[key],
@@ -946,3 +1001,74 @@ def manual_retry(main, auth, data, lab=False):
         fresh(renewal)
         plan["renewal"] = copy.deepcopy(renewal)
     return plan
+
+
+def removal_pin(auth, event):
+    """The issuer must approve a new observation of exactly this failed teardown."""
+    number = event["key"][6:]
+    control = controller_log(auth, gateway.GATEWAY)[-1]
+    return dict(failure_pin(auth, event), tenantId=number, jobId=auth["lifecycle"][number]["jobId"],
+                history=fingerprint(auth["history"][event["key"]]), controller=fingerprint(control),
+                configVersion=control["configVersion"], approvals=fingerprint(auth["routeApprovals"]))
+
+
+def revalidate_removed(main, auth, data, lab=False):
+    """Verify an unchanged tombstone. No deployment, patch, new attempt or authority write."""
+    key = data["key"]
+    require(key.startswith("route:") and auth["tree"] == fingerprint(main), "wrong removal scope")
+    events = history_for(auth, key)
+    event, uid = events[-1], gateway.GATEWAY
+    slot = attempt_key(event)
+    require(event["value"] == "REMOVED" and event["action"] == "deploy" and event["result"] == "failed"
+            and event["verified"] is False and event["rollbackDelta"] is None
+            and slot not in auth.get("resolutions", {}), "not an unresolved removal")
+    receipt = auth.get("removalChecks", {}).get(slot)
+    require(isinstance(receipt, dict) and fingerprint(receipt["report"]) == fingerprint(data),
+            "untrusted removal observation")
+    ticket = receipt["authorization"]
+    fresh(ticket)
+    fresh(data)
+    require(ticket["reviewed"] is True and canonical(ticket["pin"]) == canonical(removal_pin(auth, event))
+            and event["observedAt"] < ticket["issued"] <= data["issued"] <= auth["issued"]
+            and data["authorization"] == fingerprint(ticket), "unapproved or stale removal recheck")
+    head = revision(data["infra"])
+    require(head == event["revision"] and data["lease"] == event["lease"]
+            and data["deploymentId"] == event["deploymentId"] and integer(data["attempt"], 1) == event["attempt"]
+            and data["value"] == "REMOVED" and set(data["units"]) == {uid}, "wrong removal deployment")
+    check_binding(main, auth, event, [uid])
+    context(auth, auth["head"], [uid], key=key, removing=True)
+    values, restores = decode(main, lab)
+    require(values[key] == "REMOVED", "removal no longer applied")
+    gateway_routes(auth, values, lab)
+    gateway.transition(auth, key[6:], events[-2]["value"], values[key])
+    running = operating(auth, values, key)
+    check_installation(auth)
+    image = values["image:" + uid]
+    approved(auth, "image:" + uid, image, lab)
+
+    # The same ReplicaSet may have replaced Pods since the failed observation. Only the
+    # time and live inventory can change. Never count an old sample as a second response.
+    original = controller_log(auth, uid)[-1]
+    unit = data["units"][uid]
+    live = data["controller"]
+    version = route_version(main[ROUTES])
+    pods = [p["uid"] for p in unit["pods"]]
+    expected = dict(original, observedAt=data["issued"], podUids=pods, serving=pods,
+                    mountedVersions=dict.fromkeys(pods, version))
+    rs = original["replicaSet"]
+    require(matches_event(original, event) and original["observedAt"] == event["observedAt"]
+            and canonical(receipt["appliedController"]) == canonical(original)
+            and canonical(live) == canonical(expected) and original["configVersion"] == version
+            and canonical(unit["deployment"]) == canonical(original["status"])
+            and unit["deployment"]["observedGeneration"] == unit["deployment"]["generation"]
+            and unit["deploymentUid"] == rs["owner"] and "replacement" not in unit
+            and all(p["configVersion"] == version for p in unit["pods"]), "changed removal controller")
+    check_identity(uid, rs, render(main, lab)[uid], image["digest"], original["observedAt"])
+    gateway.current_pair(live, version)
+    gateway.check_samples(unit, data["smoke"], [data["authorization"], data["issued"]])
+    for name in ("gateway-1", "gateway-2"):
+        require(canonical(data["smoke"][name].get("regionalForwards")) == canonical({key[6:]: 0}),
+                "retired regional forwarding not ruled out")
+    require(rollout(uid, unit, values, restores, head, rs)
+            and smoke(data, head, values, auth, running, set(), {}), "unhealthy removal recheck")
+    return dict(status="verified", key=key, applied=identity(event), resolution=removal_resolution(auth, event))

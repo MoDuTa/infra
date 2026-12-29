@@ -132,6 +132,23 @@ def subscriber(uid):
     return uid in UNITS and UNITS[uid].role == "central" and UNITS[uid].key in SUBSCRIBERS
 
 
+def installation_services(auth):
+    """The issuer approves the roster and verification types before the first image."""
+    from tenant_handover import CENTRAL_OUTCOME
+
+    scope = auth.get("installation")
+    require(isinstance(scope, dict) and set(scope) == {"services", "verificationTypes"}
+            and auth.get("installationPin") == fingerprint(scope), "unapproved installation")
+    types = scope["verificationTypes"]
+    require(isinstance(types, dict) and set(types) == set(TENANTS.values())
+            and all(isinstance(t, str) and t in CENTRAL_OUTCOME for t in types.values()),
+            "missing initial verification type")
+    absent = {role for role, n in TENANTS.items() if types[n] == "NEVER_DEPLOYED"}
+    expected = {uid for uid, unit in UNITS.items() if unit.role not in absent}
+    require(scope["services"] == sorted(expected), "wrong approved installation roster")
+    return expected
+
+
 def subscription(auth, uid):
     """Read one service's prior grant. Never derive approval from a manifest or request."""
     grant = auth["approved"]["image:" + uid].get("subscription")
@@ -141,7 +158,9 @@ def subscription(auth, uid):
     numbers = grant["tenants"]
     shape("subscription:" + uid, numbers, False)
     if "lifecycle" in auth:
-        active = sorted(n for n in TENANTS.values() if auth["lifecycle"][n]["state"] == "ACTIVE")
+        services = installation_services(auth)
+        active = sorted(n for role, n in TENANTS.items() if auth["lifecycle"][n]["state"] == "ACTIVE"
+                        and role + "/rental-regional" in services)
         require(numbers == active, "stale or incomplete subscription")
     return numbers
 
@@ -221,7 +240,7 @@ def approved(auth, key, value, lab):
         require(fingerprint(value) in auth["availableModels"], "model unavailable")
 
 
-def fence(auth, revision_id, units, observers=()):
+def fence(auth, revision_id, units, observers=(), *, gateway_route=None):
     require(auth["head"] == revision(revision_id) and auth["serializedThroughMerge"] is True,
             "stale HEAD or missing write fence")
     for unit in units:
@@ -237,7 +256,17 @@ def fence(auth, revision_id, units, observers=()):
             require(gate["tenantId"] == tenant and gate["jobId"] == gate["currentJobId"]
                     and gate["revision"] == revision_id and gate["jobId"] not in gate["stops"]
                     and gate["inFlight"] == [], "stale job or suspended tenant")
-            if tenant in observers and gate["state"] == "RETIRED":
+            if (gateway_route == tenant and gate["state"] == "ACTIVE"
+                    and (gate["teardowns"] or "waitingRecovery" in gate
+                         or tenant in auth.get("waitingApprovals", {}))):
+                grant = auth.get("waitingApprovals", {}).get(tenant)
+                require(isinstance(grant, dict) and grant.get("approved") is True
+                        and gate.get("waitingRecovery") == fingerprint(grant)
+                        and gate.get("phase") == "WAITING"
+                        and gate["teardowns"] == [gate["jobId"]],
+                        "no waiting Gateway grant")
+                fresh(grant)
+            elif tenant in observers and gate["state"] == "RETIRED":
                 require(gate["teardowns"] and gate["teardowns"][-1] == gate["jobId"],
                         "missing completed teardown")
             else:

@@ -89,6 +89,8 @@ def topic_table():
     for name, row in contract["topics"].items():
         label = f"확정 {row['reference']}"
         enums = " / ".join(f"{field} " + ", ".join(options) for field, options in row["enums"].items())
+        if name == VERIFIED:
+            enums = enums.replace("EXPIRED_ONLY", "EXPIRED_ONLY (로컬 모의)")
         lines.append("| " + " | ".join([label, f"`{name}`", row["producer"], row["consumer"], row["key"],
                                         ", ".join(row["required"]), enums or "없음", row["duplicates"],
                                         "활성" if contract["enabled"] else "비활성"]) + " |")

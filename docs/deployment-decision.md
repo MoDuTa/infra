@@ -61,7 +61,7 @@
 
 ### 철거 전 조회 전환과 검증
 
-[지역별 상태와 네 가지 증빙](gateway-regions.md)을 먼저 확인한다. 아래 순서는 지역 Rental이 배포된 경우다. 등록 취소와 미배포가 독립 확인된 예외에는 API-RNT-52~54를 수행하지 않는다.
+[지역별 상태와 다섯 가지 모의 증빙](gateway-regions.md)을 먼저 확인한다. 아래 순서는 지역 Rental이 배포된 경우다. 등록 취소와 미배포가 독립 확인된 예외에는 API-RNT-52~54를 수행하지 않는다.
 
 중앙 Rental은 이전 번호의 **상세 조회처**를 기록하고, Gateway는 **지역 요청을 전달할지** 결정한다. [D-GWY-19](https://github.com/MoDuTa/backend/blob/2c4172e85b7417dbe24dad88f77c0f38f884544e/docs/gateway/Gateway_%EA%B8%B0%EB%8A%A5%EB%AA%85%EC%84%B8%EC%84%9C.md#L428)에 따라 중앙 Rental에 먼저 기록한 뒤 두 Gateway에 설정을 배포한다.
 

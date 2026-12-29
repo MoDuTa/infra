@@ -14,10 +14,11 @@ from jsonschema import ValidationError
 
 from catalog import ROOT, UNITS, dump, require
 from compare import cancellation, check_cancellation_commit, compare, delta, permit, resolve, snapshot, validate_pr
-from ledger import identity
+from ledger import attempt_key, identity
 from manifests import changed, decode, materialize, platform, render, resources, validate_argo
 from policy import REVIEW, approved, canonical, encode, fence, fingerprint, fresh, integer, parse, read, regular, revision, subscriber, subscription
-from release import applied, context, git_patch, history_for, judge, leased, manual_retry, propose, replay, require_destinations, gateway_routes
+from release import (applied, context, gateway_routes, git_patch, history_for, judge, leased, manual_retry, propose,
+                     replay, require_destinations, revalidate_removed)
 
 AUTHORITY = Path("/private/etc" if sys.platform == "darwin" else "/etc") / "moduta/gitops/authority.json"
 MARKER = "moduta-offline-rehearsal-v1"
@@ -211,7 +212,13 @@ def observation_review(args):
     entry = history_for(auth, key)[-1]
     check_application(main, auth, entry)
     bundle = {}
-    if args.command == "retry":
+    if args.command == "revalidate-removed":
+        grant = parse(main[REVIEW])
+        permit(grant, False)
+        require(grant["key"] == key and grant["next"] == "REMOVED" and grant["rollback"] is None
+                and grant["delta"] == entry["delta"], "wrong removal approval")
+        result = revalidate_removed(main, auth, data)
+    elif args.command == "retry":
         require(tree == other, "pending develop changes")
         plan = manual_retry(main, auth, data)
         grant = parse(main[REVIEW])
@@ -236,6 +243,9 @@ def observation_review(args):
             and resolve("origin/main") == head and resolve("origin/develop") == tip, "observation inputs moved")
     fresh(auth)
     fresh(data)
+    if args.command == "revalidate-removed":
+        permit(grant, False)
+        fresh(auth["removalChecks"][attempt_key(entry)]["authorization"])
     if args.command == "retry":
         permit(grant, False)
         fresh(plan["permission"])
@@ -309,7 +319,7 @@ def calculate(args):
         require(args.command == "recheck" and not lab, "final review requires protected Git refs")
     if args.command == "recheck" and not lab:
         return review_bundle(args.input, args.final)
-    if not lab and args.command in ("judge", "verify", "recover", "retry"):
+    if not lab and args.command in ("judge", "verify", "recover", "retry", "revalidate-removed"):
         return observation_review(args)
     if args.command == "cancel":
         return cancel(args)
@@ -325,6 +335,8 @@ def calculate(args):
     if args.command == "register":
         bundle = registration(main, auth, args.unit, args.enable, lab)
         return {"unit": args.unit, "enabled": args.enable}, bundle
+    if args.command == "revalidate-removed":
+        return revalidate_removed(main, auth, read(args.input), lab), {}
     if args.command in ("judge", "verify", "recover"):
         data = read(args.input)
         result, recovery = judge(main, candidate, auth, data, lab, args.command == "verify")
@@ -367,7 +379,7 @@ def publish_preview(dest, bundle, verify):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["validate", "cancel", "retry", "example", "platform", "register", "prepare",
-                                           "judge", "recover", "recheck", "simulate", "verify"])
+                                           "judge", "recover", "recheck", "simulate", "verify", "revalidate-removed"])
     parser.add_argument("--lab", type=Path)
     parser.add_argument("--key", default="image:seoul/rental-regional")
     parser.add_argument("--unit")
@@ -389,7 +401,8 @@ def main():
         parser.error("--final requires recheck")
     if (args.failure or args.stall) and args.command != "simulate":
         parser.error("failure scenarios require simulate")
-    if args.command in {"prepare", "judge", "recover", "recheck", "simulate", "verify", "retry"} and not args.input:
+    if args.command in {"prepare", "judge", "recover", "recheck", "simulate", "verify", "retry",
+                         "revalidate-removed"} and not args.input:
         parser.error("--input is required")
     try:
         result, bundle = calculate(args)

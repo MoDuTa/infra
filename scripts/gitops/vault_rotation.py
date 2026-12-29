@@ -4,9 +4,9 @@ from functools import wraps
 
 from capacity import profile
 from catalog import TENANTS, UNITS, require, workload
-from ledger import check_open_failures
+from ledger import check_open_failures, verified_or_rechecked
 from policy import approved, canonical, fence, fingerprint, fresh, integer, route, string
-from release import compatible, context, controller_log, history_for, leased, matches_event, operating
+from release import check_installation, compatible, context, controller_log, history_for, leased, matches_event, operating
 from vault_contract import TOKEN, supplies
 
 
@@ -50,7 +50,7 @@ def _pods(auth, uid):
     pods = observed["podUids"]
     rs = observed["replicaSet"]
     replicas = workload(UNITS[uid])[0]["spec"]["replicas"]
-    require(matches_event(observed, event) and event["verified"] is True
+    require(matches_event(observed, event) and verified_or_rechecked(auth, event)
             and rs["target"] == uid and rs["namespace"] == UNITS[uid].namespace
             and rs["digest"] == auth["history"]["image:" + uid][-1]["value"]["digest"]
             and isinstance(pods, list) and all(isinstance(p, str) and p for p in pods)
@@ -168,6 +168,7 @@ def check_rotation(auth, ticket, report):
 def check_retirement(auth, ticket, report):
     """A retired tenant needs proof beyond removing read permission in Vault."""
     running = _review(auth, ticket, report)
+    check_installation(auth)
     role = ticket["role"]
     require(role in TENANTS and set(ticket) == {"head", "lease", "issued", "expires", "role"},
             "unexpected retirement scope")

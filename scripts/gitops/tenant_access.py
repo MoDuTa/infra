@@ -7,7 +7,7 @@ fields in #419, API-TNT-34, or a new Kafka event. No production adapter is enabl
 from catalog import require
 from ledger import attempt_key
 from policy import canonical, fingerprint
-from tenant_events import check_time
+from tenant_events import check_job_id, check_time
 from tenant_handover import required_access
 
 
@@ -15,24 +15,58 @@ def scope(payload):
     return {k: payload[k] for k in ("tenantId", "endAppliedNo", "verifyRound", "evidenceId")}
 
 
-def review_current(previous, record, revoked_at):
+def review_current(previous, record, revoked_at, prior):
     """Interpret a separate, current observation, never the old citizen checkedCount."""
     payload = previous["payload"]
-    require(payload["verificationType"] == "WITH_HISTORY" and type(record) is dict,
+    require(payload["verificationType"] in ("WITH_HISTORY", "EXPIRED_ONLY") and type(record) is dict,
             "missing independent citizen linkage")
     checked = record.get("checkedAt")
     kind = record.get("finding")
-    require(kind in ("OTHER_LINKED", "ALL_WITHDRAWN")
+    job = record.get("jobId")
+    check_job_id(job)
+    types = {"OTHER_LINKED": "WITH_HISTORY", "ALL_WITHDRAWN": "WITHDRAWN_ONLY",
+             "EXPIRED_ONLY": "EXPIRED_ONLY"}
+    require(type(kind) is str and kind in types
             and check_time(checked) >= check_time(revoked_at), "unconfirmed access change")
-    access = required_access("WITH_HISTORY" if kind == "OTHER_LINKED" else "WITHDRAWN_ONLY")
-    expected = dict(scope(payload), checkedAt=checked, finding=kind, independentlyConfirmed=True, **access)
+    if prior:
+        require(prior[-1]["jobId"] == job and check_time(checked) > check_time(prior[-1]["checkedAt"]),
+                "stale or unrelated citizen decision")
+    expected = dict(scope(payload), jobId=job, checkedAt=checked, finding=kind,
+                    independentlyConfirmed=True, **required_access(types[kind]))
+    if kind != "ALL_WITHDRAWN":
+        expected["existingSwitchValid"] = True
     if kind == "OTHER_LINKED":
         history = record.get("replacementHistory")
         require(type(history) is str and len(history) == 64 and history != previous["historyRef"]
+                and all(history != item.get("replacementHistory") for item in prior)
                 and all(c in "0123456789abcdef" for c in history), "new history required")
-        expected.update(replacementHistory=history, differentCitizen=True, queryable=True,
-                        existingSwitchValid=True)
+        expected.update(replacementHistory=history, differentCitizen=True, queryable=True)
     require(canonical(expected) == canonical(record), "wrong history access observation")
+
+
+def detail_outcome(previous, result):
+    """Redacted API-RNT-25 simulation. The reference is opaque and scoped to one rehearsal."""
+    payload = previous["payload"]
+    require(type(result) is dict and payload["verificationType"] == "WITH_HISTORY",
+            "missing citizen detail observation")
+    at = result.get("checkedAt")
+    status, code = result.get("status"), result.get("code")
+    require(status is None or type(status) is int, "invalid detail status")
+    central = status in (200, 404, 409)
+    expected = dict(scope(payload), historyRef=previous["historyRef"], checkedAt=at, sameCitizen=True,
+                    status=status, code=code, centralProcessed=central, tenantDataMixed=False)
+    require(canonical(expected) == canonical(result) and check_time(at) >= check_time(payload["verifiedAt"]),
+            "unverified or unrelated citizen detail")
+    if status is None or 500 <= status <= 599:
+        return "RECHECK"
+    if status in (401, 403):
+        return "CHECK_AUTH"
+    if status == 409 and code == "RNT_DETAIL_NOT_SWITCHED":
+        return "CHECK_SWITCH"
+    if status == 404 and code == "RNT_RIDE_NOT_FOUND":
+        return "HISTORY_ACCESS_CHANGED"
+    require(status == 200 and code is None, "unconfirmed citizen detail")
+    return "KEEP"
 
 
 def check_restoration(previous, decision, rollout, receipt):
@@ -89,7 +123,10 @@ def check_replacement(previous, invalid, change, new, history_ref, handover, aut
     if invalid["reason"] == "POD_REPLACED":
         require(old_pair != new_pair, "replaced Pod still present")
     if new["verifyRound"] == old["verifyRound"]:
-        require(fingerprint(handover) == previous["handover"], "changed Rental record for same round")
+        # Only the two request-time flags may evolve. check_handover has already
+        # checked their new values against the selected verification type.
+        archived = dict(handover, **required_access(old["verificationType"]))
+        require(fingerprint(archived) == previous["handover"], "changed Rental record for same round")
     if change is None:
         require(new["verificationType"] == old["verificationType"]
                 and (new["verifyRound"] is None or new["verifyRound"] >= old["verifyRound"]),
@@ -101,6 +138,10 @@ def check_replacement(previous, invalid, change, new, history_ref, handover, aut
     if decision["finding"] == "OTHER_LINKED":
         require(new["verificationType"] == "WITH_HISTORY" and new["verifyRound"] == old["verifyRound"]
                 and history_ref == decision["replacementHistory"], "wrong replacement citizen or handover")
+    elif decision["finding"] == "EXPIRED_ONLY":
+        require(new["verificationType"] == "EXPIRED_ONLY" and new["verifyRound"] == old["verifyRound"]
+                and auth["observations"].get(previous["attempt"]) == previous["review"]["rollout"],
+                "expiry requires the same valid Rental round and intact rollout history")
     else:
         require(change.get("roundInvalidatedAt") and new["verificationType"] == "WITHDRAWN_ONLY"
                 and new["verifyRound"] > old["verifyRound"]

@@ -15,13 +15,22 @@ from test_tenant_checks import api_sample, attest, gateway_sample
 from test_tenant_events import event
 from test_tenant_lifecycle import NOW, NEXT, LATER, fence, invalidation, outcome, reapproval, request
 from test_vault_rotation import retirement
+from waiting import bind_waiting, waiting_pin
+
+
+def grant_route(flow, auth, target, baseline=None):
+    gate = auth["lifecycle"]["001"]
+    gate["teardowns"] = list(flow.state["teardowns"])
+    auth["waitingApprovals"] = {"001": dict(pin=waiting_pin(flow, auth, "A", target, baseline),
+                                             issued=auth["issued"], expires=auth["expires"], approved=True)}
+    bind_waiting(flow, auth, "A", target, baseline)
 
 
 def moment(second):
     return f"2026-12-28T14:00:{second:02d}+09:00"
 
 
-class Revalidation(unittest.TestCase):
+class HoldFixture:
     def setUp(self):
         self.flow = Lifecycle("001")
 
@@ -48,6 +57,8 @@ class Revalidation(unittest.TestCase):
         self.flow.confirm_invalidation(msg, delivered=True)
         return msg
 
+
+class Revalidation(HoldFixture, unittest.TestCase):
     def test_registration_through_block_approval_retirement_and_removed_on_git(self):
         git = test_sequences.Sequences()
         self.addCleanup(git.doCleanups)
@@ -267,6 +278,7 @@ class Revalidation(unittest.TestCase):
         auth["routeApprovals"]["001"]["allWithdrawn"] = dict(
             tenantId="001", endAppliedNo=5, verifyRound=1, independentlyConfirmed=True,
             hasLinkedRides=False, hasViewableRides=False)
+        grant_route(self.flow, auth, "ACTIVE")
         active = move(files, auth, "route:001", "ACTIVE")
         for field, value in (("tenantDataMixed", True), ("processed", False),
                              ("requestId", active[2]["smoke"]["gateway-1"]["history"][1]["requestId"])):
@@ -300,6 +312,7 @@ class Revalidation(unittest.TestCase):
             self.complete(gateway_sample("unrelated", 2, verified_at=moment(8), times=times,
                                          verification_type="WITHDRAWN_ONLY", rollout=unrelated))
         active[1]["routeApprovals"]["001"] = route_approval("001", "WITHDRAWN_ONLY", 2, times=times)
+        grant_route(self.flow, active[1], "BLOCKED")
         blocked = move(*active[:2], "route:001", "BLOCKED")
         renewed = gateway_sample("reblocked", 2, verified_at=moment(8), verification_type="WITHDRAWN_ONLY",
                                  rollout=blocked, times=times)

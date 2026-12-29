@@ -1,5 +1,6 @@
 """Local Gateway routing and sequential rollout contracts, with no cluster client."""
 
+from waiting import check_waiting
 from catalog import TENANTS, require
 from policy import canonical, check_region, check_tenant_id
 from tenant_handover import CENTRAL_OUTCOME, check_handover, required_access
@@ -47,7 +48,7 @@ def clearance(auth, number):
         expected = dict(tenantId=number, endAppliedNo=record["endAppliedNo"],
                         verifyRound=record["verifyRound"], independentlyConfirmed=True,
                         **required_access("WITHDRAWN_ONLY"))
-        require(kind == "WITH_HISTORY" and canonical(record["allWithdrawn"]) == canonical(expected),
+        require(kind in ("WITH_HISTORY", "EXPIRED_ONLY") and canonical(record["allWithdrawn"]) == canonical(expected),
                 "unknown current citizen access")
     return record
 
@@ -77,7 +78,10 @@ def transition(auth, number, old, new):
         require(gate["state"] == "RETIRED" and gate["teardowns"] and gate["teardowns"][-1] == gate["jobId"],
                 "teardown not complete")
     else:
-        require(gate["state"] == "ACTIVE" and not gate["teardowns"], "retired tenant")
+        if gate["teardowns"] or "waitingRecovery" in gate:
+            check_waiting(auth, number, old, new)
+        else:
+            require(gate["state"] == "ACTIVE", "retired tenant")
         if new == "ACTIVE":
             require(record["recoveryAllowed"] is True and record["verificationType"] != "NEVER_DEPLOYED",
                     "regional recovery unavailable")
@@ -95,7 +99,7 @@ def transition(auth, number, old, new):
 
 def recovery_not_found(record):
     """Only after the authority confirms that no citizen detail is available."""
-    return record["verificationType"] in ("WITHDRAWN_ONLY", "ZERO_HISTORY") or "allWithdrawn" in record
+    return record["verificationType"] in ("WITHDRAWN_ONLY", "ZERO_HISTORY", "EXPIRED_ONLY") or "allWithdrawn" in record
 
 
 def current_pair(item, version):
@@ -106,6 +110,17 @@ def current_pair(item, version):
             and item.get("serving") == pods and item.get("configVersion") == version
             and item.get("mountedVersions") == dict.fromkeys(pods, version),
             "unknown Gateway inventory or mixed versions")
+
+
+def check_samples(observed, smoke, sample):
+    """Even a live UID from an earlier observation needs its own current response."""
+    require({"gateway-1", "gateway-2"} <= smoke.keys(), "missing current Gateway probe")
+    probes = [smoke[name] for name in ("gateway-1", "gateway-2")]
+    pods = observed["pods"]
+    require(len(pods) == len({p["uid"] for p in pods}) == 2
+            and {p["uid"] for p in pods} == {p["podUid"] for p in probes}
+            and all(canonical(p.get("sample")) == canonical(sample) for p in pods + probes),
+            "stale Gateway response")
 
 
 def check_replacement(log, observed, version):
@@ -131,13 +146,30 @@ def check_replacement(log, observed, version):
     if current["phase"] not in ("Reused", "Retained") and before.get("serving") == before["podUids"]:
         current_pair(before, before["configVersion"])
     ids = [pod["uid"] for pod in pods]
-    require(set(ids).isdisjoint(old), "previous Gateway Pod retained")
+    retained = set(ids).intersection(old)
+    if current["phase"] == "Reused":
+        historical = {pod for item in log[:-1] for pod in item["podUids"]}
+        require(set(ids) & historical == retained, "retired Gateway Pod sample")
+    if retained:
+        require(len(log) >= 3 and len(retained) == 1 and current["phase"] == "Reused"
+                and observed["rollout"] == "success", "previous Gateway Pod retained")
+        good = log[-3]
+        current_pair(good, version)
+        survivor, = retained
+        require(current["replicaSet"] == good["replicaSet"]
+                and survivor in good["podUids"] and old.index(survivor) == ids.index(survivor)
+                and trace["previousVersions"][survivor] == version
+                and set(old) - retained <= set(before["podUids"])
+                and all(p["ready"] and p["responding"] for p in pods),
+                "unverified retained Gateway Pod")
     steps = trace.get("steps")
-    require(isinstance(steps, list) and len(steps) == len(ids), "partial Gateway rollout evidence")
+    require(isinstance(steps, list) and len(steps) == len(ids) - len(retained),
+            "partial Gateway rollout evidence")
     serving = list(old)
-    for index, (step, pod) in enumerate(zip(steps, pods, strict=True)):
+    replacements = ((i, p) for i, p in enumerate(pods) if p["uid"] not in retained)
+    for step, (index, pod) in zip(steps, replacements, strict=True):
         ready = pod["ready"] and pod["responding"]
-        require(ready or index == len(steps) - 1, "replacement after unhealthy Gateway")
+        require(ready or index == len(pods) - 1, "replacement after unhealthy Gateway")
         expected = dict(podUid=pod["uid"], ready=ready, configVersion=version,
                         servingBefore=list(serving))
         if ready:
@@ -150,4 +182,4 @@ def check_replacement(log, observed, version):
             and trace.get("remaining") == [uid for uid in old if uid in serving],
             "old Gateway inventory not reconciled")
     if observed["rollout"] == "success":
-        require(serving == ids and trace["remaining"] == [], "old Gateway still serving")
+        require(serving == ids and set(trace["remaining"]) == retained, "old Gateway still serving")

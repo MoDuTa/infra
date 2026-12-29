@@ -13,6 +13,8 @@ CENTRAL_OUTCOME = {
     "ZERO_HISTORY": (404, "RNT_RIDE_NOT_FOUND"),
     "WITHDRAWN_ONLY": (404, "RNT_RIDE_NOT_FOUND"),
     "NEVER_DEPLOYED": (409, "RNT_DETAIL_NOT_SWITCHED"),
+    # Local #375 projection pending the backend contract and service rollout.
+    "EXPIRED_ONLY": (404, "RNT_RIDE_NOT_FOUND"),
 }
 ROLES = ("citizen", "tenantAdmin", "centralAdmin")
 RECORD = {"endAppliedNo", "verifyRound", "isPassed", "verifiedAt", "sourceCount",
@@ -24,10 +26,12 @@ HISTORIES = {"gitops", "argoSync", "deployment", "replicaSet", "pod", "service",
 
 
 def required_access(kind):
-    """#419 current flags. Linked-but-expired rides have no approved Gateway type yet."""
+    """#419 reports two current flags separately from the stored query samples."""
     require(kind in CENTRAL_OUTCOME, "unapproved Gateway verification type")
-    value = None if kind == "NEVER_DEPLOYED" else kind == "WITH_HISTORY"
-    return dict(hasLinkedRides=value, hasViewableRides=value)
+    if kind == "NEVER_DEPLOYED":
+        return dict(hasLinkedRides=None, hasViewableRides=None)
+    return dict(hasLinkedRides=kind in ("WITH_HISTORY", "EXPIRED_ONLY"),
+                hasViewableRides=kind == "WITH_HISTORY")
 
 
 def _count(n):
@@ -112,10 +116,27 @@ def check_handover(proof, tenant, verification_type, end_applied_no, verify_roun
     require(type(results) is dict and set(results) == set(ROLES), "missing Rental query results")
     for role in ROLES:
         result = results[role]
+        # The handover's internal citizen query includes linked rides older
+        # than one year. Only the public detail endpoint applies the cutoff.
         empty = zero or (role == "citizen" and verification_type == "WITHDRAWN_ONLY")
         require(type(result) is dict and set(result) == {"isSuccess", "checkedCount"}
                 and result["isSuccess"] is True and (_count(result["checkedCount"]) == 0) == empty,
                 "missing, failed or inconsistent Rental query")
+
+
+def check_stored_verification(record, tenant, end, revision, as_of, *, is_fresh):
+    """Candidate Tenant DB projection only. No GET, credentials, or default freshness policy."""
+    from tenant_events import check_time
+
+    require(type(record) is dict and set(record) == {"verificationType", "rentalCheckedAt", "comparison"}
+            and record["verificationType"] != "NEVER_DEPLOYED", "missing stored Rental comparison")
+    checked = check_time(record["rentalCheckedAt"])
+    now = check_time(as_of)
+    require(checked <= now and callable(is_fresh) and is_fresh(checked, now) is True,
+            "unconfirmed Rental freshness")
+    check_handover(record["comparison"], tenant, record["verificationType"], end, revision,
+                   None, record["rentalCheckedAt"])
+    return record["verificationType"]
 
 
 def simulation_handover(tenant, verification_type, end_applied_no=5, verify_round=1, deployment_evidence_id=None):

@@ -45,7 +45,7 @@ class Sequences(GitObjects):
         for gate in auth["lifecycle"].values():
             gate["revision"] = sha
 
-    def deploy(self, files, auth, key, value=None, failure=False, **scenario):
+    def deploy(self, files, auth, key, value=None, failure=False, *, renew_waiting=None, **scenario):
         # Draft first. The synthetic reviewer installs a separate, scoped approval commit.
         value = options(key)[1] if value is None else value
         draft = propose(files, files, auth, request(files, auth, key, value), True)[0]
@@ -56,6 +56,8 @@ class Sequences(GitObjects):
         grant.update(key=key, next=value, delta=draft["delta"], rollback=fallback)
         baseline = {**files, REVIEW: encode(grant)}
         self.bind_head(baseline, active)
+        if renew_waiting:
+            renew_waiting(baseline, active)
         fresh = request(baseline, active, key, value)
         plan, diff, after = propose(baseline, baseline, active, fresh, True)
         self.assertEqual(replay(baseline, baseline, active, plan, diff, True), after)
