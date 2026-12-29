@@ -11,6 +11,7 @@ from playwright.sync_api import sync_playwright, expect
 
 WEB = "http://127.0.0.1:3000"
 API = "http://127.0.0.1:8080/api"
+DB_DSN = "host=127.0.0.1 dbname=moduta user=postgres password=local"
 PASSWORD = secrets.token_urlsafe(18) + "aA1!"
 CITIES = {"001": "서울", "002": "대전"}
 
@@ -34,8 +35,9 @@ def ready():
 
 
 def seed():
+    accounts = {tenant: str(uuid.uuid4()) for tenant in CITIES}
     hasher = PasswordHasher(time_cost=2, memory_cost=19456, parallelism=1)
-    with psycopg.connect("host=127.0.0.1 dbname=moduta user=postgres password=local") as db:
+    with psycopg.connect(DB_DSN) as db:
         for tenant, name in CITIES.items():
             db.execute("""
                 INSERT INTO central_tenant.tenant
@@ -62,18 +64,22 @@ def seed():
                 INSERT INTO central_account.account
                 (account_id,role_code,tenant_id,login_id,status,password_hash)
                 VALUES (%s,'TENANT_GENERAL',%s,%s,'ACTIVE',%s)
-            """, (str(uuid.uuid4()), tenant, "city" + tenant, hasher.hash(PASSWORD)))
+            """, (accounts[tenant], tenant, "city" + tenant, hasher.hash(PASSWORD)))
     print("Fixtures ready: 001, 002")
+    return accounts
 
 
-def status(response, expected, step):
-    if response.status != expected:
+def status(response, expected, step, expected_code=None):
+    if response.status != expected or expected_code is not None:
         try:
             code = response.json().get("code", "")
         except Exception:
             code = ""
+        if response.status == expected and code == expected_code:
+            return
         safe = code if isinstance(code, str) and re.fullmatch("[A-Z_0-9]{1,60}", code) else "-"
-        raise RuntimeError(f"{step}: expected {expected}, got {response.status} {safe}")
+        wanted = f"{expected} {expected_code}" if expected_code else str(expected)
+        raise RuntimeError(f"{step}: expected {wanted}, got {response.status} {safe}")
 
 
 def login(page, tenant):
@@ -113,13 +119,25 @@ def logout(page):
     expect(page.get_by_label("관리자 ID")).to_be_visible()
 
 
-def web_checks(browser):
+def check_session_count(account_id, expected):
+    with psycopg.connect(DB_DSN) as db:
+        count = db.execute(
+            "SELECT count(*) FROM central_account.login_session WHERE account_id = %s",
+            (account_id,),
+        ).fetchone()[0]
+    if count != expected:
+        raise RuntimeError(f"INT-002: expected {expected} Account sessions, got {count}")
+
+
+def web_checks(browser, account_id):
     first, second = browser.new_page(), browser.new_page()
     profile = login(first, "001")
     session(first, profile, 200)
     print("REAL INT-001 OK")
+    check_session_count(account_id, 1)
     logout(first)
     session(first, profile, 401)
+    check_session_count(account_id, 0)
     print("REAL INT-002 OK")
     previous = login(first, "001")
     current = login(second, "001")
@@ -144,15 +162,17 @@ def api_checks(client):
     own = client.get(API + "/admin/tenant/tenants/001", headers=headers)
     status(own, 200, "own tenant")
     assert own.json()["data"]["tenantId"] == "001"
-    status(client.get(API + "/admin/tenant/tenants/002", headers=headers), 403, "other tenant")
+    status(client.get(API + "/admin/tenant/tenants/002", headers=headers),
+           403, "other tenant", "TNT_TENANT_SCOPE_DENIED")
     print("REAL INT-004 OK")
-    status(client.get(API + "/central/tenant/tenants", headers=headers), 403, "central role")
+    status(client.get(API + "/central/tenant/tenants", headers=headers),
+           403, "central role", "GWY_FORBIDDEN")
     print("REAL INT-006 OK")
 
 
 if __name__ == "__main__":
     ready()
-    seed()
+    accounts = seed()
     with sync_playwright() as pw:
         failed = False
         try:
@@ -162,7 +182,7 @@ if __name__ == "__main__":
             failed = True
         browser = pw.chromium.launch()
         try:
-            web_checks(browser)
+            web_checks(browser, accounts["001"])
         finally:
             browser.close()
         if failed:
