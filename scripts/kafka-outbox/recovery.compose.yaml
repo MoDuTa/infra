@@ -1,0 +1,11 @@
+# Only this rehearsal persists the KRaft log across stop/start.
+services:
+  kafka:
+    environment:
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_METADATA_LOG_DIR: /var/lib/kafka/data
+    volumes:
+      - kraft:/var/lib/kafka/data
+
+volumes:
+  kraft: {}

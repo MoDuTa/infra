@@ -160,9 +160,11 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 
 ## 반납과 이벤트 처리
 
-[WBS 4.3.1.3.3 로컬 연동 시험](../../../scripts/kafka-outbox/README.md)은 PostgreSQL 16.16과 Kafka 4.4.0 단일 KRaft 브로커를 Compose 내부 네트워크에서 실행한다. [EV-RNT-03 대여 종료](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/rental/Rent_API명세서.md#ev-rnt-03)를 기준으로 서울·대전의 `ride-ended` 발행 ACK와 중앙 소비 그룹의 커밋 오프셋을 확인한다. 최초 이력과 발행을 이벤트 ID로 연결하고, Mileage 모의 소비는 대여별 최초 종료·정정 기록으로 중복을 막는다. 지역 불일치는 계약 오류로 가정해 실패 토픽 ACK 전에는 원본 위치를 유지하며, 이후 동일 파티션의 정상 반납 처리를 확인한다. 반납·적립 업무는 모의 처리하고 로컬 통신은 평문을 사용한다. AWS 시험 후보 4.3.2와 SASL_SSL·SCRAM, TLS 및 ACL은 별도 승인 후 검증한다.
+[WBS 4.3.1.3.3 로컬 연동 시험](../../../scripts/kafka-outbox/README.md)은 PostgreSQL 16.16과 Kafka 4.4.0 단일 KRaft 브로커를 Compose 내부 네트워크에서 실행한다. [EV-RNT-03 대여 종료](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/rental/Rent_API명세서.md#ev-rnt-03)를 기준으로 서울·대전의 `ride-ended` 발행 ACK와 중앙 소비 그룹의 커밋 오프셋을 확인한다. 최초 이력과 발행을 이벤트 ID로 연결하고, Mileage 모의 소비는 대여별 최초 종료·정정 기록으로 중복을 막는다. 지역 불일치는 계약 오류로 가정해 실패 토픽 ACK 전에는 원본 위치를 유지하며, 이후 동일 파티션의 정상 반납 처리를 확인한다. 반납·적립 업무는 모의 처리하고 로컬 통신은 평문을 사용한다. AWS 시험 후보 4.3.2와 SASL_SSL·SCRAM, TLS 및 ACL은 별도 승인 후 검증한다.
 
-아래 통합 시험 항목은 [백엔드 PR #14](https://github.com/MoDuTa/backend/pull/14)의 설계(`ace8f10`)를 기준으로 작성했다. [공통 규격 4·10장](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/공통_API·DB규격.md)과 [Rental API 4장](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/rental/Rent_API명세서.md#L3213-L3225)을 실제 시험 전에 최신 서비스 구현 및 운영 합의와 대조한다.
+[WBS 4.3.1.3.4·4.3.1.3.5 장애 복구 시험](../../../scripts/kafka-outbox/recovery.md)은 소비자 중단에 따른 파티션별 적체와 브로커 중단에 따른 Outbox 대기를 구분한다. 같은 브로커와 볼륨으로 재기동한 뒤 기존 그룹의 커밋부터 이어 읽는다. 재발행한 메시지 수와 적립 횟수를 따로 센다.
+
+[백엔드 PR #14](https://github.com/MoDuTa/backend/pull/14) 이후 갱신된 [공통 규격 4·10장](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/공통_API·DB규격.md)과 [Rental API 4장](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/rental/Rent_API명세서.md#L3306-L3314)을 기준으로 아래 업무 키를 정리했다. 실환경 시험 전에 서비스 구현과 운영 합의를 다시 확인한다.
 
 지역 Rental은 업무 변경과 Outbox를 같은 PostgreSQL 트랜잭션에 저장한다. 브로커 응답을 받기 전에 완료로 표시하지 않는다. 같은 Outbox 행을 재시도할 때 `eventId`를 유지한다. 소비자는 업무 키로 중복·순서를 판정하고 처리 기록과 업무 변경을 함께 커밋한 뒤 오프셋을 커밋한다. 토픽 접두사 `{tenantId}.rental.`와 봉투·자원의 소속을 대조한다.
 
@@ -172,7 +174,7 @@ sandbox와 demo 모두 [Kafka 전용 SG](security.tf)에 일반 신규 송신 �
 | EV-RNT-03 `ride-ended` | `rentalId` | `rentalId + isCorrection` | 최초 종료는 `false`, 도난 전환을 단말 증거로 반납 정정할 때 한 번만 `true`다(D-RNT-102). 요금 차수 변경만으로 종료를 추가하지 않는다. |
 | EV-RNT-05 `station-stock-changed` | `stationId` | `stationId + stockSeq + isResend` | Station은 대여 가능 수 `availableCount`의 총량을 반영한다. 재계산 결과는 아래 기준으로 대조한다. |
 
-[Station F-STN-06](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/station/Station_API명세서.md#L1945-L1949), [Mileage F-MIL-06·12](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/mileage/Mileage_API명세서.md#L1298)와 [지역 Prediction F-PRD-03](https://github.com/MoDuTa/backend/blob/ace8f10ec92be80dfac2efad1904646627828c4f/docs/prediction/Prediction_API명세서.md#L992-L994)의 결과를 각각 확인한다. Prediction은 같은 재고 차수의 재전송을 대조하고 최초 정상 반납만 센다. Statistics도 정정 종료를 중복 집계하지 않는다. 재시도·실패 토픽을 거치면 순서가 바뀔 수 있다. [수신 재시도와 DLQ 운영](#수신-재시도와-dlq-운영)에 따라 업무 키와 버전을 다시 대조한다.
+[Station F-STN-06](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/station/Station_API명세서.md#L1884), [Mileage F-MIL-06·12](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/mileage/Mileage_API명세서.md#L1292-L1298)와 [지역 Prediction F-PRD-03](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/prediction/Prediction_API명세서.md#L1128-L1130)의 결과를 각각 확인한다. Prediction은 같은 재고 차수의 재전송을 대조하고 최초 정상 반납만 센다. Statistics도 정정 종료를 중복 집계하지 않는다. 재시도·실패 토픽을 거치면 순서가 바뀔 수 있다. [수신 재시도와 DLQ 운영](#수신-재시도와-dlq-운영)에 따라 업무 키와 버전을 다시 대조한다.
 
 ## 배포 전 루트 볼륨 검사
 
@@ -232,7 +234,7 @@ AWS 사용 승인 후 **전체 통합 시험과 부하 시험이 모두 끝난 �
 
 ## 장애와 재처리 시험
 
-아래는 **모두 실제 시험 대기**다. [소비 그룹별](https://kafka.apache.org/43/operations/basic-kafka-operations/) 모든 대상 파티션의 커밋 오프셋과 로그 끝을 비교한다. 유입을 멈춘 뒤 `LAG=0`이어도 처리 오류와 업무 결과까지 대조한다.
+아래는 **모두 AWS 실환경 시험 대기**다. [소비 그룹별](https://kafka.apache.org/43/operations/basic-kafka-operations/) 모든 대상 파티션의 커밋 오프셋과 로그 끝을 비교한다. 유입을 멈춘 뒤 `LAG=0`이어도 처리 오류와 업무 결과까지 대조한다.
 
 | 상황 | 검증과 복구 기준 |
 | --- | --- |

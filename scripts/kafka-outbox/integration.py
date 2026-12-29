@@ -93,7 +93,7 @@ class Probe:
                 check(state["status"] == "PENDING" and state["attempts"] == 0 and
                       state["sent_at"] is None, "initial Outbox state")
 
-    def publish(self, event, *, lose_ack=False):
+    def publish(self, event, *, lose_ack=False, partition=-1):
         tenant = event["tenantId"]
         attempt = {}
         self.trace(event)["publish"].append(attempt)
@@ -102,7 +102,8 @@ class Probe:
                 row = store.claim(self.db, tenant)
                 check(row and store.envelope(row) == event, "wrong relay order or envelope")
                 check(row["sent_at"] is None, "sent before broker ACK")
-                ack = broker.send(self.writer, row["topic"], row["message_key"], store.envelope(row))
+                ack = broker.send(self.writer, row["topic"], row["message_key"],
+                                  store.envelope(row), partition=partition)
                 attempt["ack"] = ack
                 attempt["statusAtAck"] = self.snapshot(self.db, event)["status"]
                 check(attempt["statusAtAck"] == "PENDING", "premature SENT")

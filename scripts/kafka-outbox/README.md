@@ -1,23 +1,29 @@
 # 로컬 반납 이벤트와 Transactional Outbox 검증
 
-WBS 4.3.1.3.3 · [이슈 #31](https://github.com/MoDuTa/infra/issues/31)
+16차 · WBS 4.3.1.3.3 · [이슈 #31](https://github.com/MoDuTa/infra/issues/31)
 
-서울·대전의 반납 이력부터 중앙 모의 적립까지 같은 `eventId`를 추적한다. PostgreSQL에서 실제로 트랜잭션을 커밋·롤백하고, Apache Kafka에서 받은 발행 응답(ACK), 수신 레코드와 소비 그룹의 커밋 위치를 대조한다.
+17차 · WBS 4.3.1.3.4·4.3.1.3.5 · [장애 복구 절차와 점검표](recovery.md) · [이슈 #35](https://github.com/MoDuTa/infra/issues/35)
+
+서울·대전의 반납 이력부터 중앙 모의 적립까지 같은 `eventId`를 추적한다. PostgreSQL에서 실제로 트랜잭션을 커밋·롤백하고, Apache Kafka에서 받은 발행 응답(ACK), 수신 레코드와 소비 그룹의 커밋 위치를 대조한다. 16차는 개별 이벤트의 처리와 중복 방지를 확인한다. 17차는 소비자를 중단한 동안 쌓인 메시지와 브로커를 중단한 동안 DB에 남은 발행 대기를 각각 추적하고 연속 장애에서 복구한다.
 
 ## 실행
 
-Docker Engine과 Docker Compose v2 이상, Bash, Python 3.11 이상이 필요하다. 로컬 Unix 소켓을 사용하는 Docker Desktop 또는 Linux 엔진에서 실행한다. 첫 실행에는 공개 이미지와 Python 패키지를 받을 네트워크가 필요하다. 호스트 Python에는 패키지를 설치하지 않는다.
+Docker Engine과 Docker Compose v2 이상, Bash, Git, Python 3.11 이상이 필요하다. 로컬 Unix 소켓을 사용하는 Docker Desktop 또는 Linux 엔진에서 실행한다. 첫 실행에는 공개 이미지와 Python 패키지를 받을 네트워크가 필요하다. 호스트 Python에는 패키지를 설치하지 않는다.
 
-저장소 루트에서 다음 명령을 실행한다.
+저장소 루트에서 필요한 명령 하나를 선택한다. 옵션을 생략하면 기존 16차만 실행한다.
 
 ```sh
-./scripts/check-kafka-outbox.sh --unit  # Docker 없이 계약 및 증빙 검증
-./scripts/check-kafka-outbox.sh         # 단위 검사 후 실제 통합 시험
+./scripts/check-kafka-outbox.sh --unit      # Docker 없이 16·17차 단위 검사
+./scripts/check-kafka-outbox.sh --legacy    # 16차 단위 검사와 통합 시험
+./scripts/check-kafka-outbox.sh --consumer  # 17차 소비 지연과 적체 해소
+./scripts/check-kafka-outbox.sh --broker    # 17차 브로커 중단과 재발행
+./scripts/check-kafka-outbox.sh --recovery  # 17차 연속 장애를 포함한 전체 복구 시험
+./scripts/check-kafka-outbox.sh --all       # CI와 같은 16·17차 전체 검사
 ```
 
-[Infrastructure CI](../../.github/workflows/infra-ci.yml)의 `Kafka / Outbox Validation`도 두 번째 명령을 실행한다. 통합 시험이 중단되면 전체 실행은 실패한다. 독립성 확인 시 전체 명령을 두 번 실행하고 두 출력의 프로젝트 이름·결과 경로가 다르며 각 실행의 초기 오프셋에 커밋이 없는지 확인한다. 두 실행의 시험 수를 더하지 않는다.
+[Infrastructure CI](../../.github/workflows/infra-ci.yml)의 `Kafka / Outbox Validation`은 `--all`로 두 단계를 독립된 Compose 프로젝트에서 실행한다. 실제 코드 검사 로그에서 양쪽 결과와 정리 상태를 확인한다. 제목·본문만 편집해 생략된 검사는 집계에서 제외한다. 16차의 독립성을 확인할 때는 `--legacy`를 두 번 실행해 프로젝트 이름과 결과 경로가 서로 다르고 초기 커밋이 없는지 확인한다. 반복 실행 건수는 합산하지 않는다.
 
-- [Compose](compose.yaml)는 백엔드 [로컬 기준](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/local/compose.yaml)에 맞춘 PostgreSQL 16.16 Alpine과 Kafka 4.4.0 단일 KRaft 브로커를 사용한다. ZooKeeper는 사용하지 않는다.
+- [Compose](compose.yaml)는 백엔드 [로컬 기준](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/local/compose.yaml)에 맞춘 PostgreSQL 16.16 Alpine과 Kafka 4.4.0 단일 KRaft 브로커를 사용한다. ZooKeeper는 사용하지 않는다.
 - [검사 컨테이너](Dockerfile)는 Python 3.13에서 실행한다. Linux arm64·amd64 이미지의 다중 플랫폼 digest와 [패키지별 wheel 해시](requirements.lock)를 고정했다. 갱신 시 두 아키텍처의 배포물과 백엔드 호환성을 다시 확인한다.
 - 실행마다 새 Compose 프로젝트와 내부 전용 네트워크를 만든다. 호스트 포트와 기존 볼륨을 공유하지 않는다. DB는 임시 메모리 저장소와 로컬 신뢰 인증을, Kafka는 내부 PLAINTEXT를 사용한다. 이 설정을 공용 네트워크나 운영 환경에 사용하지 않는다.
 - PostgreSQL 연결과 버전, Kafka 메타데이터와 리더·동기 복제본을 제한 시간 안에 재조회한다. 토픽 자동 생성은 끄고 시험 발행자가 두 토픽을 직접 생성한다. 원본과 `원본.mileage-central.dlt`를 각각 명시적으로 만들며 토픽별 파티션 3개, 복제 계수 1, 최소 동기 복제본 1개, 보관 10일이다.
@@ -25,7 +31,7 @@ Docker Engine과 Docker Compose v2 이상, Bash, Python 3.11 이상이 필요하
 
 ## 이벤트와 처리 순서
 
-[Rental API 4.3](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/rental/Rent_API명세서.md#ev-rnt-03)의 EV-RNT-03을 사용한다. 서울은 `001.rental.ride-ended`, 대전은 `002.rental.ride-ended`다. 메시지 키는 `payload.rentalId`다. 아래는 반납 예정 시각 전 정상 반납한 합성 예시다. 실제 실행에서는 매번 새 식별자를 발급한다.
+[Rental API 4.3](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/rental/Rent_API명세서.md#ev-rnt-03)의 EV-RNT-03을 사용한다. 서울은 `001.rental.ride-ended`, 대전은 `002.rental.ride-ended`다. 메시지 키는 `payload.rentalId`다. 아래는 반납 예정 시각 전 정상 반납한 합성 예시다. 실제 실행에서는 매번 새 식별자를 발급한다.
 
 ```json
 {
@@ -59,21 +65,21 @@ Docker Engine과 Docker Compose v2 이상, Bash, Python 3.11 이상이 필요하
 
 ### Mileage의 대여별 판정
 
-[API 5장](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/mileage/Mileage_API명세서.md#L1292-L1298)과 [ERD의 잠금 규칙](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/mileage/Mileage_ERD.md#L605)에 맞춰 `eventId`는 추적에 쓴다. Mileage는 공통 `processed_event`를 쓰지 않는다. 동일 ID 재수신도 `rental_earn`에 대여 번호로 삽입을 시도하고 충돌 시 기존 행을 사용한다. `SELECT … FOR UPDATE`로 행을 잠근 채 최초 수신·사유, 정정 수신·판정 여부와 적립 여부를 확인한다. EV-RNT-02의 `feeRevision`은 EV-RNT-03의 중복 판정에 영향을 주지 않는다.
+[API 5장](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/mileage/Mileage_API명세서.md#L1292-L1298)과 [ERD의 잠금 규칙](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/mileage/Mileage_ERD.md#L605)에 맞춰 `eventId`는 추적에 쓴다. Mileage는 공통 `processed_event`를 쓰지 않는다. 동일 ID 재수신도 `rental_earn`에 대여 번호로 삽입을 시도하고 충돌 시 기존 행을 사용한다. `SELECT … FOR UPDATE`로 행을 잠근 채 최초 수신·사유, 정정 수신·판정 여부와 적립 여부를 확인한다. EV-RNT-02의 `feeRevision`은 EV-RNT-03의 중복 판정에 영향을 주지 않는다.
 
-- [F-MIL-06](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/mileage/Mileage_기능명세서.md#L635-L640)에 따라 최초 종료가 도난 전환이고 미적립일 때만 단말 반납 증빙에 따른 정정으로 한 번 다시 판정한다. 이미 적립했거나 관리자 처리·도난 신고였다면 정정 수신만 남긴다. 관리자 처리와 도난 신고 후의 정정은 잘못된 상류 입력을 재현한 사례다.
-- [D-RNT-102·133](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/rental/Rent_기능명세서.md)에 따라 도난 전환은 기한 경과 후로 둔다. 정정은 실제 잠금 시각과 Rental이 유예시간을 반영해 다시 계산한 `isLateReturn`을 사용한다. 시험용 잠금 시각은 대여 20분 후와 75분 후로 나누고, 예정 시각은 대여 60분 후로 둔다. 연체 사례는 유예시간도 지났다고 가정한다.
+- [F-MIL-06](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/mileage/Mileage_기능명세서.md#L635-L640)에 따라 최초 종료가 도난 전환이고 미적립일 때만 단말 반납 증빙에 따른 정정으로 한 번 다시 판정한다. 이미 적립했거나 관리자 처리·도난 신고였다면 정정 수신만 남긴다. 관리자 처리와 도난 신고 후의 정정은 잘못된 상류 입력을 재현한 사례다. [현재 Java 판정](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/services/mileage/src/main/java/com/moduta/mileage/application/earn/ProcessRideEndedEarn.java#L143-L174)은 처리 완료·지급 0·정상 반납 외 종료를 검사하지만 최초 사유를 도난 전환으로 직접 한정하지 않는다. 로컬 시험은 발행 계약을 적용하고 실제 연동에서 이 차이를 다시 확인한다.
+- [D-RNT-102·133](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/rental/Rent_기능명세서.md)에 따라 도난 전환은 기한 경과 후로 둔다. 정정은 실제 잠금 시각과 Rental이 유예시간을 반영해 다시 계산한 `isLateReturn`을 사용한다. 시험용 잠금 시각은 대여 20분 후와 75분 후로 나누고, 예정 시각은 대여 60분 후로 둔다. 연체 사례는 유예시간도 지났다고 가정한다.
 - 정정 선착 시 그 값으로 한 번 판정하고 늦은 최초 종료는 이력만 채운다. 미적립으로 끝난 판정도 저장한다. 같은 ID나 새 ID로 다시 온 정정으로 추가 적립하지 않는다.
 
 ### 지역 불일치의 처리 기준
 
-중앙 구독에서 토픽과 봉투의 지역 불일치는 재시도로 복구할 수 없는 계약 오류로 분류한다. [백엔드 공통 규격](https://github.com/MoDuTa/backend/blob/51fdc42d6476f05370844f58767e01a1aaa7f4c7/docs/백엔드_디렉터리_설계.md#L596-L602)과 실패 토픽 접미사를 적용한 **로컬 검증 가정**이다. 지역 서비스가 자기 지역 이외의 중앙 이벤트를 걸러내는 규칙과 구분한다. 실제 Mileage 처리기 도입 시 분류를 재확인한다.
+중앙 구독에서 토픽과 봉투의 지역 불일치는 재시도로 복구할 수 없는 계약 오류로 분류한다. [백엔드 공통 규격](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/docs/백엔드_디렉터리_설계.md#L596-L602)과 실패 토픽 접미사를 적용한 **로컬 검증 가정**이다. 지역 서비스가 자기 지역 이외의 중앙 이벤트를 걸러내는 규칙과 구분한다. 현재 Mileage 처리기는 봉투의 지자체를 확인하지만 토픽과 키를 직접 대조하지 않는다. 실제 서비스 연동 시 불일치 분류와 처리 주체를 재확인한다.
 
 원본과 같은 파티션 번호로 실패 토픽(DLT)에 키와 봉투를 전달한다. 별도 시험 관측자가 해당 ACK 위치에서 원문을 읽어 대조한다. 원본 그룹의 위치를 건너뛰지 않는다. 전송 실패 시 원본 위치를 유지한다. 전송 ACK 후 원본 커밋 전 중단 시 같은 그룹으로 재수신하므로 DLT에 중복될 수 있다. 처리 완료 후에만 원본의 다음 위치를 커밋한다. 관측자는 시험 전용이며 운영 앱에 DLT 읽기 권한을 부여하지 않는다.
 
 ## 통합 시험과 성공 기준
 
-계약·증빙 단위 시험 26건과 [통합 시나리오 22건](integration.py)을 실행한다. 기존 단위 19건과 통합 15건을 유지하고 각각 7건을 추가했다. [동시 처리 검사](races.py)는 통합 실행의 필수 조건이다. 별도 연결 세 개로 같은 이벤트의 중복과 최초·정정 경합에서 PostgreSQL의 `pg_blocking_pids`를 대조한다. 다른 대여는 앞선 커밋을 기다리지 않고 처리돼야 한다. 이 세 검사는 통합 건수에 다시 더하지 않는다.
+16차는 계약·증빙 단위 시험 26건과 [통합 시나리오 22건](integration.py)을 실행한다. 기존 단위 19건과 통합 15건을 유지하고 각각 7건을 추가했다. [동시 처리 검사](races.py)는 통합 실행의 필수 조건이다. 별도 연결 세 개로 같은 이벤트의 중복과 최초·정정 경합에서 PostgreSQL의 `pg_blocking_pids`를 대조한다. 다른 대여는 앞선 커밋을 기다리지 않고 처리돼야 한다. 이 세 검사는 통합 건수에 다시 더하지 않는다.
 
 | 시나리오 | 확인할 결과 |
 | --- | --- |
@@ -98,7 +104,7 @@ Docker Engine과 Docker Compose v2 이상, Bash, Python 3.11 이상이 필요하
 
 ## 결과 조회와 실패 대응
 
-스크립트가 출력하는 `Evidence directory`에 `report.json`, Kafka 버전과 검사 컨테이너 종료 코드를 남긴다. 터미널 요약의 위치는 순서대로 파티션, 수신 오프셋, 커밋 후 위치다. 위치 `-1001`은 이 클라이언트에서 유효한 커밋이 없다는 뜻이다.
+16차 스크립트가 출력하는 `Evidence directory`에 `report.json`, Kafka 버전과 검사 컨테이너 종료 코드를 남긴다. 터미널 요약의 위치는 순서대로 파티션, 수신 오프셋, 커밋 후 위치다. 위치 `-1001`은 이 클라이언트에서 유효한 커밋이 없다는 뜻이다.
 
 ```sh
 # REPORT에 실행 결과 파일의 절대 경로를 지정한다.
@@ -121,8 +127,8 @@ jq --arg id "$EVENT_ID" '.cases[] | select(.events[$id]) | {scenario, success, e
 
 ## 검증 범위와 교체 절차
 
-[백엔드 기준 커밋](https://github.com/MoDuTa/backend/tree/51fdc42d6476f05370844f58767e01a1aaa7f4c7)의 [공통 모듈](https://github.com/MoDuTa/backend/tree/51fdc42d6476f05370844f58767e01a1aaa7f4c7/common/event)과 테이블, 잠금·재시도·봉투 규칙을 대조했다. 지역 Rental의 발행 목록에는 아직 `ride-ended`가 없고 중앙 Mileage의 반납 소비도 미구현이다. 이 시험은 Python으로 반납·발행 처리·소비를 재현한다. 백엔드 저장소 인증이나 서비스 기동이 필요하지 않다.
+[백엔드 기준 커밋](https://github.com/MoDuTa/backend/tree/95d9b363132b30b1c6329e0fd5a0ac7d595951ec)의 [공통 모듈](https://github.com/MoDuTa/backend/tree/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/common/event)과 테이블, 잠금·재시도·봉투 규칙을 대조했다. 지역 Rental의 [발행 목록](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/services/rental-regional/src/main/resources/application.yaml#L9-L19)에는 아직 `ride-ended`가 없다. 중앙 Mileage에는 [수신 처리기](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/services/mileage/src/main/java/com/moduta/mileage/infra/event/consume/RideEndedHandler.java#L19-L57)가 추가됐다. 이 시험은 Python으로 반납·발행 처리·소비를 재현한다. 백엔드 저장소 인증이나 서비스 기동이 필요하지 않다.
 
-모의 적립은 정상 반납, 연체 여부와 최소 이용 시간 5분을 확인하고 증가 횟수만 센다. 모의 원장 1건은 한 대여의 업무 반영 1회를 뜻한다. 탈퇴하지 않은 회원, 운영 중인 지역, 지급 가능 예산과 한도를 가정한다. 실제 대여·반납별 지급액, 운영 이력, 예산, AI 산정, 회원 상태는 검증하지 않는다. 실제 서비스가 완성되면 발행 목록과 소비자 등록을 확인하고 모의 입력·소비를 실제 Rental 및 Mileage로 교체한다. 같은 ID와 업무 키로 Outbox, 브로커, 처리 기록과 실제 원장·잔액을 다시 대조한다.
+모의 적립은 정상 반납, 연체 여부와 최소 이용 시간 5분을 확인하고 증가 횟수만 센다. 시험에서는 반납분만 지급한다고 가정해 한 대여당 모의 원장 1건과 잔액 증가 1회를 확인한다. [실제 Mileage](https://github.com/MoDuTa/backend/blob/95d9b363132b30b1c6329e0fd5a0ac7d595951ec/services/mileage/src/main/java/com/moduta/mileage/application/earn/ProcessRideEndedEarn.java#L318-L344)는 대여·반납별로 원장을 따로 기록하고 합산 잔액을 한 번 늘린다. 탈퇴하지 않은 회원, 운영 중인 지역, 지급 가능 예산과 한도를 가정한다. 실제 대여·반납별 지급액, 운영 이력, 예산, AI 산정, 회원 상태는 검증하지 않는다. 실제 서비스가 완성되면 발행 목록과 소비자 등록을 확인하고 모의 입력·소비를 실제 Rental 및 Mileage로 교체한다. 같은 ID와 업무 키로 Outbox, 브로커, 처리 기록과 실제 원장·잔액을 다시 대조한다.
 
-[운영 시험 후보](../../terraform/modules/kafka/README.md)는 기존 4.3.2를 유지한다. 승인 후 버전 호환성, TLS와 SASL_SSL·SCRAM, 인증서, 토픽·그룹 ACL, 접근 경계와 내구성을 실환경에서 확인한다. 장시간 소비 중단·적체 해소와 브로커 재기동은 후속 WBS에서 검증한다.
+[운영 시험 후보](../../terraform/modules/kafka/README.md)는 기존 4.3.2를 유지한다. 승인 후 버전 호환성, TLS와 SASL_SSL·SCRAM, 인증서, 토픽·그룹 ACL, 접근 경계와 내구성을 실환경에서 확인한다. 장시간 중단 및 보존 기간을 넘긴 뒤의 원본 대조와 복원은 [로컬 장애 복구 시험](recovery.md)의 범위 밖이다.
