@@ -41,8 +41,18 @@ def seed():
                 INSERT INTO central_tenant.tenant
                 (tenant_id,tenant_name,official_code,south_latitude,west_longitude,
                  north_latitude,east_longitude,operation_status,deployment_status,master_issuance_status)
-                VALUES (%s,%s,%s,35,125,38,128,'ACTIVE','COMPLETED','ISSUED')
+                VALUES (%s,%s,%s,35,125,38,128,'REGISTERED','WAITING','NOT_ISSUED')
             """, (tenant, name, tenant.zfill(10)))
+            db.execute("""
+                INSERT INTO central_tenant.infrastructure_job
+                (job_id,tenant_id,job_type,status,requested_at,checked_at)
+                VALUES (%s,%s,'DEPLOY','COMPLETED',now(),now())
+            """, (tenant, tenant))
+            db.execute("""
+                UPDATE central_tenant.tenant SET current_deployment_job_id=tenant_id,
+                deployment_status='COMPLETED',master_issuance_status='ISSUED',operation_status='ACTIVE'
+                WHERE tenant_id=%s
+            """, (tenant,))
             db.execute("""
                 INSERT INTO central_account.tenant_followup
                 (tenant_id,applied_no,latest_no,is_ready_confirmed,service_opened_at)
@@ -136,9 +146,16 @@ if __name__ == "__main__":
     ready()
     seed()
     with sync_playwright() as pw:
-        api_checks(pw.request.new_context())
+        failed = False
+        try:
+            api_checks(pw.request.new_context())
+        except Exception as exc:
+            print("API failure:", str(exc) if isinstance(exc, RuntimeError) else type(exc).__name__)
+            failed = True
         browser = pw.chromium.launch()
         try:
             web_checks(browser)
         finally:
             browser.close()
+        if failed:
+            raise SystemExit(1)
