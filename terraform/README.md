@@ -62,7 +62,7 @@ model_s3 = {
 
 ### 이미지 발행 권한과 후속 GitOps 연동
 
-demo의 `github_ecr_publisher`는 기본 `null`이며 ECR 단독 구성에서는 역할을 만들지 않는다. EKS와 독립적으로 [demo 승인표](environments/demo/github-ecr-approvals/outputs.tf)를 코드 리뷰로 관리한다. 현재 승인표는 비어 있다. [발행 요청](modules/github-oidc-ecr/README.md#승인과-입력)은 해당 GitHub 저장소에 승인된 ECR 키의 일부 또는 전부만 지정할 수 있다. 같은 계정의 기존 공급자 ARN을 재사용하거나, 공급자가 없을 때만 명시적으로 한 개를 생성한다. 역할별 출력은 역할 ARN과 실제 요청한 ECR ARN으로 제한한다. [권한 회수](modules/github-oidc-ecr/README.md#권한-회수)와 ECR 삭제를 별도로 검토한다.
+demo의 `github_ecr_publisher`는 기본 `null`이며 ECR 단독 구성에서는 역할을 만들지 않는다. EKS와 독립적으로 [demo 승인표](environments/demo/github-ecr-approvals/outputs.tf)를 코드 리뷰로 관리한다. backend 중앙 12종과 서울·대전 공용 지역 7종, admin-web 1종을 분리한다. 중앙과 지역 Rental은 별도 키다. `prediction`은 backend 소유이며 AI 추론 서버는 제외한다. [승인표 및 정책 회귀 시험](environments/demo/tests/github-ecr-inventory.tftest.hcl)은 실제 승인 모듈의 출력과 역할별 정책 JSON을 대조한다. [발행 요청](modules/github-oidc-ecr/README.md#승인과-입력)은 해당 GitHub 저장소에 승인된 ECR 키의 일부 또는 전부만 지정할 수 있다. 같은 계정의 기존 공급자 ARN을 재사용하거나, 공급자가 없을 때만 명시적으로 한 개를 생성한다. 역할별 출력은 역할 ARN과 실제 요청한 ECR ARN으로 제한한다. [권한 회수](modules/github-oidc-ecr/README.md#권한-회수)와 ECR 삭제를 별도로 검토한다.
 
 | 주체 | 허용 범위와 배포 방식 |
 | --- | --- |
@@ -70,7 +70,7 @@ demo의 `github_ecr_publisher`는 기본 `null`이며 ECR 단독 구성에서는
 | GitHub Actions 모델 발행 | [모델별 객체 ARN](modules/s3/README.md#후속-최소-권한)에 조건부 쓰기를 사용한다. 모델만 변경하면 이미지 재빌드 없이 검증된 버전 경로만 변경·복원한다. |
 | AI 서비스 실행 | EKS Pod Identity로 서비스 계정별 읽기 역할을 연결한다. 허용된 모델의 manifest와 파일만 읽고 체크섬을 대조한다. |
 
-이미지 발행 역할은 GitHub 소유자·저장소 ID와 `main`을 확인한다. 서비스 발행 워크플로, 모델 발행·AI 읽기 역할 생성 및 연결, 애플리케이션 Kustomize와 Argo CD 동기화는 후속 작업이다. 기존 EKS 워커의 `AmazonEC2ContainerRegistryPullOnly`와 CNI 역할을 유지한다.
+이미지 발행 역할은 GitHub 소유자·저장소 ID와 `main`을 확인한다. 서비스 저장소별 워크플로의 발행 활성화, 모델 발행·AI 읽기 역할 생성 및 연결, Argo CD 실환경 동기화는 별도 승인이 필요하다. 기존 EKS 워커의 `AmazonEC2ContainerRegistryPullOnly`와 CNI 역할을 유지한다.
 
 ## 데이터 계층 활성화
 

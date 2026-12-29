@@ -94,8 +94,8 @@ AWS 사용 승인 후 [토픽 준비](../terraform/modules/kafka/README.md#서�
 
 ## 이미지·모델 저장소 구축과 발행 전
 
-- [x] **로컬 검사** — [발행 모듈](../terraform/modules/github-oidc-ecr/)과 demo에서 기본 비활성, 공급자 생성·재사용, 저장소별 main 신뢰와 발행 정책, 승인표 주입·교차 배정 거부, 부분 요청과 단계별 회수를 모의 검증했다.
-- [ ] **권한 승인** — 계정에 등록된 공급자와 관리 주체를 확인한다. GitHub 저장소별 ID·subject 설정과 main 보호를 다시 확인하고 서비스·인프라 담당자가 [승인표](../terraform/environments/demo/github-ecr-approvals/outputs.tf)를 발행 요청과 별도로 검토한다. 중앙과 지역 Rental을 구분하고 서울·대전이 지역 이미지를 공유하는지 대조한다.
+- [x] **로컬 검사** — [발행 모듈](../terraform/modules/github-oidc-ecr/)과 demo에서 기본 비활성, 공급자 생성·재사용, 저장소별 main 신뢰와 발행 정책, 승인표 주입·교차 배정 거부, 부분 요청과 단계별 회수를 모의 검증했다. [실제 승인표 검사](../terraform/environments/demo/tests/github-ecr-inventory.tftest.hcl)에서 backend 중앙 12종·지역 7종과 admin-web 단일 키, 중복·교집합 없음, 두 역할의 정책별 ARN과 양방향 회수를 확인했다.
+- [ ] **권한 승인** — 계정에 등록된 공급자와 관리 주체를 확인한다. GitHub 저장소별 ID·subject 설정과 main 보호를 다시 확인하고 서비스·인프라 담당자가 [승인표](../terraform/environments/demo/github-ecr-approvals/outputs.tf)를 발행 요청과 별도로 검토한다. 중앙과 지역 Rental을 구분하고 서울·대전이 지역 이미지를 공유하는지 대조한다. `prediction`은 backend에만 두고 AI 추론 역할은 제외한다. 서비스별 `ci/ecr-approval.json`과 실제 발행 요청, 역할 ARN, ECR 태그 불변 설정을 대조한 후 별도로 발행 활성화를 승인한다.
 - [ ] **실환경 확인** — [STS와 ECR 허용·거부 시험](../terraform/modules/github-oidc-ecr/README.md#승인-후-시험)을 수행한다. [회수 절차](../terraform/modules/github-oidc-ecr/README.md#권한-회수)에 따라 대상 요청을 축소하고 접근 거부를 확인한 후 승인표를 갱신한다. 다른 역할·공유 공급자·ECR이 유지되는지 확인한다.
 - [ ] **계정과 비용** — 사용 승인 후 서울 리전 demo의 서비스 지원, 계정 제한, 권한·할당량과 태그를 확인한다. 10GB ECR·100GB S3 Standard는 견적 기준이다. 이전 버전과 미완료 업로드, 검사·전송 비용을 확인한다.
 - [ ] **백엔드팀** — [ECR 서비스 키](../terraform/modules/ecr/)와 서울·대전의 공통 이미지 범위를 확정한다. 발행할 커밋 SHA, 저장소별 불변 태그와 실제 스캔 결과를 확인하고 롤백 digest와 멀티 아키텍처 참조를 보존한다.
