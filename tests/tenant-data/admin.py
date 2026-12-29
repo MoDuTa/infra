@@ -139,6 +139,9 @@ def cycles(engine, auth):
             result = dict(baseline=baseline, changed=changed, versions=versions, api=api,
                           priorLoggedOut=prior, browser=rows)
             print("RESULT " + json.dumps(result, ensure_ascii=False), flush=True)
+        except browser.HistoryError as exc:
+            print("HISTORY " + json.dumps([str(exc), exc.history], ensure_ascii=False), flush=True)
+            raise SystemExit(1) from None
         except Exception as exc:
             # Only exercise() emits a sanitized, stage-specific diagnostic.
             reason = str(exc) if phase == "browser" and type(exc) is ValueError else type(exc).__name__

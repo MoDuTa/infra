@@ -21,7 +21,11 @@ def reports():
     result = []
     for case, (_, tenant) in SCENARIOS.items():
         response = validate_api(tenant, 200, "private, no-store", payload(tenant))
-        result.append(_row(case, response, bfcache=False if case == "C" else None,
+        call = dict(screen="PASS", storage="PASS", persisted=False, requests=1, responses=1,
+                    results=[dict(index=1, status="PASS", api=response)], noRequest=None)
+        history = dict(back=call, direct=deepcopy(call),
+                       forward=dict(call, requests=0, responses=0, results=[], noRequest="HOME"))
+        result.append(_row(case, response, bfcache=False if case == "C" else None, history=history,
                            delivery="cancelled" if case == "D" else None))
     return result
 

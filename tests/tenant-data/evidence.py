@@ -54,6 +54,23 @@ def verify(report):
         validate_cycle(mode, i, row)
 
 
+def history_table(history):
+    lines = ["", "### C · 이동별 ownTenant 검사", "",
+             "| 구간 | 화면 | 저장소 | pageshow.persisted | 요청 | 응답 | 응답별 결과 | 미발생 사유 |",
+             "|---|---|---|---|---:|---:|---|---|"]
+    for step, label in (("back", "뒤로가기"), ("forward", "앞으로가기"), ("direct", "직접 진입")):
+        if step not in history:
+            lines.append(f"| {label} | 미실행 | 미실행 | — | — | — | — | — |")
+            continue
+        item = history[step]
+        checks = [f"#{entry['index']} {entry['status']} " + entry.get("api", entry.get("reason", ""))
+                  for entry in item["results"]]
+        lines.append(f"| {label} | {item['screen']} | {item['storage']} | {item['persisted']} | "
+                     f"{item['requests']} | {item['responses']} | {' / '.join(checks) or '—'} | "
+                     f"{item['noRequest'] or '—'} |")
+    return lines
+
+
 def markdown(report):
     mode = report["mode"]
     lines = [f"# {mode} · {report['project']}", "", f"Backend `{report['backend']}`"]
@@ -62,17 +79,20 @@ def markdown(report):
                   "## 4.3.1.3.6 화면과 응답 비교표", "",
                   "| ID | 이전 | 신규 | 역할 | 화면 | API | 기대 | 화면 결과 | 응답 결과 | 잔류 | 방식 | 판정 | 사유 |",
                   "|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
-        if report["cycles"]:
+        if report["cycles"] and report["error"] != "incomplete evidence":
             rows = report["cycles"][0]["browser"]
             for row in rows:
                 lines.append("| {id} | {previous} | {current} | {role} | {screen} | {api} | {expected} | "
                              "{actualScreen} | {actualApi} | {residue} | {method} | {status} | {reason} |".format(**row))
             lines += ["", f"BFCache 복귀 관측 {rows[2]['bfcache']} · 실제 지연 응답 {rows[3]['delivery']}"]
+            lines.extend(history_table(rows[2]["history"]))
         else:
             for case, (old, new) in browser.SCENARIOS.items():
                 lines.append(f"| {case} | {old} | {new} | TENANT_GENERAL | {browser.DETAIL} | ownTenant | "
                              f"{new} 상세만 표시 | 미확인 | 미확인 | 미확인 | REAL | 미완료 | "
                              f"{report['error'] or '증빙 누락'} |")
+            if "historyFailure" in report:
+                lines.extend(history_table(report["historyFailure"]))
     lines += ["", "## 4.3.1.3.7 합성 데이터 초기화", "",
               f"실행 명령 `TENANT_DATA_ENV=local-test tests/tenant-data/run.sh --{mode}` (소스 경로 설정 후)", "",
               ("관리자 계정과 지자체를 기존 인증 seed로 생성한 뒤 지역별 이름과 코드를 부여한다."

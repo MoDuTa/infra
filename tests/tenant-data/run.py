@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 
 import build
+from browser import HistoryError
 import station
 from evidence import save, validate_cycle
 from fixtures import AUTH, BACKEND, WEB, require
@@ -42,6 +43,8 @@ def admin_cycle(process, index):
         for line in process.stdout:
             if line.startswith("RESULT "):
                 return json.loads(line[7:])
+            if line.startswith("HISTORY "):
+                raise HistoryError(*json.loads(line[8:]))
             if line.startswith("ERROR "):
                 raise ValueError(line.strip()[:140])
         raise RuntimeError("browser probe exited without evidence")
@@ -100,6 +103,8 @@ def main(mode):
                       cycles=[], cleaned=False, error=None)
         try:
             rehearse(lab, report)
+        except HistoryError as exc:
+            report.update(error=str(exc), historyFailure=exc.history)
         except BaseException as exc:
             report["error"] = (str(exc) if type(exc) in (RuntimeError, ValueError, TimeoutError)
                                else type(exc).__name__)
