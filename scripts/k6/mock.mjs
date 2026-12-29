@@ -37,6 +37,8 @@ export function mock(mode='normal') {
     const row = {...coords,stationId:city.stationId,stationName:city.q+' 시험소',
       tenantId:city.tenant,tenantName:city.tenant==='001'?'서울':'대전',tenantGuide:'NORMAL',
       returnAllowed:true,status:'OPERATING',inventory};
+    if (mode==='swappedName') row.tenantName=city.tenant==='001'?'대전':'서울';
+    if (mode==='wrongGuide') row.tenantGuide='SUSPENDED_RETURN_ONLY';
     if (mode==='paused' || mode==='badReturn') {
       row.status='PAUSED';
       row.returnAllowed=mode==='badReturn';
@@ -45,7 +47,7 @@ export function mock(mode='normal') {
     if (detail) return send(200,{data:{...row,address:'합성 주소',rackCount:mode==='badRack'?0:10,
       hasReturnStation:true,operatingHours:null,closedDays:null}});
     const cluster = map && ['clusters','badCluster'].includes(mode);
-    const page = {nextCursor:null,size:500,tenantGuide:'NORMAL',hasReturnStation:true,
+    const page = {nextCursor:null,size:500,tenantGuide:row.tenantGuide,hasReturnStation:true,
       ...(map?{mode:cluster?'CLUSTERS':'POINTS'}:{hasMore:false})};
     if (cluster && mode!=='badCluster') page.size=400;
     if (search && mode==='badSize') page.size=400;

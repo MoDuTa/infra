@@ -1,0 +1,31 @@
+name: Station Compose verification
+on:
+  pull_request:
+    paths:
+      - 'tests/integration/**'
+      - 'scripts/k6/checks.mjs'
+      - 'scripts/k6/config.mjs'
+      - 'scripts/k6/mock.mjs'
+      - 'scripts/k6/seoul.json'
+      - 'scripts/k6/daejeon.json'
+      - 'scripts/kafka-outbox/compose.yaml'
+      - '.github/workflows/station-compose.yml'
+permissions:
+  contents: read
+jobs:
+  station:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node tests/integration/verify.mjs
+      - name: Run Station on both tenants
+        env:
+          BACKEND_REF: 42cf875320f249d9c3bf247b041dfbb6ad592545
+        run: |
+          export BACKEND_REPO="$RUNNER_TEMP/backend"
+          git init -q "$BACKEND_REPO"
+          git -C "$BACKEND_REPO" fetch --depth=1 https://github.com/MoDuTa/backend.git "$BACKEND_REF"
+          bash tests/integration/run.sh
