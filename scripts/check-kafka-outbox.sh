@@ -2,13 +2,25 @@
 # Use only a local Docker daemon and an isolated, disposable Compose project.
 set -euo pipefail
 cd "$(dirname "$0")/kafka-outbox"
-case "${1:-}" in
-  ""|--unit) ;;
-  *) echo "usage: $0 [--unit]" >&2; exit 2 ;;
-esac
 [[ $# -le 1 ]] || exit 2
-python3 -B -m unittest discover -s tests -v
-if [[ ${1:-} == --unit ]]; then exit 0; fi
+case "${1:-}" in
+  --all)
+    "$PWD/../check-kafka-outbox.sh" --legacy
+    exec "$PWD/../check-kafka-outbox.sh" --recovery
+    ;;
+  ""|--legacy) python3 -B -m unittest discover -s tests -p 'test_contract.py' -v
+              python3 -B -m unittest discover -s tests -p 'test_summary.py' -v ;;
+  --unit) exec python3 -B -m unittest discover -s tests -v ;;
+  --consumer|--broker|--recovery)
+    mode=${1#--}
+    if [[ $mode == recovery ]]; then mode=all; fi
+    python3 -B -m unittest discover -s tests -p 'test_recovery*.py' -v
+    python3 -B -m unittest discover -s tests -p 'test_lab.py' -v
+    sha=${KAFKA_TEST_SHA:-$(git rev-parse HEAD)}
+    exec python3 -B lab.py "$mode" "$sha"
+    ;;
+  *) echo "usage: $0 [--unit|--legacy|--consumer|--broker|--recovery|--all]" >&2; exit 2 ;;
+esac
 
 docker compose version
 endpoint=${DOCKER_HOST:-$(docker context inspect --format '{{.Endpoints.docker.Host}}')}

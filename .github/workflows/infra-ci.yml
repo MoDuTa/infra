@@ -170,4 +170,4 @@ jobs:
         run: |
           bash -n scripts/check-kafka-outbox.sh
           shellcheck scripts/check-kafka-outbox.sh
-          ./scripts/check-kafka-outbox.sh
+          ./scripts/check-kafka-outbox.sh --all
