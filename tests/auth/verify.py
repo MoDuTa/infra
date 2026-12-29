@@ -83,11 +83,14 @@ def login(page, tenant):
     with page.expect_response(WEB + "/internal/admin/login") as result:
         page.get_by_role("button", name="로그인", exact=True).click()
     status(result.value, 200, "web login")
-    profile = result.value.json()
-    assert profile["tenantId"] == tenant and profile["roleCode"] == "TENANT_GENERAL"
-    assert profile["sessionType"] == "NORMAL"
-    expect(page.get_by_text("지자체 " + tenant, exact=True).first).to_be_visible(timeout=20000)
-    return profile
+    # The login form navigates immediately. Check the rendered workspace and
+    # public context identifier like admin-web's workspaceLogin helper.
+    expect(page.get_by_role("link", name=f"모두타 지자체 {tenant} 운영 홈")).to_be_visible(timeout=20000)
+    prefix = "moduta-admin-s-"
+    contexts = [cookie["name"][len(prefix):] for cookie in page.context.cookies(WEB)
+                if cookie["httpOnly"] and cookie["name"].startswith(prefix)]
+    assert len(contexts) == 1
+    return {"context": contexts[0], "tenantId": tenant}
 
 
 def session(page, profile, expected):
@@ -96,7 +99,11 @@ def session(page, profile, expected):
                                  data={"context": profile["context"]})
     status(response, expected, "web session")
     if expected == 200:
-        assert response.json()["tenantId"] == profile["tenantId"]
+        data = response.json()
+        assert data["tenantId"] == profile["tenantId"]
+        assert data["roleCode"] == "TENANT_GENERAL" and data["sessionType"] == "NORMAL"
+    elif expected == 409:
+        assert response.json()["code"] == "ADMIN_CONTEXT"
 
 
 def logout(page):
@@ -123,7 +130,8 @@ def web_checks(browser):
     switched = login(second, "002")
     session(second, switched, 200)
     expect(second.locator("body")).not_to_contain_text("지자체 001")
-    session(second, current, 401)
+    session(second, current, 409)
+    session(second, switched, 200)
     print("REAL INT-005 OK")
 
 
