@@ -72,6 +72,20 @@ class Probe:
         self.trace(event)["outbox"].append(state)
         return state
 
+    def observe_failure(self, event, result, publication):
+        # RETURNING alone is not proof of commit. Read the row from a second session.
+        state = self.snapshot(self.other, event)
+        eid, count = str(result["event_id"]), result["attempt_count"]
+        check(eid == event["eventId"] and count == state["attempts"]
+              and result["status"] == state["status"]
+              and result["next_attempt_at"] == state["next_attempt_at"],
+              f"uncommitted or mismatched failure {eid} attempt={count}")
+        state["failure"] = dict(eventId=eid, attempt=count, failed_at=result["failed_at"])
+        trace = self.trace(event)
+        trace["publish"].append(publication)
+        trace["outbox"].append(state)
+        return state
+
     def save(self, event, *, following=None):
         store.prepare(self.db, event)
         with self.db.transaction():
@@ -422,13 +436,12 @@ class Probe:
             except KafkaException as exc:
                 error = exc.args[0]
                 check(error.code() == KafkaError._MSG_TIMED_OUT, "unexpected delivery failure")
-                self.trace(event)["publish"].append({"failure": error.name()})
-                store.failed(self.db, row, temporary=True)
+                result = store.failed(self.db, row, temporary=True)
                 # PostgreSQL now() stays fixed during this transaction.
                 check(store.claim(self.db, "001") is None, "delayed predecessor bypassed")
             else:
                 raise AssertionError("unexpected broker acknowledgement")
-        after = self.observe(event)
+        after = self.observe_failure(event, result, dict(failure=error.name()))
         check(after["status"] == "PENDING" and not after["sent_at"] and after["attempts"] == 1
               and after["next_attempt_at"], "temporary failure marked sent")
         def due():
@@ -461,11 +474,10 @@ class Probe:
                     error = exc.args[0]
                     expected = KafkaError._MSG_TIMED_OUT if temporary else KafkaError.MSG_SIZE_TOO_LARGE
                     check(error.code() == expected, "unexpected exhausted delivery failure")
-                    self.trace(event)["publish"].append({"failure": error.name()})
-                    store.failed(self.db, row, temporary=error.code() == KafkaError._MSG_TIMED_OUT)
+                    result = store.failed(self.db, row, temporary=error.code() == KafkaError._MSG_TIMED_OUT)
                 else:
                     raise AssertionError("expected failed delivery at retry boundary")
-            state = self.observe(event)
+            state = self.observe_failure(event, result, dict(failure=error.name()))
             self.trace(event)["injectedAttempts"] = row["attempt_count"]
             check(state["attempts"] == 11 and not state["sent_at"], "incorrect attempt count")
             if temporary:

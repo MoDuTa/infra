@@ -139,15 +139,24 @@ def sent(db, row):
 
 
 def failed(db, row, *, temporary):
+    """Return the DB scheduling instant. The caller must confirm the commit."""
+    if db.info.transaction_status != TransactionStatus.INTRANS:
+        raise RuntimeError("publication failure requires an active transaction")
     attempt = row["attempt_count"] + 1
     terminal = attempt > 10 and not temporary
     delay = (1, 5, 30, 300)[min(attempt - 1, 3)]
-    db.execute("""
-        UPDATE outbox_event SET attempt_count=%s, status=%s,
-            next_attempt_at=clock_timestamp()+make_interval(secs => %s)
-        WHERE event_id=%s
+    result = db.execute("""
+        WITH failure AS MATERIALIZED (SELECT clock_timestamp() AS failed_at)
+        UPDATE outbox_event AS o SET attempt_count=%s, status=%s,
+            next_attempt_at=f.failed_at+make_interval(secs => %s)
+        FROM failure AS f
+        WHERE o.event_id=%s AND o.attempt_count=%s AND o.status='PENDING'
+        RETURNING o.event_id, o.attempt_count, o.status, f.failed_at, o.next_attempt_at
     """, (attempt, "FAILED" if terminal else "PENDING",
-          None if terminal else delay, row["event_id"]))
+          None if terminal else delay, row["event_id"], row["attempt_count"])).fetchone()
+    if not result or result["event_id"] != row["event_id"] or result["attempt_count"] != attempt:
+        raise ValueError("wrong Outbox failure candidate")
+    return result
 
 
 def consume(db, topic, key, event):

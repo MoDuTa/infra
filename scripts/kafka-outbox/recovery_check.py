@@ -8,7 +8,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from contract import TENANTS, business_key, topic_for, validate
-from evidence import (EMPTY, GROUP, NO_CREDIT, UNSET, decision_state, number, position,
+from evidence import (EMPTY, GROUP, NO_CREDIT, UNSET, decision_state, instant, number, outbox_time, position,
                       require, same)
 
 PARTITIONS = {(topic_for(t), p) for t in TENANTS for p in range(3)}
@@ -100,7 +100,7 @@ def states(trace, first):
         "before-sent": ["rolled-back", "timeout", "committed"],
     }.get(role, ["committed"])
     rows, publications = trace["outbox"], trace["publish"]
-    require(len(rows) == len(publications)+1 == len(expected)+1, "missing publication attempt")
+    require(len(rows) == len(publications)+1 == len(expected)+1, f"{eid} missing publication attempt")
     initial = key == first["rentalId"] and eid == first["eventId"]
     if initial:
         require(same(trace["beforeCommit"], dict(writer=rows[0], observer=EMPTY)), "dirty read")
@@ -112,21 +112,14 @@ def states(trace, first):
                 tenantId=tenant, messageKey=key, matched=True,
                 firstEndedAt=first["event"]["payload"]["endedAt"], endedAt=event["payload"]["endedAt"],
                 role="initial" if initial else "following")
-    count, delivered = 0, []
+    count, delivered, previous = 0, [], None
     for i, row in enumerate(rows):
         sent = i == len(expected)
         require(same(row["link"], link) and same(row["attempts"], count)
                 and row["ended"] is True and same(row["events"], 1) and same(row["history"], 1)
-                and row["status"] == ("SENT" if sent else "PENDING"), "broken Outbox history")
-        timestamp, absent = ("sent_at", "next_attempt_at") if sent else ("next_attempt_at", "sent_at")
-        require(row[absent] is None and datetime.fromisoformat(row[timestamp]).tzinfo, "bad retry time")
-        if i:
-            delay = (datetime.fromisoformat(row[timestamp]) -
-                     datetime.fromisoformat(rows[i-1]["next_attempt_at"])).total_seconds()
-            if expected[i-1] == "rolled-back":
-                require(delay == 0, "rollback changed next attempt")
-            else:
-                require(delay >= (0 if sent else (1, 5)[count-1]), "retry before due time")
+                and row["status"] == ("SENT" if sent else "PENDING"),
+                f"{eid} attempt={count} broken Outbox history")
+        previous = outbox_time(row, eid, previous)
         if sent:
             break
         action, attempt = expected[i], publications[i]
@@ -368,6 +361,15 @@ def markdown(report):
         results = " → ".join(a.get("failure") or "ACK/"+a["transaction"] for a in e["publish"])
         credited = sum(r["decision"] == "credited" for r in e["receipts"])
         lines.append(f'| {e["tenantId"]} | {eid} | {status} | {results} | {len(e["receipts"])} | {credited} |')
+    if report["mode"] != "consumer":
+        lines += ["", "## DB 재시도 예약", "",
+                  "| eventId | 실패 회차 | 실패 시각 | 다음 예약 | 간격 |", "|---|---|---|---|---|"]
+        for eid, event in report["events"].items():
+            for row in event["outbox"]:
+                if "failure" in row:
+                    start, end = row["failure"]["failed_at"], row["next_attempt_at"]
+                    gap = instant(end, eid) - instant(start, eid)
+                    lines.append(f'| {eid} | {row["attempts"]} | {start} | {end} | {gap.total_seconds():g}초 |')
     lines += ["", "## 지역별 업무 결과", "",
               "| 지역 | 이벤트 | 물리 발행 | 수신 | 예상 | 적립 | 유실 | 중복 | 대기 | 재발행 | 미발행 | 최종 Lag |",
               "|---|---|---|---|---|---|---|---|---|---|---|---|"]

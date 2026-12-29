@@ -120,6 +120,7 @@ jq --arg id "$EVENT_ID" '.cases[] | select(.events[$id]) | {scenario, success, e
 - 처리 완료 오프셋은 해당 파티션의 `offset + 1`과 정확히 같아야 한다. commit-gap은 먼저 위치 유지, 같은 위치 재수신, 추가 적립 없이 최종 커밋을 대조한다. wrong-region은 전송 실패·DLT 중복 ACK와 읽기 결과, 같은 파티션 후속 정상 처리 및 로그 끝 도달까지 검사한다.
 - `startup`의 low·high·committed·observed, 재시작 시 `resumed`를 확인한다. 빈 파티션은 최초 EOF 위치로 대조한다.
 - `events[eventId]`에서 `outbox`의 상태·횟수와 `publish`의 ACK·실패 기록을 구분한다. ACK 후 롤백된 시도는 DB 횟수에 남지 않는다. 소비자에 직접 주입한 시험 메시지에는 Outbox 기록이 없다.
+- 실패한 회차는 별도 세션에서 커밋을 확인한 뒤 `failure.failed_at`에 PostgreSQL의 실패 처리 시각을 남긴다. [예약 간격 검증](recovery.md#발행-재시도-대조표)은 같은 회차의 `next_attempt_at`과 비교한다. 재시도 한도에 도달한 일시적 오류는 300초 뒤로 예약하고, 영구 실패(`FAILED`)와 성공(`SENT`)은 다음 예약이 없다.
 - `receipts`의 위치·이벤트 ID·키, `committedBefore`·`afterDbOffset`·`committedAfter`, DB 전후 원장과 잔액, `decision`을 대조한다. `consumed`는 재수신을 포함하며 `applied`는 해당 이벤트로 증가한 원장 건수다.
 - 이미지·패키지 실패 시 Docker 연결과 버전, 여유 공간, 레지스트리 연결 및 고정 해시를 확인한다. 인증이나 해시 검사를 끄지 않는다.
 - 연결 시간 초과 시 로컬 엔진 메모리와 브로커 기동을 확인한다. 실행 중 다른 터미널에서 출력된 프로젝트 이름으로 `docker compose -p "$PROJECT" -f scripts/kafka-outbox/compose.yaml logs db kafka`를 조회할 수 있다. 실패한 시나리오는 표준 오류와 부분 JSON에서 확인한다. 기동 실패로 JSON이 없을 때도 검사 실패다.

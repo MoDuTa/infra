@@ -184,9 +184,8 @@ class Drill(Probe):
             require(store.envelope(row) == event, "wrong Outbox candidate")
             ack = broker.send(self.writer, row["topic"], row["message_key"], event, partition=1)
             self.track(ack)
-            self.trace(event)["publish"].append(dict(observed=ack, failure="response-lost"))
-            store.failed(self.db, row, temporary=True)
-        self.observe(event)
+            result = store.failed(self.db, row, temporary=True)
+        self.observe_failure(event, result, dict(observed=ack, failure="response-lost"))
 
         # The other relay receives the ACK and crashes before updating SENT.
         event = sample("002")
@@ -220,6 +219,7 @@ class Drill(Probe):
                     raise ConnectionError("waiting for both Outbox rows to become eligible")
 
         broker.ready(wait_for_both, 8)
+        failures = []
         # One transaction fixes PostgreSQL now() while we visit the two distinct due rows.
         with self.db.transaction():
             for _ in range(2):
@@ -234,14 +234,13 @@ class Drill(Probe):
                 except KafkaException as exc:
                     error = exc.args[0]
                     require(error.code() == KafkaError._MSG_TIMED_OUT, "unexpected failure")
-                    trace["publish"].append(dict(failure=error.name()))
-                    store.failed(self.db, row, temporary=True)
+                    result = store.failed(self.db, row, temporary=True)
+                    failures.append((event, result, dict(failure=error.name())))
                 else:
                     raise AssertionError("unexpected ACK while broker stopped")
             require(store.claim(self.db, tenant) is None, "retry delay bypassed")
-        for trace in self.events.values():
-            if trace["tenantId"] == tenant and trace["outbox"][-1]["status"] == "PENDING":
-                self.observe(trace["event"])
+        for event, result, publication in failures:
+            self.observe_failure(event, result, publication)
 
     def retry(self):
         for tenant in TENANTS:

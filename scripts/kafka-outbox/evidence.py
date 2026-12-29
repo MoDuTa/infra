@@ -1,6 +1,7 @@
 """Offline checks for observed SQL changes, ACKs and consumer transactions."""
 
-from datetime import datetime
+import re
+from datetime import datetime, timedelta, timezone
 
 from contract import eligible, topic_for, validate
 
@@ -36,6 +37,49 @@ def position(row):
     require(number(row["partition"]) and row["partition"] < 3 and number(row["offset"]),
             "invalid Kafka position")
     return row["topic"], row["partition"], row["offset"]
+
+
+def instant(value, context):
+    """Parse report timestamps without truncating sub-microsecond input or guessing a zone."""
+    require(isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?"
+        r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])", value), f"{context} invalid timestamp")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        raise ValueError(f"{context} invalid timestamp") from None
+
+
+def outbox_time(row, eid, previous):
+    """Check a validated state transition. Only the current failure sets its retry delay."""
+    status, count = row["status"], row["attempts"]
+    context = f"{eid} attempt={count}"
+    if status == "SENT" or count == 0:
+        require("failure" not in row, f"{context} unexpected failure")
+        if status == "SENT":
+            require(row["next_attempt_at"] is None and
+                    instant(row.get("sent_at"), context) >= previous, f"{context} sent before due")
+            return None
+        due = instant(row.get("next_attempt_at"), context)
+        require(row["sent_at"] is None and (previous is None or previous == due),
+                f"{context} rollback changed next attempt")
+        return due
+
+    delay = (1, 5, 30, 300)[min(count - 1, 3)]
+    context += f" expected={delay}s" if status == "PENDING" else " expected=terminal"
+    failure = row.get("failure")
+    require(isinstance(failure, dict) and failure.get("eventId") == eid
+            and same(failure.get("attempt"), count) and row["sent_at"] is None,
+            f"{context} missing or mismatched failure")
+    failed = instant(failure.get("failed_at"), f"{context} failed_at")
+    require(failed > previous, f"{context} failure not after previous due time")
+    if status == "FAILED":
+        require(row["next_attempt_at"] is None, f"{context} terminal retry scheduled")
+        return None
+    due = instant(row.get("next_attempt_at"), f"{context} next_attempt_at")
+    actual = due - failed
+    require(actual == timedelta(seconds=delay), f"{context} actual={actual.total_seconds():.15g}s")
+    return due
 
 
 def outbox(trace, first, name, index):
@@ -78,15 +122,12 @@ def outbox(trace, first, name, index):
     elif name == "duplicate-event" or (name in ("late-theft-correction", "repeated-correction") and index == 1):
         publications.append("duplicate-injection")
     require(len(states) == len(expected) and len(attempts) == len(publications), "incomplete Outbox")
+    previous = None
     for row, (status, count) in zip(states, expected):
         require(same(row["link"], link) and row["ended"] is True and same(row["history"], 1)
                 and same(row["events"], 1) and row["status"] == status and same(row["attempts"], count),
                 "broken rental link or state")
-        for key, present in (("sent_at", status == "SENT"), ("next_attempt_at", status == "PENDING")):
-            if present:
-                require(datetime.fromisoformat(row[key]).tzinfo is not None, "invalid Outbox time")
-            else:
-                require(row[key] is None, "unexpected Outbox time")
+        previous = outbox_time(row, trace["eventId"], previous)
     for row, action in zip(attempts, publications):
         if action in ("rolled-back", "committed"):
             require(set(row) == {"ack", "statusAtAck", "transaction"} and row["statusAtAck"] == "PENDING"
