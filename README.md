@@ -25,6 +25,8 @@
 
 Python 3.11 이상과 Docker Compose v2 이상을 준비하고 저장소 루트에서 `./scripts/check-kafka-outbox.sh --all`을 실행하면 [반납 이벤트와 Outbox 연동](scripts/kafka-outbox/README.md) 및 [소비 지연과 브로커 장애 복구](scripts/kafka-outbox/recovery.md)를 CI와 같은 순서로 검사합니다. Docker 없이 단위 시험만 실행하려면 `--unit`을 사용합니다.
 
+[관리자 전환과 시험 데이터 초기화](tests/tenant-data/README.md)에서는 같은 브라우저로 서울·대전 업무 화면과 응답을 대조합니다. 관리자와 Station 시험은 각각 전용 환경에서 데이터를 세 번 복원합니다. Docker 없이 판정 기준만 검사하려면 `tests/tenant-data/run.sh --unit`을 실행합니다.
+
 [Terraform 로컬 검사](terraform/README.md#로컬-검사)는 저장소 루트에서 `./scripts/check-terraform.sh`로 실행합니다. [Controller 및 Ingress 검사](kubernetes/controller/README.md)는 도구를 준비하고 `ALB_SCHEMA_DIR`에 로컬 스키마 경로를 지정한 뒤 `./scripts/check-alb.sh`로 실행합니다. [GitOps 검사 준비](argocd/README.md#로컬-검사)를 마친 뒤 `./scripts/check-gitops.sh`로 전체 서비스의 변경 범위와 복구 절차를 검사합니다. 관리자 웹 차트의 문법과 렌더링은 아래 명령으로 검사합니다. 이 검사들은 AWS 계정이나 Kubernetes 클러스터에 접속하지 않습니다.
 
 ```sh

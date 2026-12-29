@@ -1,0 +1,68 @@
+name: Tenant data validation
+on:
+  pull_request:
+    paths:
+      - 'tests/tenant-data/**'
+      - 'tests/auth/**'
+      - 'tests/integration/**'
+      - 'scripts/kafka-outbox/compose.yaml'
+      - 'scripts/k6/**'
+      - '.github/workflows/tenant-data-validation.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Tenant data / Regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: tests/tenant-data/run.sh --unit
+
+  rehearsal:
+    needs: unit
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [station, admin]
+    name: Tenant data / ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      SUITE: ${{ matrix.suite }}
+      TENANT_DATA_ENV: local-test
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch reviewed public service revisions
+        run: |
+          for repo in backend admin-web; do
+            if [[ "$repo" == admin-web && "$SUITE" == station ]]; then continue; fi
+            ref=$(python3 -B -c 'import sys; sys.path.insert(0, "tests/tenant-data"); import fixtures; print(fixtures.BACKEND if sys.argv[1]=="backend" else fixtures.WEB)' "$repo")
+            git init -q "$RUNNER_TEMP/$repo"
+            git -C "$RUNNER_TEMP/$repo" fetch --no-tags --depth=1 "https://github.com/MoDuTa/$repo.git" "$ref"
+          done
+      - name: Exercise real services and three resets
+        run: |
+          export BACKEND_REPO="$RUNNER_TEMP/backend" WEB_REPO="$RUNNER_TEMP/admin-web"
+          export TMPDIR="$RUNNER_TEMP/tenant-data"
+          mkdir "$TMPDIR"
+          tests/tenant-data/run.sh "--$SUITE"
+          python3 -B tests/tenant-data/evidence.py "$TMPDIR"/tenant-evidence-*/report.json
+      - name: Publish the measured comparison
+        if: always()
+        run: |
+          shopt -s nullglob
+          tables=("$RUNNER_TEMP"/tenant-data/tenant-evidence-*/summary.md)
+          if (( ${#tables[@]} == 1 )); then
+            cat "${tables[0]}" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No complete evidence. Check the setup and cleanup steps." >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
