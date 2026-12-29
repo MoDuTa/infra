@@ -147,6 +147,7 @@ MoDuTa/infra/
 | `.github/workflows/` | PR 규칙, Terraform·ALB·GitOps·Kafka 검증과 조건부 Helm 검사를 실행합니다. |
 | `scripts/` | [Terraform](../scripts/check-terraform.sh), [Controller와 Ingress](../scripts/check-alb.sh), [렌더링 비교와 복구 회귀](../scripts/check-gitops.sh)를 각각 검증합니다. |
 | [scripts/kafka-outbox/](../scripts/kafka-outbox/README.md) | 반납 이벤트와 Outbox 연동(WBS 4.3.1.3.3), [소비 지연 및 브로커 복구 시험](../scripts/kafka-outbox/recovery.md)(4.3.1.3.4·4.3.1.3.5)을 관리합니다. [실행 스크립트](../scripts/check-kafka-outbox.sh)는 로컬과 CI에서 공통으로 사용합니다. |
+| [tests/tenant-data/](../tests/tenant-data/README.md) | 기존 Station과 관리자 인증 환경을 재사용해 업무 데이터 잔류와 전용 시험 데이터 복원을 검사합니다. 관련 경로를 변경한 PR에서 `Tenant data validation`이 실행됩니다. |
 | `docs/` | 설계 기준, 검증 결과, 배포·복구 절차를 기록합니다. [v2 구성안](infra-v2.md)과 [기존 배포 초안](deployment.md)은 변경 이력 참고용입니다. |
 
 서비스 저장소는 보호된 main에서 전체 SHA로 이미지를 빌드하고 승인된 대상만 발행합니다. 실제 발행과 모델 S3 업로드는 대기 중입니다. 변경할 이미지 태그나 모델 경로만 PR에 담습니다. 모델만 교체할 때는 이미지를 다시 빌드하지 않습니다. [배포 승인과 동기화 흐름](../README.md#서버와-ai-모델-배포)을 따릅니다.
