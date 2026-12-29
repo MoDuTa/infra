@@ -29,8 +29,17 @@
 
 - 공개 접근 차단 4개를 모두 켜고 `BucketOwnerEnforced`로 ACL을 비활성화한다. 웹사이트 호스팅과 교차 계정 허용 정책을 구성하지 않는다.
 - [HTTPS 전용 정책](https://docs.aws.amazon.com/AmazonS3/latest/userguide/example-bucket-policies.html)은 버킷과 모든 객체에서 `aws:SecureTransport = false`인 요청을 거부한다. `Principal = "*"`와 `s3:*`는 이 명시적 거부에만 사용한다. 별도의 읽기·쓰기 허용은 없다.
-- 기본 암호화는 SSE-S3(AES256)다. 별도 KMS 키를 만들지 않는다. 객체는 향후 발행 단계에서 S3 Standard를 사용한다. [버전 관리](https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html)는 최초 활성화 후 전파를 위해 쓰기 전 15분 대기를 권장한다.
+- 기본 암호화는 SSE-S3(AES256)다. sandbox와 demo 모두 단일 규칙으로 고객 제공 키(SSE-C)를 차단하고 버킷 키를 비활성화한다(`blocked_encryption_types = ["SSE-C"]`, `bucket_key_enabled = false`). 별도 KMS 키를 만들지 않는다.
+- 객체는 향후 발행 단계에서 S3 Standard를 사용한다. [버전 관리](https://docs.aws.amazon.com/AmazonS3/latest/userguide/versioning-workflows.html)는 최초 활성화 후 전파를 위해 쓰기 전 15분 대기를 권장한다.
 - 버전 관리는 같은 키의 덮어쓰기를 허용하면서 이전 내용을 보존한다. 현재·이전 버전 모두 자동 만료 정책이 없다. 100GB는 신청 견적 기준이며 저장 한도는 아니다. 이전 버전, 미완료 업로드, 요청과 전송량도 비용에 반영될 수 있다. [미완료 업로드 정리](https://docs.aws.amazon.com/AmazonS3/latest/userguide/mpu-abort-incomplete-mpu-lifecycle-config.html)는 최대 업로드·재시도 시간을 검토한 후에만 켠다.
+
+### 암호화 설정 변경 시 보존 검증
+
+AWS 작업 승인 후 기존 AI 모델 전용 버킷만 검증한다. 이관 원본(`migration-s3`)과 Terraform 원격 상태 버킷은 제외한다.
+
+1. **적용 전 리소스 확인** — `terraform plan`에서 기존 버킷 이름·ARN·리소스 주소와 버전 관리 설정이 유지되는지 확인한다. 버킷 교체·삭제, IAM·접근 권한 변경 등 암호화 설정 외에 예상하지 못한 변경이 있으면 적용을 중단하고 재검토한다. 계획에는 Terraform이 관리하는 리소스와 설정 변경만 나타난다. 이 모듈은 개별 모델 객체를 관리하지 않으므로 계획만으로 파일 보존을 확인할 수 없다.
+2. **적용 전후 버전 수집** — 적용 전에 승인된 모델 prefix별로 [ListObjectVersions](https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html)의 모든 페이지를 수집하고, 적용 후 같은 버킷과 prefix에서 다시 수집한다. 조회 실패나 페이지 누락이 있으면 증빙으로 인정하지 않고 적용 또는 후속 작업을 보류한다.
+3. **적용 후 대조** — 최신·이전 버전을 포함해 적용 전의 모든 `(Key, VersionId)` 쌍이 적용 후에도 있어야 한다. 새 버전 추가는 허용하되 총개수가 늘어도 기존 쌍이 하나라도 빠지면 검증 실패로 처리하고 후속 작업을 보류한다. 삭제 마커는 객체 버전과 구분하고, 예상하지 못한 삭제 마커나 최신 객체의 접근 상태 변화는 별도로 확인한다.
 
 ## 발행과 복원 설계
 

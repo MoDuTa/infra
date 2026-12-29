@@ -46,6 +46,21 @@ run "private_versioned_model_bucket" {
   }
 }
 
+run "demo_model_encryption" {
+  command = plan
+  assert {
+    condition = (
+      length(aws_s3_bucket_server_side_encryption_configuration.models.rule) == 1 &&
+      alltrue([for rule in aws_s3_bucket_server_side_encryption_configuration.models.rule : (
+        rule.blocked_encryption_types == tolist(["SSE-C"]) &&
+        rule.bucket_key_enabled == false &&
+        one(rule.apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+      )])
+    )
+    error_message = "모델 버킷은 단일 SSE-S3 규칙에서 SSE-C를 차단하고 버킷 키를 꺼야 합니다."
+  }
+}
+
 run "custom_prefixes_and_incomplete_upload_cleanup" {
   command = plan
   variables {
@@ -175,5 +190,16 @@ run "sandbox_https_policy_and_outputs" {
       }
     )
     error_message = "해당 환경 버킷과 모든 객체의 HTTP 요청을 거부해야 합니다."
+  }
+  assert {
+    condition = (
+      length(aws_s3_bucket_server_side_encryption_configuration.models.rule) == 1 &&
+      alltrue([for rule in aws_s3_bucket_server_side_encryption_configuration.models.rule : (
+        rule.blocked_encryption_types == tolist(["SSE-C"]) &&
+        rule.bucket_key_enabled == false &&
+        one(rule.apply_server_side_encryption_by_default).sse_algorithm == "AES256"
+      )])
+    )
+    error_message = "모델 버킷은 단일 SSE-S3 규칙에서 SSE-C를 차단하고 버킷 키를 꺼야 합니다."
   }
 }
