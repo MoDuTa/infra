@@ -207,9 +207,9 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 
 [서비스별 Private ECR과 AI 모델 전용 S3](terraform/README.md#이미지와-모델-저장소-활성화)의 Terraform 코드와 모의 검사를 구현했습니다. 두 저장소는 EKS와 독립적으로 선택할 수 있습니다. S3 모델 버킷은 Terraform 상태 버킷과 분리합니다. 승인 전에는 실제 저장소를 생성하지 않습니다.
 
-서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 `github_ecr_publisher`의 기본값이 `null`이어서 비활성 상태입니다. backend, admin-web, ai-backend 중 승인한 저장소의 `main`만 각각의 역할을 사용하며, 발행 대상을 [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)에서 허용한 키 중 실제로 요청한 키로 제한합니다. 현재 승인표가 비어 있어 이 역할로 발행할 수 있는 서비스는 없습니다. AI 역할은 추론 서버 이미지용입니다. 배포 대상 19종의 선정과 ECR 발행 승인은 별개입니다. 실제 서비스 키 조합과 AWS 허용·거부 시험은 승인 대기입니다.
+서울 demo의 [GitHub OIDC 발행 역할](terraform/modules/github-oidc-ecr/)은 `github_ecr_publisher`의 기본값이 `null`이어서 비활성 상태입니다. [저장소별 승인표](terraform/environments/demo/github-ecr-approvals/outputs.tf)는 backend 중앙 12종과 지역 7종, admin-web 1종을 구분합니다. 운영 승인 후에도 각 저장소의 보호된 `main`에서 실제 요청한 키에만 전용 역할을 사용합니다. `prediction`은 backend의 지역 서비스이며 운영 이미지가 미확정인 AI 추론 서버는 발행 대상에서 제외합니다. 실제 역할 구성과 AWS 허용·거부 시험은 승인 대기입니다.
 
-세 서비스 저장소의 Docker 빌드와 ECR 발행 절차 및 인프라의 승격·복구 패치 생성을 구현했습니다. 아래는 승인 후의 흐름입니다. 현재 발행 승인과 운영 Application 등록은 비어 있습니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
+세 서비스 저장소의 Docker 빌드와 ECR 발행 절차 및 인프라의 승격·복구 패치 생성을 구현했습니다. 아래는 승인 후의 흐름입니다. 서비스 저장소의 발행 설정과 운영 Application 등록은 비활성 상태입니다. **서버 이미지**와 **AI 모델**은 각각 버전을 관리합니다. 두 배포 모두 `infra/main`에서 승인한 설정을 기준으로 합니다.
 
 ```mermaid
 flowchart TD
