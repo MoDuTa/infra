@@ -6,7 +6,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from catalog import require
-from policy import canonical, encode
+from policy import canonical, check_tenant_id, encode
+from tenant_handover import CENTRAL_OUTCOME, check_scope
 from tenant_kafka import INFRA_SOURCES, TENANT_SOURCES, kafka_contract
 
 
@@ -23,6 +24,7 @@ WORK = JOB + ("jobType",)
 JOB_TYPES = ("jobType", ("DEPLOY", "TEARDOWN"))
 OUTCOME = ("result", "failureReason", "checkedAt")
 ROUTES = ("tenantId", "endAppliedNo", "verifyRound")
+OBSERVATION = ROUTES + ("verificationType", "observationId", "deploymentEvidenceId", "evidenceId")
 REQUEST, CANCEL, RESEND = TENANT_SOURCES
 RESULT, RECOVERED, CANCEL_RESULT, VERIFIED, INVALIDATED = INFRA_SOURCES
 TOPICS = {
@@ -42,10 +44,11 @@ TOPICS = {
         "EV-INF-03", JOB + ("requestEventId",) + OUTCOME, "원 중단 요청의 eventId와 작업을 대조해 한 번만 반영",
         (("result", ("CANCELLED", "ALREADY_COMPLETED", "ALREADY_FAILED", "CANCEL_FAILED")),)),
     VERIFIED: Topic(
-        "EV-INF-04", ROUTES + ("gatewayResults", "evidenceId", "verifiedAt"), "무효화된 증빙의 재수용 금지"),
+        "EV-INF-04", OBSERVATION + ("gatewayResults", "verifiedAt"), "무효화된 증빙의 재수용 금지",
+        (("verificationType", tuple(CENTRAL_OUTCOME)),)),
     INVALIDATED: Topic(
         "EV-INF-05", ROUTES + ("evidenceId", "reason", "invalidatedAt"), "해당 증빙만 무효화. 선도착 이력 유지",
-        (("reason", ("CONFIG_CHANGED", "ROLLBACK", "POD_REPLACED")),)),
+        (("reason", ("CONFIG_CHANGED", "ROLLBACK", "POD_REPLACED", "HISTORY_ACCESS_CHANGED")),)),
 }
 
 
@@ -109,11 +112,6 @@ def _event_id(value):
         "expected lowercase UUIDv7 event id")
 
 
-def check_tenant_id(value):
-    require(type(value) is str and re.fullmatch("[0-9]{3}", value) and value != "000",
-            "invalid tenant number")
-
-
 def check_payload(topic_name, payload):
     require(type(topic_name) is str and topic_name in TOPICS, "unapproved topic")
     rule = TOPICS[topic_name]
@@ -121,21 +119,28 @@ def check_payload(topic_name, payload):
     check_tenant_id(payload["tenantId"])
     for field, choices in rule.enums:
         require(type(payload[field]) is str and payload[field] in choices, "unexpected " + field)
+    if topic_name == VERIFIED:
+        check_scope(payload["verificationType"], payload["endAppliedNo"], payload["verifyRound"],
+                    payload["deploymentEvidenceId"])
     for field, value in payload.items():
         if field.endswith("At"):
             check_time(value)
         elif field == "jobId":
             check_job_id(value)
-        elif field == "evidenceId":
-            require(type(value) is str and value.isprintable() and re.fullmatch(r"\S+", value),
+        elif field in ("evidenceId", "observationId"):
+            require(type(value) is str and re.fullmatch(r"[A-Za-z0-9_-]+", value),
                     "invalid evidence id")
         elif field == "requestEventId":
             _event_id(value)
+        elif field == "verifyRound" and value is None:
+            # EV-INF-04 proves the exception via check_scope. A first-arriving
+            # EV-INF-05 is a tombstone only, never proof of non-deployment.
+            require(topic_name in (VERIFIED, INVALIDATED), "missing verification round")
         elif field in ("endAppliedNo", "verifyRound"):
             require(type(value) is int and 0 < value < 2**53, "invalid revision")
         elif field == "gatewayResults":
             from tenant_checks import check_results
-            check_results(value)
+            check_results(value, payload["verificationType"])
             confirmed = check_time(payload["verifiedAt"])
             require(all(check_time(row["checkedAt"]) <= confirmed for row in value),
                     "Gateway observation after confirmation")
@@ -159,12 +164,15 @@ def validate_event(topic: str, key: str, event: dict) -> None:
         "eventId", "eventType", "schemaVersion", "occurredAt", "tenantId", "payload"
     }, "unexpected event envelope")
     _event_id(event["eventId"])
-    check_time(event["occurredAt"])
+    occurred = check_time(event["occurredAt"])
     check_tenant_id(key)
     check_tenant_id(event["tenantId"])
     check_payload(topic, event["payload"])
     require(event["tenantId"] == key == event["payload"]["tenantId"], "tenant mismatch")
     require(event["eventType"] == simulation_type(topic), "event type mismatch")
+    if topic in (VERIFIED, INVALIDATED):
+        effective = "verifiedAt" if topic == VERIFIED else "invalidatedAt"
+        require(occurred >= check_time(event["payload"][effective]), "event precedes Gateway decision")
     require(type(event["schemaVersion"]) is int and event["schemaVersion"] == 1, "unsupported schema")
     require(event["eventId"] != event["payload"].get("requestEventId"), "request id reused as response")
 

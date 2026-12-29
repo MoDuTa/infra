@@ -79,7 +79,10 @@ def constraints(auth, units):
              for n, gate in auth["lifecycle"].items()}
     schemas = {uid: auth["prepared"][uid]["currentSchema"] for uid in units
                if uid in UNITS and UNITS[uid].db}
-    return fingerprint([gates, schemas])
+    inputs = [gates, schemas]
+    if "central/gateway" in units:
+        inputs.append(auth["routeApprovals"])
+    return fingerprint(inputs)
 
 
 def attempt_pin(auth, event, head, tree, lease):

@@ -39,7 +39,7 @@ python3 scripts/alb_schema.py --fetch
 
 - [AppProject](projects/) 3개가 지정 저장소와 클러스터·네임스페이스 한 곳씩만 허용한다. 클러스터 리소스를 허용하지 않는다. 업무 리소스는 Deployment, Service, Job, 중앙의 ConfigMap으로 제한한다. [Application](apps/) 27개는 `.yaml.in` 검토본이다. 상위 폴더를 일괄 등록하지 않는다. 공유 리소스 충돌을 거부하며 자동 prune, self-heal, 빈 출력 허용, 삭제 finalizer를 사용하지 않는다.
 - 중앙·서울·대전 워커는 각각 `moduta.io/role`에 `central`, `seoul`, `daejeon`을 사용한다. 현재 taint가 없어 별도 toleration을 넣지 않는다. 지역 번호 001·002는 예시다. 실제 등록 번호가 다르면 번호, 네임스페이스, 경로, 구독과 승인표를 함께 고쳐 재검증한다. 지역 Pod와 Job만 `MODUTA_TENANT_ID`를 받고 중앙 구독자 billing, mileage, notification, simulator, statistics, tenant, rental-central은 `MODUTA_TENANTS`를 받는다.
-- [내부 ALB](../kubernetes/ingress/README.md)는 `/api`를 유지해 Gateway 8080으로 보내고 웹은 Service 80에서 컨테이너 3000으로 연결한다. 두 Gateway 모두 선두 `/api`를 한 번만 제거해야 한다. 권한과 `X-Tenant-ID` 불일치 403, 외부 단말 경로 차단과 내부 단말 통신을 확인한다. `/etc/moduta/routes/routes.yaml` 마운트와 지역별 주소, 이력 조회 전환은 **설정 계약안**이다. [백엔드 Gateway 설정](https://github.com/MoDuTa/backend/blob/a3aa0f266446d66a0b5e8749b070f10013c4750e/gateway/src/main/resources/application.yaml#L6)은 `classpath:routes.yaml`을 가져온다. 마운트만으로 외부 파일 로딩이 입증되지 않는다. 실제 파일의 로딩 순서와 적용값, 양쪽 Gateway의 지역·중앙 응답을 확인할 때까지 `routesConfirmed`를 부여하지 않는다. 경로 변경은 ConfigMap 이름과 Pod 참조를 함께 변경해 순차 기동을 유도한다. 병행 중인 이전 ConfigMap은 자동 삭제하지 않는다.
+- [내부 ALB](../kubernetes/ingress/README.md)는 `/api`를 유지해 Gateway 8080으로 보내고 웹은 Service 80에서 컨테이너 3000으로 연결한다. 두 Gateway 모두 선두 `/api`를 한 번만 제거해야 한다. 권한과 `X-Tenant-ID` 불일치 403, 외부 단말 경로 차단과 내부 단말 통신을 확인한다. `/etc/moduta/routes/routes.yaml` 마운트는 [지역별 상태](../docs/gateway-regions.md)를 전달한다. 주소는 Gateway가 생성한다. [백엔드 Gateway 설정](https://github.com/MoDuTa/backend/blob/a6c567666926643e055b50d196b8122a31cadf8a/gateway/src/main/resources/application.yaml)은 `classpath:routes.yaml`을 가져온다. 마운트만으로 외부 파일 로딩이 입증되지 않는다. 실제 파일의 로딩 순서와 적용값, 양쪽 Gateway의 지역·중앙 응답을 확인할 때까지 `routesConfirmed`를 부여하지 않는다. 경로 변경은 ConfigMap 이름과 Pod 참조를 함께 변경해 순차 기동을 유도한다. 병행 중인 이전 ConfigMap은 자동 삭제하지 않는다.
 - Gateway의 AZ 분산은 선호 조건이다. 중앙 워커 1대일 때 장애 시험을 생략한다. 부하 시험은 중앙 워커와 Ready Gateway가 서로 다른 두 AZ에 실제로 배치된 뒤 진행한다. 리소스 요청량·한도와 HPA는 실측 후 승인한다. 지금은 복제본 2개, `maxUnavailable=0`, `maxSurge=1`, startup·readiness·liveness, 종료 전 5초 대기와 90초 종료 유예가 기본이다. 실제 종료 시간, ALB 등록 해제와 소비자 처리 완료를 확인한다.
 
 ## 승인 후 최초 기동
@@ -199,7 +199,7 @@ DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모�
 
 직접 변경하는 지자체는 `ACTIVE`이고 철거 기록이 없어야 한다. 지역 이미지·overlay, 양쪽에 영향을 주는 공통 base, 해당 번호의 경로 변경에 같은 규칙을 적용한다. 과거 승인이나 복구로 지역을 되살릴 수 없다. 중단, 진행 중인 철거, 구 작업 번호, 현재 revision 불일치나 모순된 기록은 보류한다.
 
-영향 확인만 필요한 지역은 독립 기록이 `RETIRED`이고 `teardowns`의 마지막 철거 작업이 현재 `jobId`와 같으며 진행 작업이 없을 때만 완료로 인정한다. 기록은 삭제하지 않는다. 서울 철거 후 중앙 웹·결제와 대전 Bike는 서울 Pod 없이 배포·복구할 수 있다. Gateway 이미지 교체·복구와 다른 지역의 경로 변경에는 철거 번호의 중앙 경로 승인과 두 Gateway의 지역 410·중앙 200 증빙이 필수다. 이 경우 첫 Pod 정체만으로 복구 후보를 만들지 않는다.
+영향 확인만 필요한 지역은 독립 기록이 `RETIRED`이고 `teardowns`의 마지막 철거 작업이 현재 `jobId`와 같으며 진행 작업이 없을 때만 완료로 인정한다. 기록은 삭제하지 않는다. 서울 철거 후 중앙 웹·결제와 대전 Bike는 서울 Pod 없이 배포·복구할 수 있다. Gateway 이미지 교체·복구와 다른 지역의 경로 변경에는 철거 번호의 중앙 경로 승인과 두 Gateway의 지역 410·전달 0건 및 유형별 중앙 처리 증빙이 필수다. 이 경우 첫 Pod 정체만으로 복구 후보를 만들지 않는다.
 
 #### 중앙 소비자 구독 승인
 
@@ -227,16 +227,16 @@ DB 서비스의 Flyway 실행이 필요한 배포에서만 아래 조건을 모�
 
 Gateway 최초 기동·복구, 경로 변경·원복, 중앙으로 전환한 번호가 있는 Gateway 이미지 교체에는 두 대의 이력 조회 증빙이 필요하다. 철거 후에는 다른 서비스의 배포·복구에서도 운영 중인 두 Gateway를 확인한다.
 
-[철거 전 조회 전환과 검증](../docs/deployment-decision.md#철거-전-조회-전환과-검증) 및 [원복 순서](../docs/deployment-decision.md#검증-실패와-조회-전환-원복)를 따른다. `route:001`과 `route:002`는 승인된 키의 문자열 번호와 배포·복구 목표의 `history` 주소에서 조회 방향을 결정한다. 각 Gateway별로 `smoke.gateway-1.history`, `smoke.gateway-2.history`에 아래의 독립 요청들을 기록한다.
+[철거 전 조회 전환과 검증](../docs/deployment-decision.md#철거-전-조회-전환과-검증) 및 [원복 순서](../docs/deployment-decision.md#검증-실패와-조회-전환-원복)를 따른다. `route:001`과 `route:002`는 승인된 키의 문자열 번호와 승인된 `moduta.gateway.regions` 상태를 비교한다. `history`는 관측 자료 또는 출시 이력에만 사용한다. 각 Gateway별로 `smoke.gateway-1.history`, `smoke.gateway-2.history`에 아래의 독립 요청들을 기록한다.
 
 | 요청 | 중앙 전환 | 지역 원복 |
 | --- | --- | --- |
-| 각 번호 RT-GWY-06 | 410, 지역 서비스에 전달하지 않음 | 200, 해당 번호의 지역 Rental 상세 |
-| 각 번호 RT-GWY-14 | 클라이언트가 별도 요청해 200, 중앙 Rental 상세 | 전환용 410·중앙 조회를 요구하지 않음 |
+| 각 번호 RT-GWY-06 | 410, 지역 서비스에 전달하지 않음 | 일반 200, 0건·전체 탈퇴 입증 시 실제 지역 처리와 404 `RNT_RIDE_NOT_FOUND` |
+| 각 번호 RT-GWY-14 | 별도 요청으로 중앙 Rental이 처리한 유형별 200·404·409 확인 | 중앙 전달 경로를 유지하고 지역 복구는 별도 검증 |
 
-서울(`001`) 전환 후 대전(`002`)도 전환하면 각 Gateway에서 두 번호 모두 지역 410과 별도 중앙 200을 확인한다. 대전만 원복한 뒤에는 대전 지역 200과 서울 지역 410·중앙 200을 함께 확인한다. 번호는 앞자리 0을 포함한 문자열로 유지한다. 이후 대전만 지역으로 되돌리면 두 Gateway 각각에서 서울은 지역 410·중앙 200을 유지하고 대전은 지역 200을 반환해야 한다.
+두 번호가 모두 `WITH_HISTORY`인 GitOps 전환 시험에서는 서울(`001`)·대전(`002`) 각각 지역 410과 별도 중앙 200을 확인한다. 대전만 원복하면 대전 지역 200과 서울 지역 410·중앙 200이 필요하다. 철거 증빙은 다른 활성 지역의 실제 처리 200도 필요하므로 두 지역이 모두 차단된 구성에서는 발급할 수 없다. [독립 검증](../docs/tenant-checks.md)에서 404·409를 승인하려면 유형과 정확한 코드, 실제 처리 기록을 대조한다.
 
-요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. 자동 재전송·리다이렉트와 다른 서비스의 응답은 성공으로 인정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다.
+응답 본문과 원본 인증정보는 남기지 않는다. 전체 탈퇴 원복에서는 요청 번호와 타 지역 처리·혼입 여부를 대조한다. 요청별 `infra`, `podUid`, `tenantId`, `route`, `status`, `servedBy`를 수집한다. `servedBy`는 실제 처리한 서버의 주소로 확인하며 미전달 시 명시적으로 null을 기록한다. 자동 재전송·리다이렉트와 다른 서비스의 응답은 성공으로 인정하지 않는다. 일반 `ok`와 403, `/api` 제거 횟수, 내부 단말, 웹·지역 응답 검사도 적용한다.
 
 한 대만 전환되거나 원복되면 철거를 보류한다. 완전한 관측과 독립적인 실패 기록이 모두 있어야 복구 후보를 검토할 수 있다. 한쪽 증빙이 없거나 상충하면 자동 복구도 보류하고 원본과 서비스를 유지한다. 두 대 모두 지역 상세 조회를 회복하기 전에는 중앙 전환 기록을 무효화하지 않는다.
 

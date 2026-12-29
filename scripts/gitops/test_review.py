@@ -6,8 +6,8 @@ from functools import lru_cache
 
 from catalog import ROUTES, UNITS
 from manifests import check_unit, decode, desired, documents, render
-from policy import fingerprint, route
-from rehearsal import RENTAL, advance, state
+from policy import fingerprint
+from rehearsal import RENTAL, advance, route_approval, state
 from release import judge, propose, rollout
 
 GATEWAY = "central/gateway"
@@ -16,14 +16,18 @@ COMPARE = "argocd.argoproj.io/compare-options"
 
 
 @lru_cache(None)
-def deployment(key):
-    before, auth, request = state(key)
+def deployment(key, verification="WITH_HISTORY", verify_round=1, end_applied_no=5, deployment_evidence_id=None, times=None):
+    never = verification == "NEVER_DEPLOYED"
+    before, auth, request = state("image:" + GATEWAY if never else key, never=key[6:] if never else None)
+    if key.startswith("route:"):
+        auth["routeApprovals"][key[6:]] = route_approval(key[6:], verification, verify_round, end_applied_no,
+                                                       deployment_evidence_id, times)
     plan, _, after = propose(before, before, auth, request, True)
     return before, auth, plan, after
 
 
-def observed(key, failure=False, stall=False):
-    _, auth, plan, after = deployment(key)
+def observed(key, failure=False, stall=False, **scope):
+    _, auth, plan, after = deployment(key, **scope)
     updated, data = advance(auth, plan, after, failure, stall)
     return after, updated, data
 
@@ -299,12 +303,12 @@ class Handover(unittest.TestCase):
                     self.assertTrue(all(r["podUid"] == sample["podUid"] and r["infra"] == snapshot["infra"]
                                         for r in rows))
                     seen = {(r["tenantId"], r["route"]): (r["status"], r["servedBy"]) for r in rows}
-                    self.assertEqual(seen[other, "RT-GWY-06"], (200, route(other, False)["history"]))
+                    self.assertEqual(seen[other, "RT-GWY-06"], (200, f"http://rental.region-{other}:8080"))
                     if central:
                         self.assertEqual(seen[tenant, "RT-GWY-06"], (410, None))
-                        self.assertEqual(seen[tenant, "RT-GWY-14"], (200, route(tenant, True)["history"]))
+                        self.assertEqual(seen[tenant, "RT-GWY-14"], (200, "http://rental.central:8080"))
                     else:
-                        self.assertEqual(seen[tenant, "RT-GWY-06"], (200, route(tenant, False)["history"]))
+                        self.assertEqual(seen[tenant, "RT-GWY-06"], (200, f"http://rental.region-{tenant}:8080"))
                         self.assertNotIn((tenant, "RT-GWY-14"), seen)
 
     def test_insufficient_probe_is_not_a_confirmed_failure(self):
@@ -342,8 +346,8 @@ class Handover(unittest.TestCase):
 
     def test_inconsistent_success_history(self):
         for name in ("gateway-1", "gateway-2"):
-            for index, changes in [(0, dict(status=200, servedBy=route("001", False)["history"])),
-                                    (1, dict(servedBy=route("001", False)["history"])),
+            for index, changes in [(0, dict(status=200, servedBy="http://rental.region-001:8080")),
+                                    (1, dict(servedBy="http://rental.region-001:8080")),
                                     (1, dict(status=503)), (2, dict(status=500))]:
                 files, auth, data = observed("route:001")
                 data["smoke"][name]["history"][index].update(changes)
@@ -368,7 +372,7 @@ class Handover(unittest.TestCase):
             if change == "missing":
                 del checks["history"]
             elif change == "central":
-                checks["history"][1]["servedBy"] = route("002", True)["history"]
+                checks["history"][1]["servedBy"] = "http://rental.central:8080"
             elif change == "other":
                 checks["history"][0]["status"] = 503
             else:

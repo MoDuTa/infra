@@ -17,7 +17,10 @@ SEQUENCE = count(1)
 ORIGINAL = "0193d4e7-1da0-7000-8000-000000000000"
 
 
-def event(topic, payload, event_id=None, occurred_at=WHEN):
+def event(topic, payload, event_id=None, occurred_at=None):
+    if occurred_at is None:
+        when = {VERIFIED: "verifiedAt", INVALIDATED: "invalidatedAt"}.get(topic)
+        occurred_at = payload.get(when, WHEN)
     if event_id is None:
         event_id = f"0193d4e7-1da0-7000-8000-{next(SEQUENCE):012x}"
     return dict(eventId=event_id, eventType=simulation_type(topic), schemaVersion=1,
@@ -28,7 +31,8 @@ def examples():
     work = dict(tenantId="003", jobId="job-1")
     routes = dict(tenantId="003", evidenceId="mock-observation", endAppliedNo=5, verifyRound=1)
     gateway = [dict(podUid=uid, configVersion="mock-version", regionalDetailStatus=410,
-                    regionalForwardCount=0, centralDetailStatus=200, otherTenantsPassed=True,
+                    regionalForwardCount=0, centralDetailStatus=200, centralRouteVerified=True,
+                    centralResponseCode=None, otherTenantsPassed=True,
                     checkedAt=WHEN) for uid in ("pod-a", "pod-b")]
     return {
         REQUEST: dict(work, jobType="DEPLOY"),
@@ -37,7 +41,8 @@ def examples():
         RESULT: dict(work, jobType="TEARDOWN", result="COMPLETED", failureReason=None, checkedAt=WHEN),
         RECOVERED: dict(work, recoveredAt=WHEN),
         CANCEL_RESULT: dict(work, requestEventId=ORIGINAL, result="CANCELLED", failureReason=None, checkedAt=WHEN),
-        VERIFIED: dict(routes, gatewayResults=gateway, verifiedAt=WHEN),
+        VERIFIED: dict(routes, gatewayResults=gateway, verifiedAt=WHEN, verificationType="WITH_HISTORY",
+                       deploymentEvidenceId=None, observationId="observer-003"),
         INVALIDATED: dict(routes, reason="CONFIG_CHANGED", invalidatedAt=WHEN),
     }
 
@@ -275,7 +280,7 @@ class Envelopes(unittest.TestCase):
 
     def test_gateway_revisions_and_invalidation_causes(self):
         data = examples()[INVALIDATED]
-        for reason in ("POD_REPLACED", "CONFIG_CHANGED", "ROLLBACK"):
+        for reason in ("POD_REPLACED", "CONFIG_CHANGED", "ROLLBACK", "HISTORY_ACCESS_CHANGED"):
             check_payload(INVALIDATED, dict(data, reason=reason))
         for field in ("endAppliedNo", "verifyRound"):
             for value in (True, 1.0, -1, 0, "1", 2**53):

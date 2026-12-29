@@ -52,7 +52,7 @@ class Sequences(GitObjects):
         active = copy.deepcopy(auth)
         grant = {k: active[k] for k in ("environment", "region", "tenants", "account", "issued", "expires",
                                         "approved", "publications", "availableModels")}
-        fallback = None if draft["current"] is None else dict(next=draft["current"], delta=draft["rollbackDelta"])
+        fallback = None if draft["rollbackDelta"] is None else dict(next=draft["current"], delta=draft["rollbackDelta"])
         grant.update(key=key, next=value, delta=draft["delta"], rollback=fallback)
         baseline = {**files, REVIEW: encode(grant)}
         self.bind_head(baseline, active)
@@ -110,7 +110,7 @@ class Sequences(GitObjects):
             manual_retry(files, current, report, True)
         return current, report
 
-    def startup(self, retry):
+    def startup(self, retry, *, stop_after_baseline=False):
         files, auth, _ = state(initial=True)
         self.bind_head(files, auth)
         reports = {}
@@ -139,6 +139,8 @@ class Sequences(GitObjects):
         base = auth["history"]["base:rental-regional"][0]["origin"]["units"][SEOUL]
         self.assertEqual(base["applied"], identity(auth["history"][RENTAL][-1]))
         self.assertEqual(base["applied"][-1], 2 if retry else 1)
+        if stop_after_baseline:
+            return files, auth
         for change in ("route:001", "base:rental-regional"):
             files, auth, report = self.deploy(files, auth, change, failure=True)
             files, auth, report = self.restore(files, auth, report)
@@ -424,6 +426,8 @@ class Sequences(GitObjects):
             auth["lifecycle"][number].update(state="RETIRED", teardowns=["B"])
             auth["startup"]["operating"] = [u for u in auth["startup"]["operating"]
                                              if not u.startswith(retired + "/")]
+            files, auth, report = self.deploy(files, auth, "route:" + number, "REMOVED")
+            self.verified(files, auth, report)
             values, restores = decode(files, True)
             remaining = {k: v for k, v in values.items() if not k.startswith("image:" + retired + "/")}
             files = desired(remaining, restores, parse(files[REVIEW]))
@@ -448,3 +452,39 @@ class Sequences(GitObjects):
             for name in ("gateway-1", "gateway-2"):
                 self.assertEqual([r["status"] for r in report["smoke"][name]["history"]
                                   if r["tenantId"] == number], [410, 200])
+
+    def test_gateway_second_pod_stalls_then_both_restore_on_git(self):
+        files, auth, _ = state("route:001")
+        failed, issuer, report = self.deploy(files, auth, "route:001", second_stall=True)
+        unit = report["units"]["central/gateway"]
+        self.assertEqual([p["ready"] for p in unit["pods"]], [True, False])
+        self.assertEqual(len(unit["replacement"]["remaining"]), 1)
+        self.assertEqual(len(unit["replacement"]["serving"]), 2)
+        self.assertEqual(report["smoke"]["gatewayUnavailable"]["reason"], "second-pod-not-ready")
+        with self.assertRaises(ValueError):
+            self.deploy(failed, issuer, WEB)
+        fixed, current, proof = self.restore(failed, issuer, report)
+        self.verified(fixed, current, proof, True)
+        self.assertEqual(decode(fixed, True)[0]["route:001"], "ACTIVE")
+        for probe in ("gateway-1", "gateway-2"):
+            row = proof["smoke"][probe]["history"][0]
+            self.assertEqual((row["status"], row["servedBy"]), (200, "http://rental.region-001:8080"))
+
+    def test_removed_survives_unrelated_git_rollback_and_subscription_refresh(self):
+        files, auth, _ = state()
+        files, auth, report = self.deploy(files, auth, "route:001")
+        self.verified(files, auth, report)
+        auth["lifecycle"]["001"].update(state="RETIRED", teardowns=["A"])
+        auth["startup"]["operating"] = [uid for uid in auth["startup"]["operating"] if not uid.startswith("seoul/")]
+        files, auth, removed = self.deploy(files, auth, "route:001", "REMOVED")
+        self.verified(files, auth, removed)
+        self.assertIsNone(parse(files[REVIEW])["rollback"])
+        with self.assertRaises(ValueError):
+            self.deploy(files, auth, "route:001", "ACTIVE")
+        auth["approved"][SIM]["subscription"]["tenants"] = ["002"]
+        failed, current, report = self.deploy(files, auth, SIM, failure=True)
+        fixed, final, restored = self.restore(failed, current, report)
+        self.verified(fixed, final, restored, True)
+        for tree in (failed, fixed):
+            self.assertEqual(decode(tree, True)[0]["route:001"], "REMOVED")
+            self.assertEqual(tenants(tree, SIM[6:]), "002")

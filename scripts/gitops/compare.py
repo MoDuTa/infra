@@ -4,7 +4,8 @@ import io
 import os
 import subprocess
 
-from catalog import ROOT, UNITS, require
+import gateway
+from catalog import ROOT, TENANTS, UNITS, require
 from ledger import deployment_id
 from manifests import FOLDERS, changed, decode, render, resources
 from policy import REVIEW, approved, canonical, fingerprint, fresh, parse, revision, subscriber, subscription
@@ -68,7 +69,8 @@ def permit(grant, lab):
 
 def change_key(old, new, old_modes, modes):
     changes = changed(old, new)
-    if set(changes) == {"image:central/gateway", "route:001", "route:002"} and "image:central/gateway" not in old:
+    initial = {"image:central/gateway"} | {"route:" + n for n in TENANTS.values()}
+    if set(changes) == initial and "image:central/gateway" not in old:
         changes = ["image:central/gateway"]
     require(not any(k.startswith("subscription:") for k in changes)
             or (len(changes) == 2 and changes[0].startswith("image:")), "isolated subscription change")
@@ -96,9 +98,11 @@ def release_contract(before, after, grant, lab):
     require(scope["delta"] == fingerprint(delta(before, after)), "wrong release delta")
     if not restoring:
         fallback = None
-        if key in old:
+        if key in old and not (key.startswith("route:") and new[key] == "REMOVED"):
             fallback = dict(next=old[key], delta=rollback_delta(before, after, key, lab))
         require(grant["rollback"] == fallback, "wrong rollback approval")
+    if key.startswith("route:"):
+        gateway.require_transition(old[key], new[key])
     units = impact(before, after, key, lab)
     for uid in units:
         if uid in UNITS:

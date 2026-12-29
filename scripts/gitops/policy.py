@@ -73,11 +73,22 @@ def revision(sha):
     return sha
 
 
-def route(tenant, central_history):
-    targets = {("rental" if k == "rental-regional" else k) for k in REGIONAL}
-    addresses = {name: f"http://{name}.region-{tenant}:8080" for name in sorted(targets)}
-    return {"addresses": addresses, "history": "http://rental.central:8080" if central_history
-            else addresses["rental"]}
+def check_tenant_id(value):
+    require(type(value) is str and re.fullmatch("[0-9]{3}", value) and value != "000",
+            "invalid tenant number")
+
+
+def check_region(number, status):
+    check_tenant_id(number)
+    require(status in ("ACTIVE", "BLOCKED", "REMOVED"), "invalid Gateway region status")
+
+
+def route(tenant, blocked):
+    """The release value is a state. Addresses are selected by Gateway."""
+    require(type(blocked) is bool, "expected a routing decision")
+    value = "BLOCKED" if blocked else "ACTIVE"
+    check_region(tenant, value)
+    return value
 
 
 def receipt(target, item, lab):
@@ -144,8 +155,8 @@ def shape(key, value, lab):
                 and all(n in TENANTS.values() for n in value) and value == sorted(set(value)),
                 "invalid subscription")
     elif scope == "route":
-        require(target in TENANTS.values() and value in (route(target, False), route(target, True)),
-                "unapproved Gateway address")
+        check_region(target, value)
+        require(target in TENANTS.values(), "unknown Gateway profile")
     elif scope == "base":
         require(target in REGIONAL and 90 <= integer(value) <= 180, "unsafe common grace period")
     elif scope == "model":
@@ -204,6 +215,8 @@ def approved(auth, key, value, lab):
                 and proof["available"] is True and proof["immutable"] is True,
                 "missing publication or immutable tag evidence")
         fresh(proof)
+    elif key.startswith("route:"):
+        require(binding.get("tenantId") == key.split(":")[1], "misdirected Gateway approval")
     elif key.startswith("model:"):
         require(fingerprint(value) in auth["availableModels"], "model unavailable")
 

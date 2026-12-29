@@ -12,12 +12,12 @@ from pathlib import Path
 import yaml
 from jsonschema import ValidationError
 
-from catalog import ROOT, TENANTS, UNITS, dump, require
+from catalog import ROOT, UNITS, dump, require
 from compare import cancellation, check_cancellation_commit, compare, delta, permit, resolve, snapshot, validate_pr
 from ledger import identity
 from manifests import changed, decode, materialize, platform, render, resources, validate_argo
 from policy import REVIEW, approved, canonical, encode, fence, fingerprint, fresh, integer, parse, read, regular, revision, subscriber, subscription
-from release import applied, context, git_patch, history_for, judge, leased, manual_retry, propose, replay, require_destinations
+from release import applied, context, git_patch, history_for, judge, leased, manual_retry, propose, replay, require_destinations, gateway_routes
 
 AUTHORITY = Path("/private/etc" if sys.platform == "darwin" else "/etc") / "moduta/gitops/authority.json"
 MARKER = "moduta-offline-rehearsal-v1"
@@ -112,8 +112,7 @@ def registration(files, auth, uid, enable, lab):
             require(subscription(auth, uid) == values["subscription:" + uid], "stale subscription")
         if unit.key == "gateway":
             require_destinations(values, auth["startup"]["operating"], auth)
-            for tenant in TENANTS.values():
-                approved(auth, "route:" + tenant, values["route:" + tenant], lab)
+            gateway_routes(auth, values, lab)
         require(auth["prepared"][uid]["registeredDisabled"] is True, "register disabled first")
     else:
         require(key not in values, "initial enrollment accepts Service only")
@@ -159,7 +158,8 @@ def review_bundle(path, final=False):
         if plan["current"] is not None:
             last = history_for(auth, key)[-1]
             require(last["verified"] and last["value"] == plan["current"], "unverified rollback baseline")
-            rollback = dict(next=plan["current"], delta=plan["rollbackDelta"])
+            if plan["rollbackDelta"] is not None:
+                rollback = dict(next=plan["current"], delta=plan["rollbackDelta"])
         else:
             require(not auth["history"].get(key), "unexpected previous release")
         require(grant["next"] == plan["next"] and grant["rollback"] == rollback, "wrong rollback approval")
