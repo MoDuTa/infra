@@ -8,7 +8,7 @@ from urllib.error import URLError
 
 from confluent_kafka import Consumer, KafkaException, TopicPartition
 
-from validation import validate_alert
+from validation import expected_ride, expected_totals, validate_alert
 
 sys.path.insert(0, "/verify")
 import broker
@@ -166,21 +166,31 @@ def measure(db, records):
         rid, uid = p["rentalId"], p["userId"]
         def value(query, key=rid):
             return next(iter(db.execute(query, (key,)).fetchone().values()))
-        ledger = value("SELECT array_agg(earned_delta ORDER BY earned_delta) FROM central_mileage.mileage_ledger WHERE rental_id=%s")
+        def rows(query):
+            return [tuple(row.values()) for row in db.execute(query, (rid,))]
+        ledger = rows("""SELECT earn_side, earned_delta, tenant_id, user_id
+                         FROM central_mileage.mileage_ledger WHERE rental_id=%s ORDER BY earn_side""")
         balance = value("SELECT sum(earned_balance) FROM central_mileage.mileage_account WHERE user_id=%s", uid)
-        stats = value("SELECT count(*) FROM central_statistics.reflected_rental WHERE rental_id=%s AND is_counted")
-        history = value("SELECT count(*) FROM central_rental.ride_history WHERE ride_id=%s AND ended_at IS NOT NULL")
+        stats = rows("SELECT tenant_id, is_counted FROM central_statistics.reflected_rental WHERE rental_id=%s")
+        history = rows("SELECT tenant_id, user_id, ended_at IS NOT NULL FROM central_rental.ride_history WHERE ride_id=%s")
         alerts = value("""SELECT count(*) FROM central_mileage.outbox_event WHERE event_type='EV-MIL-02'
            AND payload->>'targetUserId'=%s AND payload->>'alertType'='MIL_EARNED'
            AND payload->'params'->>'totalPaid'='300' AND status='SENT'""", uid)
         observed = (ledger, balance, stats, history, alerts)
-        if observed != ([100, 200], 300, 1, 1, 1):
+        if observed != expected_ride(record["event"]):
             return observed
-    totals = db.execute("""SELECT
-        (SELECT sum(rental_count) FROM central_statistics.usage_daily) AS rides,
-        (SELECT sum(paid_total) FROM central_mileage.tenant_month_budget) AS points""").fetchone()
-    if totals != {"rides": len(records), "points": 300 * len(records)}:
-        return totals
+    totals = {row["tenant_id"]: (row["rides"], row["points"]) for row in db.execute("""
+        SELECT tenant_id, coalesce(sum(rides), 0) AS rides, coalesce(sum(points), 0) AS points
+        FROM (
+            SELECT tenant_id, rental_count AS rides, 0 AS points FROM central_statistics.usage_daily
+            UNION ALL
+            SELECT tenant_id, 0, paid_total FROM central_mileage.tenant_month_budget
+        ) AS activity GROUP BY tenant_id HAVING sum(rides) <> 0 OR sum(points) <> 0
+    """)}
+    expected = expected_totals(r["event"] for r in records)
+    if totals != expected:
+        return {"actual": totals, "expected": expected}
+    print("Tenant rides and points", totals)
     return None
 
 
@@ -194,13 +204,13 @@ def verify(db, records):
 
 
 def verify_alerts(db, records):
-    users = {r["event"]["payload"]["userId"] for r in records}
+    sources = {r["event"]["payload"]["userId"]: r["event"] for r in records}
     rows = db.execute("""
         SELECT event_id::text AS id, topic, message_key, payload
         FROM central_mileage.outbox_event
         WHERE event_type='EV-MIL-02' AND payload->>'alertType'='MIL_EARNED'
     """).fetchall()
-    require(len(rows) == len(records) and {r["message_key"] for r in rows} == users,
+    require(len(rows) == len(records) and {r["message_key"] for r in rows} == set(sources),
             "missing or duplicate alert")
     pending = {r["id"]: r for r in rows}
     reader = consumer("integration-alert-observer")
@@ -221,7 +231,7 @@ def verify_alerts(db, records):
             event = json.loads(msg.value())
             if event["eventId"] in pending:
                 row = pending.pop(event["eventId"])
-                validate_alert(row, msg.topic(), msg.key().decode(), event)
+                validate_alert(row, msg.topic(), msg.key().decode(), event, sources[row["message_key"]])
     finally:
         reader.close()
     print("EV-MIL-02 Kafka readback OK", len(rows))

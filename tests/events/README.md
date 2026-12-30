@@ -26,3 +26,7 @@ bash tests/events/run.sh
 - Notification — EV-MIL-02 소비와 최종 발송을 확인한다. 현재 확인 범위는 Kafka에 기록된 알림 요청까지다.
 
 단일 브로커의 중단과 재시작을 다룬다. AWS 장애 조치와 다중 브로커 복제는 검증 범위에서 제외한다.
+
+## 지역별 대조 기준
+
+원본 EV-RNT-03의 지자체와 사용자로 원장 및 중앙 이력을 대조한다. RENT 200P와 RETURN 100P를 구분하고 최종 통계와 예산은 서울(001) 2건·600P, 대전(002) 1건·300P로 확인한다. central.mileage.alert-requested의 수신자, causeId, businessId, params.rentalId 및 params.tenantId도 원본 반납과 대조한다.
