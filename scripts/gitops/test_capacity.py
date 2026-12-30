@@ -41,8 +41,8 @@ class CapacityDesign(unittest.TestCase):
         self.assertEqual((len(rows), sum(r["count"] for r in rows), sum(r["db"] for r in rows)), (27, 54, 25))
         self.assertEqual(sum(r["count"] for r in inventory() if r["name"].startswith("argocd-")), 7)
         self.assertEqual(sum(r["count"] for r in inventory() if r["role"] == "ai"), 1)
-        self.assertEqual(sum(r["count"] for r in inventory() if r["role"] == "platform"), 14)
-        self.assertEqual(sum(r["count"] for r in inventory()), 69)
+        self.assertEqual(sum(r["count"] for r in inventory() if r["role"] == "platform"), 15)
+        self.assertEqual(sum(r["count"] for r in inventory()), 70)
 
     def test_plan_has_no_release_side_effect(self):
         original = resources(ROOT)
@@ -188,7 +188,7 @@ class CapacityDesign(unittest.TestCase):
 
     def test_ai_and_controller_overlap(self):
         cases = plan()["scenarios"]
-        self.assertEqual(cases["expanded"]["platform"]["free"], [[975, 5144, 22], [875, 4568, 22]])
+        self.assertEqual(cases["expanded"]["platform"]["free"], [[875, 4632, 21], [875, 4568, 22]])
         self.assertEqual(cases["expanded"]["ai"]["free"], [[1100, 1024, 10], [1600, 3072, 11]])
         rows = inventory()
         for r in rows:
@@ -196,7 +196,43 @@ class CapacityDesign(unittest.TestCase):
                 r["count"] += 1
         self.assertEqual(capacity(group("ai"), rows, 1)["free"], [[600, -1024, 9]])
         self.assertTrue(capacity(group("ai"), rows, 2)["fits"])
+        self.assertEqual(capacity(group("platform"), rows, 1)["free"], [[50, 2344, 13]])
+
+    def test_zipkin_baseline_and_removal(self):
+        rows = [r for r in inventory() if r["name"] != "zipkin"]
+        self.assertEqual(sum(r["count"] for r in rows), 69)
+        case = plan()["platformCases"]["withoutZipkin"]
+        self.assertEqual(case, capacity(group("platform"), rows, 1))
+        self.assertEqual(case["demand"], [1350, 3600, 14])
+        self.assertEqual(case["free"], [[250, 3056, 15]])
+        self.assertEqual(capacity(group("platform"), rows, 2)["free"], [[975, 5144, 22], [875, 4568, 22]])
+        next(r for r in rows if r["name"] == "aws-load-balancer-controller")["count"] += 1
         self.assertEqual(capacity(group("platform"), rows, 1)["free"], [[150, 2856, 14]])
+
+    def test_zipkin_pressure(self):
+        cases = plan()["platformCases"]
+        self.assertEqual(cases["steady"], plan()["scenarios"]["base"]["platform"])
+        self.assertEqual(cases["steady"]["demand"], [1450, 4112, 15])
+        self.assertEqual(cases["steady"]["free"], [[150, 2544, 14]])
+        self.assertEqual(cases["controllerSurge"]["free"], [[50, 2344, 13]])
+        self.assertEqual(cases["zipkinOverlap"]["free"], [[50, 2032, 13]])
+        self.assertEqual(cases["simultaneous"]["free"], [[-50, 1832, 12]])
+        self.assertFalse(cases["simultaneous"]["fits"])
+        self.assertEqual(cases["twoNodes"], plan()["scenarios"]["expanded"]["platform"])
+        self.assertEqual([b-a for a, b in zip(cases["withoutZipkin"]["limits"],
+                                              cases["steady"]["limits"])], [500, 1024])
+        self.assertEqual({r["name"] for r in inventory() if r["name"] in ("prometheus", "grafana")},
+                         {"prometheus", "grafana"})
+
+    def test_platform_exhaustion(self):
+        for key, n in (("cpu", 1849), ("mem", 5647), ("pods", 20)):
+            with self.subTest(key):
+                self.assertFalse(capacity(dict(group("platform"), **{key: n}), inventory(), 1)["fits"])
+        for key in ("cpu", "mem", "cpuLimit", "memLimit"):
+            rows = inventory()
+            next(r for r in rows if r["name"] == "zipkin")[key] = 0
+            with self.assertRaises(ValueError):
+                capacity(group("platform"), rows, 1)
 
     def test_invalid_reserves_and_adjusted_inputs(self):
         g = group("seoul")

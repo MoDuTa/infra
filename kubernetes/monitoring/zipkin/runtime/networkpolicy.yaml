@@ -1,0 +1,28 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: zipkin
+  annotations: {argocd.argoproj.io/sync-wave: "-2"}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: zipkin}
+  policyTypes: [Ingress, Egress]
+  egress: []
+  ingress:
+    - ports: [{protocol: TCP, port: 9411}]
+      from:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: central}
+          podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [account, billing, gateway, mileage, notification, payment, policy, rental, settlement, simulator, statistics, tenant]
+        - namespaceSelector:
+            matchExpressions:
+              - {key: kubernetes.io/metadata.name, operator: In, values: [region-001, region-002]}
+          podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [bike, field-ops, integration, prediction, rental, report, station]
