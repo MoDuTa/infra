@@ -18,9 +18,9 @@ def archive(repo, ref, dest, *paths):
     require(not any(p.is_symlink() for p in dest.rglob("*")), "unexpected symlink in snapshot")
 
 
-def prepare(tmp, mode):
+def prepare(tmp, mode, backend_ref=BACKEND):
     backend = tmp / "backend"
-    archive(Path(os.environ["BACKEND_REPO"]), BACKEND, backend)
+    archive(Path(os.environ["BACKEND_REPO"]), backend_ref, backend)
     # The private parent stays 0700. Linux bind mounts retain file modes even
     # when PostgreSQL and the JVM run under different container UIDs.
     for name in ("init-schemas.sql", "local.yaml"):

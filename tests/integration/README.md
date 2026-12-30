@@ -19,4 +19,4 @@ Node.js 16.17 이상에서 `node tests/integration/probe.mjs --mock`으로 검�
 
 ## PR 검증
 
-`node tests/integration/verify.mjs`는 모의 조회 6건과 지자체명 교차, 운영 중지, 안내 및 반납 가능 여부 불일치 등 오류 11건을 검사한다. Station Compose verification 워크플로는 이 검사 후 고정된 백엔드 커밋으로 실제 조회를 실행한다. 실패하면 정리 전에 최근 서비스별 로그에서 예외 유형과 기동 상태만 추려 출력한다. 성공 시 프로젝트 컨테이너, 볼륨, 네트워크 및 임시 이미지가 남지 않았는지 확인한다.
+`node tests/integration/verify.mjs`는 모의 조회 6건과 지자체명 교차, 운영 중지, 안내 및 반납 가능 여부 불일치 등 오류 14건을 검사한다. Station Compose verification 워크플로는 이 검사 후 고정된 백엔드 커밋으로 실제 조회를 실행한다. 실패하면 정리 전에 최근 서비스별 로그에서 예외 유형과 기동 상태만 추려 출력한다. 성공 시 프로젝트 컨테이너, 볼륨, 네트워크 및 임시 이미지가 남지 않았는지 확인한다.

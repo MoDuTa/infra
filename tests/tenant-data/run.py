@@ -16,12 +16,12 @@ from fixtures import AUTH, BACKEND, WEB, require
 from isolation import Lab, SERVICES
 
 
-def images(lab):
+def images(lab, backend_ref=BACKEND):
     backend = lab.root / "backend"
     modules = (["services/account", "services/tenant", "gateway"] if lab.mode == "admin"
                else ["services/station"])
-    build.prepare(lab.root, lab.mode)
-    print("Building pinned application artifacts", BACKEND, flush=True)
+    build.prepare(lab.root, lab.mode, backend_ref)
+    print("Building pinned application artifacts", backend_ref, flush=True)
     build.jars(lab.root, modules, lab.docker)
     if lab.mode == "admin":
         print("Admin web", WEB, "auth contract", AUTH, flush=True)
