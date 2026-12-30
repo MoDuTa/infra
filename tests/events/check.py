@@ -139,7 +139,18 @@ def verify_delivery(record, stopped=False):
         client = consumer(group)
         try:
             def caught_up():
-                return client.committed([tp], timeout=10)[0].offset > tp.offset
+                try:
+                    committed = client.committed([tp], timeout=10)[0]
+                    if committed.error:
+                        raise KafkaException(committed.error)
+                except KafkaException as exc:
+                    # Metadata may be available before __consumer_offsets is loaded.
+                    if not stopped and exc.args[0].name() in (
+                        "NOT_COORDINATOR", "COORDINATOR_NOT_AVAILABLE", "COORDINATOR_LOAD_IN_PROGRESS",
+                    ):
+                        return False
+                    raise
+                return committed.offset > tp.offset
             if stopped and group == GROUPS[0]:
                 require(not caught_up(), "stopped mileage advanced")
             else:
