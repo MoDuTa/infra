@@ -12,6 +12,9 @@ assert.equal(normal.stdout.match(/^MOCK .* OK$/gm)?.length, 6);
 for (const [mode, reason] of Object.entries({
   swappedName:'unexpected tenantName', paused:'unexpected status',
   wrongGuide:'unexpected tenantGuide', badReturn:'returnAllowed',
+  noReturnMap:'map unexpected hasReturnStation',
+  noReturnSearch:'search unexpected hasReturnStation',
+  noReturnDetail:'detail unexpected hasReturnStation',
   mixed:'mixed', empty:'unexpected fixture', zero:'unexpected fixture',
   http:'HTTP 503', malformed:'metadata', badQuery:'query', badRack:'detail detail'
 })) {

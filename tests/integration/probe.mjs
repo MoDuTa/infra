@@ -54,6 +54,8 @@ async function check(city, port, stock, guide = "NORMAL") {
       .catch(err => { throw Error(label + ' ' + err.message); });
     const reason = validate(api, body, {tenant, id, q, box:[south,west,north,east]});
     if (reason !== 'ok') throw Error(label + ' ' + reason);
+    const metadata = api === 'detail' ? body.data : body.page;
+    if (metadata.hasReturnStation !== true) throw Error(label + ' unexpected hasReturnStation');
     const rows = api === 'detail' ? [body.data] : body.data;
     const expected = {
       tenantName: tenant === '001' ? '서울' : '대전',

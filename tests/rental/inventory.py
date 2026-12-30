@@ -4,7 +4,7 @@ import signal
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tenant-data"))
@@ -43,10 +43,11 @@ def seed(lab):
 
 def publish(lab, seq, count):
     site = REGIONS["001"]["id"]
+    timestamp = datetime.now(timezone(timedelta(hours=9))).isoformat()
     payload = dict(stationId=site, stockSeq=seq, availableCount=count, isResend=False,
-                   changedAt=datetime.now(timezone.utc).isoformat())
+                   changedAt=timestamp)
     event = dict(eventId=f"0193d4e7-1da0-7fa4-a501-f4c7b163{seq:04d}",
-                 eventType="EV-RNT-05", schemaVersion=1, tenantId="001", payload=payload)
+                 eventType="EV-RNT-05", schemaVersion=1, occurredAt=timestamp, tenantId="001", payload=payload)
     lab.exec("kafka", "/opt/kafka/bin/kafka-console-producer.sh",
              "--bootstrap-server", "kafka:9092", "--topic", "001.rental.station-stock-changed",
              "--property", "parse.key=true", "--property", "key.separator=|",
@@ -68,14 +69,16 @@ def inventory(lab, tenant):
 def check(lab, phase, revision, count, seoul_status):
     print("Checking", phase, flush=True)
     deadline = time.monotonic() + 60
+    previous = {"decrease": [1, 5], "restore": [2, 4]}.get(phase)
     while True:
         require(inventory(lab, "002") == [1, 5], "Daejeon stock or sequence changed")
         actual = inventory(lab, "001")
+        remaining = deadline - time.monotonic()
+        require(remaining > 0, "Station event timeout")
         if actual == [revision, count]:
             break
-        require((revision, actual) in [(2, [1, 5]), (3, [2, 4])], "unexpected Seoul stock")
-        require(time.monotonic() < deadline, "Station event timeout")
-        time.sleep(1)
+        require(previous is not None and actual == previous, "unexpected Seoul stock")
+        time.sleep(min(1, remaining))
     for tenant, expected in [("001", seoul_status), ("002", cache_value("002", 3, "ACTIVE"))]:
         value = redis(lab, "GET", "tenant:status:" + tenant)
         require(value and json.loads(value) == expected, tenant + " Redis mismatch")

@@ -12,7 +12,7 @@
 | 서울 상태 PAUSED | 5 / 3 | 5 / 1 | 반납만 가능 | 정상 |
 | 서울 상태 ACTIVE | 5 / 3 | 5 / 1 | 정상 | 정상 |
 
-초기 데이터 생성 후 재고 테이블을 직접 변경하지 않는다. Kafka 토픽 `001.rental.station-stock-changed`에 서울 대여소 ID를 키로 발행한다. 소비가 지연되면 직전 차수와 수량만 최대 60초 허용한다. 각 단계에서 두 스키마의 대여소 ID·행 수·재고·차수, Redis의 `tenant:status:001`과 `tenant:status:002`, 양쪽 지도·검색·상세 HTTP 응답을 대조한다. Redis는 지자체 운영 상태에 쓰이며 재고는 PostgreSQL에서 확인한다.
+초기 데이터 생성 후 재고 테이블을 직접 변경하지 않는다. Kafka 토픽 `001.rental.station-stock-changed`에 서울 대여소 ID를 키로 발행한다. 합성 이벤트의 occurredAt과 changedAt은 동일한 한국 시각(+09:00)이다. 감소·복원 단계에서만 직전 차수와 수량을 허용하고 60초 안에 목표값을 확인해야 한다. 중지·재개 때는 차수 3과 재고 5를 즉시 확인한다. 모든 단계의 지도·검색·상세 응답에서 hasReturnStation이 true인지 검사한다. 각 단계에서 두 스키마의 대여소 ID·행 수·재고·차수, Redis의 `tenant:status:001`과 `tenant:status:002`, 양쪽 지도·검색·상세 HTTP 응답을 대조한다. Redis는 지자체 운영 상태에 쓰이며 재고는 PostgreSQL에서 확인한다.
 
 ## 미실시 범위
 

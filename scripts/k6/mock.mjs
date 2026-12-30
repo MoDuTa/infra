@@ -45,9 +45,9 @@ export function mock(mode='normal') {
     }
     if (mode==='badQuery' && search) row.stationName='무관한 이름';
     if (detail) return send(200,{data:{...row,address:'합성 주소',rackCount:mode==='badRack'?0:10,
-      hasReturnStation:true,operatingHours:null,closedDays:null}});
+      hasReturnStation:mode!=='noReturnDetail',operatingHours:null,closedDays:null}});
     const cluster = map && ['clusters','badCluster'].includes(mode);
-    const page = {nextCursor:null,size:500,tenantGuide:row.tenantGuide,hasReturnStation:true,
+    const page = {nextCursor:null,size:500,tenantGuide:row.tenantGuide,hasReturnStation:mode!==(map?'noReturnMap':'noReturnSearch'),
       ...(map?{mode:cluster?'CLUSTERS':'POINTS'}:{hasMore:false})};
     if (cluster && mode!=='badCluster') page.size=400;
     if (search && mode==='badSize') page.size=400;
