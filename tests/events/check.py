@@ -8,6 +8,8 @@ from urllib.error import URLError
 
 from confluent_kafka import Consumer, KafkaException, TopicPartition
 
+from validation import validate_alert
+
 sys.path.insert(0, "/verify")
 import broker
 import store
@@ -180,6 +182,40 @@ def verify(db, records):
     print("REAL", len(records), "rides: 300P each, ledger, budget, statistics, history, alert Outbox OK")
 
 
+def verify_alerts(db, records):
+    users = {r["event"]["payload"]["userId"] for r in records}
+    rows = db.execute("""
+        SELECT event_id::text AS id, topic, message_key, payload
+        FROM central_mileage.outbox_event
+        WHERE event_type='EV-MIL-02' AND payload->>'alertType'='MIL_EARNED'
+    """).fetchall()
+    require(len(rows) == len(records) and {r["message_key"] for r in rows} == users,
+            "missing or duplicate alert")
+    pending = {r["id"]: r for r in rows}
+    reader = consumer("integration-alert-observer")
+    try:
+        partitions = []
+        for topic in {r["topic"] for r in rows}:
+            meta = reader.list_topics(topic, timeout=10).topics[topic]
+            require(not meta.error and meta.partitions, "alert topic unavailable")
+            partitions.extend(TopicPartition(topic, i, 0) for i in meta.partitions)
+        reader.assign(partitions)
+        deadline = time.monotonic() + 30
+        while pending:
+            require(time.monotonic() < deadline, "missing alert in Kafka")
+            msg = reader.poll(1)
+            if msg is None:
+                continue
+            require(not msg.error(), "alert poll failed")
+            event = json.loads(msg.value())
+            if event["eventId"] in pending:
+                row = pending.pop(event["eventId"])
+                validate_alert(row, msg.topic(), msg.key().decode(), event)
+    finally:
+        reader.close()
+    print("EV-MIL-02 Kafka readback OK", len(rows))
+
+
 def main(phase, db, state):
     records = state["records"]
     if phase == "init":
@@ -218,6 +254,7 @@ def main(phase, db, state):
             verify_delivery(record)
         relay(db, records[-1])
         verify(db, records)
+        verify_alerts(db, records)
         print("Recovery OK")
     else:
         raise ValueError("phase")
