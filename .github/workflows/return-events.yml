@@ -1,0 +1,28 @@
+name: Return event integration
+on:
+  pull_request:
+    paths:
+      - 'tests/events/**'
+      - 'tests/tenant-data/build.py'
+      - 'tests/integration/compose.yaml'
+      - 'scripts/kafka-outbox/**'
+      - '.github/workflows/return-events.yml'
+permissions:
+  contents: read
+jobs:
+  return-events:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: python3 -B -m unittest discover -s tests/events -v
+      - name: Exercise real consumers with synthetic Rental events
+        env:
+          BACKEND_REF: a6ed5c63198befb4616612c53108f43309682f92
+        run: |
+          export BACKEND_REPO="$RUNNER_TEMP/backend"
+          git init -q "$BACKEND_REPO"
+          git -C "$BACKEND_REPO" fetch --depth=1 https://github.com/MoDuTa/backend.git "$BACKEND_REF"
+          bash tests/events/run.sh

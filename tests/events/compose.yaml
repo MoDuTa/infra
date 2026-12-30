@@ -1,0 +1,54 @@
+networks:
+  default:
+    internal: true
+
+x-app: &app
+  volumes:
+    - ${BACKEND_DIR:?}/backend/local/local.yaml:/local.yaml:ro
+  environment: &env
+    SPRING_CONFIG_IMPORT: file:/local.yaml
+    SPRING_PROFILES_ACTIVE: local
+    SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/rehearsal
+    SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    SPRING_DATA_REDIS_HOST: redis
+    JAVA_TOOL_OPTIONS: -Xmx512m -XX:ActiveProcessorCount=2
+
+services:
+  db:
+    extends: {file: ../../scripts/kafka-outbox/compose.yaml, service: db}
+    volumes:
+      - ${BACKEND_DIR:?}/backend/local/init-schemas.sql:/docker-entrypoint-initdb.d/schemas.sql:ro
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "rehearsal"]
+      interval: 3s
+      retries: 30
+  redis:
+    extends: {file: ../integration/compose.yaml, service: redis}
+  kafka:
+    extends: {file: ../../scripts/kafka-outbox/compose.yaml, service: kafka}
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
+      interval: 5s
+      timeout: 12s
+      retries: 20
+  mileage:
+    <<: *app
+    image: ${PREFIX:?}-mileage
+  statistics:
+    <<: *app
+    image: ${PREFIX:?}-statistics
+    environment:
+      <<: *env
+      MODUTA_STATISTICS_ANON_KEY_SALT: ${STATS_SALT:?}
+  history:
+    <<: *app
+    image: ${PREFIX:?}-rental-central
+  probe:
+    image: ${PREFIX:?}-probe
+    entrypoint: ["sleep", "infinity"]
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    tmpfs: ["/tmp"]
+    volumes:
+      - .:/suite:ro
