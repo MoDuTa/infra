@@ -20,6 +20,11 @@
 - [ ] 1/6 승인 후 추적을 끈 채 central·서울·대전에서 TCP 9411의 GET /health, HTTP 200·UP, 거부 대조와 CNI 로그, 시험 자원 회수와 워커 여유를 확인한다. 합성 전송은 별도 승인한다.
 - [ ] 공통 모듈의 민감정보 제거와 Gateway 헤더 차단 구현 병합, 실제 배포 이미지 SHA·digest, 확정 변수와 환경 승인을 확인한다. 1/13 이후 실제 HTTP·Kafka·Outbox·장애 시 업무 지속과 시험별 JSON·화면·체크섬을 대조한다.
 
+## Kafka와 Outbox 장애 대응
+
+- [ ] [모니터링 승인 조건](monitoring-kafka-outbox.md#승인과-재현)에 따라 CNI, Kafka 읽기 권한, 관리 경로, 수신 채널과 플랫폼 여유를 대조한다.
+- [ ] 승인된 시험에서 발행 대기와 소비 지연을 구분하고 복구 후 원장·재고·커밋·해제 통지를 확인한다.
+
 ## v0.45 네트워크와 시험 일정
 
 [네트워크 모듈](../terraform/modules/network/README.md)과 [모의 연결 검사](../terraform/modules/network/tests/routes.tftest.hcl)는 로컬에서 검증한다. 팀원 개인 AWS 프리티어 계정은 사용하지 않는다. 아래 실환경 확인은 교육기관의 사용 승인을 받은 demo에서만 수행한다.

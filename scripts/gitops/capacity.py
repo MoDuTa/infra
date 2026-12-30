@@ -200,6 +200,8 @@ def platform_cases(rows):
                 simultaneous=evaluate(copies=2, surge=1), twoNodes=evaluate(nodes=2))
 
 
+OBSERVER = Size(75, 128, 250, 256)
+ALERTMANAGER = Size(50, 128, 200, 256)
 STATE = Size(50, 128, 200, 256)
 # Sensitivity only. Kubelet resource metrics avoid a host-mounted DaemonSet.
 NODE_AGENT = Size(50, 64, 100, 128)
@@ -209,6 +211,26 @@ def ingestion(targets, series, seconds=30, hours=6):
     require(all(type(n) is int and n > 0 for n in (targets, series, seconds, hours)), "invalid sample budget")
     samples = targets * series * ((hours * 3600 + seconds - 1) // seconds)
     return dict(activeSeries=targets * series, samples=samples, estimatedBlockBytes=samples * 2)
+
+
+def stream_cases(rows):
+    def case(*names, workers=1):
+        additions = {"observer": OBSERVER, "alertmanager": ALERTMANAGER, "state": STATE}
+        inventory = [*rows]
+        for name in names:
+            if name == "prometheus":
+                inventory.append(next(r for r in rows if r["name"] == name))
+            else:
+                inventory.append(row(name, "platform", "monitoring", "platform", 1, additions[name]))
+        return capacity(group("platform"), inventory, workers)
+
+    pair = ("observer", "alertmanager")
+    full = (*pair, "state")
+    return dict(core=case(), observer=case("observer"), alerts=case("alertmanager"),
+                both=case(*pair), full=case(*full), restart=case(*full, "observer"),
+                replace=case(*full, "prometheus"), overlap=case(*full, *full, "state", "prometheus"),
+                maximum=case(*full, workers=SCENARIOS["expanded"][ROLES.index("platform")]),
+                recover=case(*pair, "observer"))
 
 
 def monitoring_cases(rows):
@@ -228,7 +250,7 @@ def monitoring_cases(rows):
             result[role] = capacity(group(role), data, count)
         return result
 
-    return dict(before=capacity(group("platform"), baseline, 1),
+    return dict(stream=stream_cases(rows), before=capacity(group("platform"), baseline, 1),
                 planned=capacity(group("platform"), rows, 1),
                 core=capacity(group("platform"), rows, 1),
                 extended=surge(), prometheusOverlap=surge("prometheus"),

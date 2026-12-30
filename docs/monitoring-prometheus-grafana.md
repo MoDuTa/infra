@@ -131,4 +131,4 @@ kubectl kustomize kubernetes/metrics/runtime
 | 1/19~20 | k6 부하·복구, P95·P99·지역 영향, 도입 전후 CPU 크레딧·throttling·OOMKilled·누락 비교 |
 | 1/21 | 최종 회귀와 증빙 이관 |
 
-24차는 Kafka Exporter의 승인된 그룹·토픽 조회 권한과 별도 Pod, JMX Exporter의 브로커 JVM·접근 제어·에이전트 부하, 애플리케이션 계측의 추가 시계열을 비교한다. 그룹·토픽·파티션별 최신 오프셋과 커밋 차이, 토픽 합계·최대 지연, 브로커 가용성을 분리한다. 커밋 없음은 0으로 치환하지 않는다. 기존 공통 이벤트 코드의 moduta.outbox.pending·oldest.pending·failed와 moduta.event.moved를 실제 노출명으로 대조하고 중복 인스턴스의 같은 원장을 더하지 않는다. 재시도·실패·DLQ 이동과 가장 오래된 미발행 대기 초를 구분한다. ACL·계정·DB를 변경하지 않는다. Alertmanager와 외부 채널은 수신자·임계 지속 시간·해제·중복 방지를 승인 후 검증한다.
+[24차 Kafka·Outbox 운영 절차](monitoring-kafka-outbox.md)에 수집기 선택, 지연과 미발행 집계, 추가 대시보드 두 개, 장애 통지 및 자원 검토 결과를 정리했다. 기본 수집 범위는 유지한다.
