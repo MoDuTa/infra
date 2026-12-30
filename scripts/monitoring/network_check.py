@@ -7,46 +7,82 @@ import argparse
 import json
 import re
 
-NAMESPACES = {"central": "central", "region-001": "seoul", "region-002": "daejeon"}
+if __package__:
+    from .settings import NAME, NAMESPACES, SCOPE
+else:
+    from settings import NAME, NAMESPACES, SCOPE
+
 PYTHON = "python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f"
 LABEL = "moduta.io/zipkin-check"
 
 PROGRAM = '''
-import http.client, json, os, secrets, socket, time
+import http.client, json, os, socket
 from contextlib import closing
+
 host = "zipkin.monitoring.svc.cluster.local"
-region = os.environ["CHECK_REGION"]
-service = "synthetic-" + region
-print("DNS", socket.gethostbyname(host))
+
+def unique(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError
+    return dict(pairs)
+
+def invalid(_):
+    raise ValueError
+
 def unreachable(port):
     try:
         with socket.create_connection((host, port), timeout=4):
             raise SystemExit("unexpected TCP success")
     except (TimeoutError, ConnectionRefusedError):
         print("TCP unavailable", port, "verify policy logs separately")
-unreachable(9412)
-if os.environ["CHECK_MODE"] == "denied":
-    unreachable(9411)
-    raise SystemExit(0)
+
 def call(method, path, body=None):
-    with closing(http.client.HTTPConnection(host, 9411, timeout=5)) as conn:
-        conn.request(method, path, body, {"Content-Type": "application/json"})
-        response = conn.getresponse()
-        raw = response.read(65537)
-        if response.status != (202 if body else 200) or len(raw) > 65536:
-            raise SystemExit("status or size")
-        return None if body else json.loads(raw)
-if call("GET", "/health").get("status") != "UP":
+    try:
+        with closing(http.client.HTTPConnection(host, 9411, timeout=5)) as conn:
+            conn.request(method, path, body, {"Content-Type": "application/json"})
+            response = conn.getresponse()
+            length = response.getheader("Content-Length")
+            raw = response.read(65537)
+            if response.status != (202 if body is not None else 200) or len(raw) > 65536:
+                raise SystemExit("status or size")
+            if length is not None and (not length.isascii() or not length.isdigit() or int(length) != len(raw)):
+                raise SystemExit("invalid size")
+            if method == "GET":
+                return json.loads(raw.decode("utf8"), object_pairs_hook=unique, parse_constant=invalid)
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        raise SystemExit("request or JSON failed")
+
+try:
+    socket.gethostbyname(host)
+    print("DNS OK")
+    unreachable(9412)
+    if os.environ["CHECK_MODE"] == "denied":
+        unreachable(9411)
+        raise SystemExit(0)
+    if os.environ["CHECK_MODE"] != "allowed":
+        raise SystemExit("invalid mode")
+except OSError:
+    raise SystemExit("DNS or control failed")
+health = call("GET", "/health")
+if not isinstance(health, dict) or health.get("status") != "UP":
     raise SystemExit("unhealthy")
+print("TCP 9411 HTTP 200 UP")
+'''
+
+
+def synthetic_program():
+    return PROGRAM + '''
+import secrets, time
+region = os.environ["CHECK_REGION"]
 trace, span = secrets.token_hex(16), secrets.token_hex(8)
 item = dict(traceId=trace, id=span, name="synthetic", kind="SERVER",
-            localEndpoint=dict(serviceName=service), timestamp=time.time_ns()//1000, duration=1)
+            localEndpoint=dict(serviceName="synthetic-" + region), tags={"moduta.region": region},
+            timestamp=time.time_ns()//1000, duration=1)
 call("POST", "/api/v2/spans", json.dumps([item]))
-print("SYNTHETIC", region, trace, span)
 time.sleep(3)
 if call("GET", "/api/v2/trace/" + trace) != [item]:
     raise SystemExit("synthetic trace mismatch")
-print("verified")
+print("synthetic round trip verified")
 '''
 
 
@@ -69,7 +105,10 @@ def fixtures(namespace, run):
                    metadata=dict(name=name + "-" + mode, namespace=namespace),
                    spec=dict(replicas=1, selector=dict(matchLabels=labels),
                              template=dict(metadata=dict(labels=labels), spec=pod)))
-    peer = dict(namespaceSelector=dict(matchLabels={"kubernetes.io/metadata.name": namespace}),
+    match = {NAME: namespace}
+    if namespace != "central":
+        match[SCOPE] = "region"
+    peer = dict(namespaceSelector=dict(matchLabels=match),
                 podSelector=dict(matchLabels={LABEL: run + "-allowed"}))
     yield dict(apiVersion="networking.k8s.io/v1", kind="NetworkPolicy",
                metadata=dict(name=name, namespace="monitoring"),
@@ -77,11 +116,25 @@ def fixtures(namespace, run):
                          policyTypes=["Ingress"], ingress=[{"from": [peer], "ports": [{"protocol": "TCP", "port": 9411}]}]))
 
 
+def cleanup_targets(namespace, run):
+    # Inventory for manual UID comparison only. Remove the extra grant first.
+    return [(d["kind"], d["metadata"]["namespace"], d["metadata"]["name"])
+            for d in reversed(list(fixtures(namespace, run)))]
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("namespace", choices=NAMESPACES)
     parser.add_argument("run", help="12 unique lower-case hex digits per namespace")
-    parser.add_argument("--program", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--program", action="store_true", help="health only")
+    mode.add_argument("--synthetic-program", action="store_true", help="health plus synthetic round trip")
+    mode.add_argument("--cleanup-targets", action="store_true", help="print names only")
     args = parser.parse_args()
     docs = list(fixtures(args.namespace, args.run))
-    print(PROGRAM if args.program else json.dumps(dict(apiVersion="v1", kind="List", items=docs), indent=2))
+    if args.cleanup_targets:
+        print(json.dumps(cleanup_targets(args.namespace, args.run)))
+    elif args.program or args.synthetic_program:
+        print(synthetic_program() if args.synthetic_program else PROGRAM)
+    else:
+        print(json.dumps(dict(apiVersion="v1", kind="List", items=docs), indent=2))

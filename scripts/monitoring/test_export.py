@@ -172,6 +172,71 @@ class Export(unittest.TestCase):
         self.one.pop("tags")
         self.assertEqual(ex.sanitize(self.one)["region"], "unknown")
 
+    def test_conflicting_scope(self):
+        for service, tag in [("synthetic-region-001", "region-002"), ("gateway", "region-001"),
+                             ("station", "central"), ("rental", "region-003"), ("rental", "region-01")]:
+            with self.subTest(service, tag=tag), self.assertRaises(ex.Refuse):
+                ex.sanitize(dict(self.one, localEndpoint=dict(serviceName=service), tags={"moduta.region": tag}))
+
+    def test_share_has_only_aggregate_columns(self):
+        _, out = self.run_export(self.row)
+        report = (out / "aggregate.md").read_text()
+        for value in [self.trace, self.args.test, self.args.commit, self.args.version,
+                      "traceId", "spanId", "parentId", *[s["id"] for s in self.row]]:
+            self.assertNotIn(value, report)
+        self.assertIn("gateway | central | 2 | 96000 | 0", report)
+        self.assertIn("100%", report)
+        self.assertIn("unknown", report)
+
+    def test_expansion_requires_approval_for_synthetic_and_rental(self):
+        name = "synthetic-region-003"
+        tags = {"moduta.region": "region-003"}
+        span = dict(self.one, tags=tags)
+        with self.assertRaises(ex.Refuse):
+            ex.query(start=1, end=2, service=name)
+        with patch.dict(ex.NAMESPACES, {"region-003": "example"}):
+            self.assertEqual(ex.query(start=1, end=2, service=name)[1]["serviceName"], name)
+            self.assertEqual(ex.sanitize(dict(span, localEndpoint=dict(serviceName=name)))["region"], "region-003")
+            groups = [[ex.sanitize(dict(span, tags={"moduta.region": ns}))] for ns in ex.NAMESPACES]
+            report = ex.aggregate(groups, dict(test="INT-123", samplingPercent=10, status="sampled", missing="possible"))
+            for ns in ("central", "region-001", "region-002", "region-003"):
+                self.assertEqual(report.count("rental | " + ns + " | 1 |"), 1)
+
+    def test_reject_nested_raw_information(self):
+        raw = {"requestId": "private", "error": {"detail": "private"}}
+        for extra in (dict(tags={"error": raw}), dict(localEndpoint={"serviceName": "gateway", "extra": raw}),
+                      dict(annotations=[raw]), dict(tags={"eventId": "private"})):
+            self.reject([dict(self.row[0], **extra)], "unsafe")
+
+    def test_ip_and_error_not_in_review_copy(self):
+        row = dict(self.row[0], localEndpoint={"serviceName": "gateway", "ipv4": "192.0.2.19", "port": 8080},
+                   tags={"http.status_code": "500", "moduta.region": "central"})
+        _, out = self.run_export([row])
+        share = (out / "aggregate.md").read_text()
+        self.assertIn("gateway | central | 1 | 50000 | 1", share)
+        for field in ("192.0.2.19", "8080", "http.status_code", "moduta.region"):
+            self.assertNotIn(field, share)
+        (out / "aggregate.md").write_text("changed")
+        with self.assertRaises(RuntimeError):
+            checked_files(out)
+
+    def test_missing_leaf_detected_by_independent_count(self):
+        self.args.expected_spans = 0
+        self.reject(self.row, "invalid-expected")
+        self.args.expected_spans = 5
+        status, out = self.run_export(self.row[:-1])
+        self.assertEqual(status, "count-mismatch")
+        self.assertIn("detected", (out / "aggregate.md").read_text())
+        self.assertEqual(self.run_export(self.row)[0], "observed")
+
+    def test_read_only_output(self):
+        os.chmod(self.root, 0o500)
+        try:
+            with self.assertRaisesRegex(ex.Refuse, "unsafe-directory"):
+                self.run_export(self.row)
+        finally:
+            os.chmod(self.root, 0o700)
+
     def test_limit_is_not_complete(self):
         t = self.row[0]["timestamp"] // 1000
         self.args.trace, self.args.limit, self.args.start, self.args.end = None, 1, t-5, t+25
@@ -260,6 +325,7 @@ class NetworkProbe(unittest.TestCase):
             tcp.side_effect = [TimeoutError, TimeoutError if unavailable else contextlib.nullcontext()]
             conn = client.return_value
             reply = conn.getresponse.return_value
+            reply.getheader.return_value = None
             spans = []
 
             def handle(method, path, body, headers):
@@ -277,7 +343,7 @@ class NetworkProbe(unittest.TestCase):
                     reply.read.return_value = b"[]" if mismatch else json.dumps(spans).encode()
 
             conn.request.side_effect = handle
-            exec(network_check.PROGRAM, {})
+            exec(network_check.synthetic_program(), {})
             self.assertEqual(conn.request.call_count, 3)
 
     def test_allowed_roundtrip(self):
