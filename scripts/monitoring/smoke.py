@@ -77,19 +77,19 @@ def samples():
 
 def checked_files(out):
     entries = (out / "SHA256SUMS").read_text().splitlines()
-    verify(len(entries) == 3, "missing digest")
+    expected = {"metadata.json", "summary.md", "traces.json", "aggregate.md"}
+    verify(len(entries) == len(expected), "missing digest")
     names = set()
     for line in entries:
         digest, name = line.split("  ")
-        verify(name in {"metadata.json", "summary.md", "traces.json"}, "unknown artifact")
+        verify(name in expected and not (out / name).is_symlink(), "unknown artifact")
         verify(hashlib.sha256((out / name).read_bytes()).hexdigest() == digest, "bad digest")
         names.add(name)
-    verify(len(names) == 3, "missing artifact")
+    verify(names == expected, "missing artifact")
     return json.loads((out / "traces.json").read_text())
 
 
-def collect(binding, parent, commit):
-    spans, http_id, kafka_id = samples()
+def ingest(binding, spans):
     url = "http://" + binding
     with closing(http.client.HTTPConnection(binding, timeout=5)) as conn:
         conn.request("POST", "/api/v2/spans", json.dumps(spans), {"Content-Type": "application/json"})
@@ -101,6 +101,12 @@ def collect(binding, parent, commit):
     else:
         raise RuntimeError("ingest timeout")
 
+
+def collect(binding, parent, commit):
+    spans, http_id, kafka_id = samples()
+    ingest(binding, spans)
+    url = "http://" + binding
+
     def run(*flags, code=0):
         result = subprocess.run([sys.executable, str(EXPORTER), "--url", url, "--out", str(parent),
                                  "--test", "SYN-022", "--sampling", "100", "--commit", commit,
@@ -111,6 +117,9 @@ def collect(binding, parent, commit):
     window = ["--start", str(spans[0]["timestamp"] // 1000 - 1000), "--end", str(time.time_ns() // 1000000)]
     whole = run(*window)
     results = checked_files(whole)
+    report = (whole / "aggregate.md").read_text()
+    verify(all(s[k] not in report for s in spans for k in ("id", "traceId"))
+           and "rental | region-001" in report and "rental | region-002" in report, "unsafe aggregate")
     expected = {(s["traceId"], s["id"], s.get("parentId"), s["duration"], s["tags"]["moduta.region"],
                  s["localEndpoint"]["serviceName"], s["kind"]) for s in spans}
     actual = {(s["traceId"], s["spanId"], s["parentId"], s["durationUs"], s["region"], s["service"], s["kind"])
@@ -140,6 +149,35 @@ def stop(container):
     print("SIGTERM exit", status["ExitCode"], "seconds", round(time.monotonic() - begin, 2))
 
 
+def check_retention(create):
+    # A single trace can consume the entire two-span budget.
+    small = create("2")
+    try:
+        docker("start", small)
+        binding = ready(small)
+        spans, first, _ = samples()
+        ingest(binding, spans[:2])
+        path = "/api/v2/trace/" + first
+        verify(len(fetch("http://"+binding, path)) == 2, "expected two retained spans")
+        ingest(binding, [spans[-1]])
+        verify(fetch("http://"+binding, path) == [], "old trace not evicted")
+        stop(small)
+        print("PASS MEM_MAX_SPANS=2 evicted the oldest two-span trace")
+    finally:
+        docker("rm", "-f", small)
+
+    bad = create("invalid")
+    try:
+        docker("start", bad)
+        code = docker("wait", bad, timeout=60)
+        logs = docker("logs", bad)
+        verify(code == "1" and "ZipkinConfiguration$InMemoryConfiguration" in logs
+               and 'NumberFormatException: For input string: "invalid"' in logs, "invalid span limit")
+        print("PASS rejected invalid MEM_MAX_SPANS")
+    finally:
+        docker("rm", "-f", bad)
+
+
 def run_local(commit):
     verify(not os.environ.get("DOCKER_HOST") and
            docker("context", "inspect", "--format", "{{.Endpoints.docker.Host}}").startswith("unix://"),
@@ -147,14 +185,18 @@ def run_local(commit):
     name = "moduta-zipkin-" + secrets.token_hex(8)
     docker("pull", IMAGE, timeout=240)
     network = docker("network", "create", name)
+
+    def create(limit):
+        return docker("create", "--network", network, "--name", name + "-" + limit, "--user", "1000:1000",
+                      "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m",
+                      "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
+                      "--cpus=.5", "--memory=1g", "-p", "127.0.0.1::9411",
+                      "-e", "STORAGE_TYPE=mem", "-e", "MEM_MAX_SPANS="+limit,
+                      "-e", "JAVA_OPTS="+OPTIONS+" -XX:+PrintFlagsFinal", IMAGE)
+
     container = None
     try:
-        container = docker("create", "--network", network, "--name", name, "--user", "1000:1000",
-                           "--read-only", "--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=32m",
-                           "--security-opt", "no-new-privileges", "--cap-drop", "ALL",
-                           "--cpus=.5", "--memory=1g", "-p", "127.0.0.1::9411",
-                           "-e", "STORAGE_TYPE=mem", "-e", "MEM_MAX_SPANS=10000",
-                           "-e", "JAVA_OPTS="+OPTIONS+" -XX:+PrintFlagsFinal", IMAGE)
+        container = create("10000")
         start = time.monotonic()
         docker("start", container)
         binding = ready(container)
@@ -173,11 +215,16 @@ def run_local(commit):
                                  capture_output=True, text=True, timeout=30)
             verify(bad.returncode == 1 and "heap" in (bad.stdout+bad.stderr).lower(), "expected JVM failure")
             print("PASS rejected invalid heap")
+            check_retention(create)
             docker("start", container)
             binding = ready(container)
             for tid in [http_id, kafka_id]:
                 verify(fetch("http://"+binding, "/api/v2/trace/"+tid) == [], "expected volatile traces")
             verify(len(checked_files(directory)) == 4, "lost local evidence")
+            spans, first, _ = samples()
+            ingest(binding, spans[:5])
+            verify(len(fetch("http://"+binding, "/api/v2/trace/"+first)) == 5, "limit not restored")
+            print("PASS restored MEM_MAX_SPANS=10000 with five-span trace")
             stop(container)
             print("PASS restart, volatile trace loss and retained evidence")
     finally:

@@ -15,16 +15,16 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
+from settings import CENTRAL, NAMESPACES, REGIONAL
+
 KST = timezone(timedelta(hours=9))
 MAX_BYTES = 2 * 1024 * 1024
 MAX_TRACES = 100
 TIMEOUT = 8
-SERVICES = set(("gateway account tenant policy notification billing payment settlement mileage statistics "
-                "simulator rental station bike integration field-ops report prediction kafka "
-                "synthetic-central synthetic-region-001 synthetic-region-002").split())
+SERVICES = CENTRAL | REGIONAL | {"kafka"}
 OPERATIONS = set("get post put patch delete head http send receive publish process retry synthetic checkout".split())
 TAGS = {"error": {"", "true", "false"}, "http.method": {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"},
-        "messaging.system": {"kafka"}, "moduta.region": {"central", "region-001", "region-002"}}
+        "messaging.system": {"kafka"}, "moduta.region": NAMESPACES}
 
 
 class Refuse(Exception):
@@ -41,6 +41,22 @@ def hex_id(value, sizes):
             and int(value, 16) != 0)
 
 
+def approved_service(name):
+    return isinstance(name, str) and (name in SERVICES or
+            (name.startswith("synthetic-") and name.removeprefix("synthetic-") in NAMESPACES))
+
+
+def scope(service, tags):
+    if "moduta.region" not in tags:
+        return "unknown"
+    region = tags["moduta.region"]
+    if service.startswith("synthetic-"):
+        check(service == "synthetic-" + region, "scope-mismatch")
+    elif service != "kafka":
+        check(service in (CENTRAL if region == "central" else REGIONAL), "scope-mismatch")
+    return region
+
+
 def query(trace=None, start=None, end=None, service=None, limit=50):
     check(type(limit) is int and 1 <= limit <= MAX_TRACES, "invalid-limit")
     if trace is not None:
@@ -51,7 +67,7 @@ def query(trace=None, start=None, end=None, service=None, limit=50):
           "invalid-window")
     params = dict(endTs=end, lookback=end-start, limit=limit)
     if service is not None:
-        check(service in SERVICES, "invalid-service")
+        check(approved_service(service), "invalid-service")
         params["serviceName"] = service
     return "/api/v2/traces?" + urlencode(params), params
 
@@ -100,7 +116,7 @@ def fetch(url, path):
 def endpoint(value, local):
     check(type(value) is dict and value.keys() <= {"serviceName", "ipv4", "ipv6", "port"}, "unsafe-endpoint")
     name = value.get("serviceName")
-    check((not local and "serviceName" not in value) or (type(name) is str and name in SERVICES), "unsafe-service")
+    check((not local and "serviceName" not in value) or approved_service(name), "unsafe-service")
     for key in ("ipv4", "ipv6"):
         if key in value:
             try:
@@ -137,7 +153,7 @@ def sanitize(span):
     error = tags.get("error", "false") != "false" or int(tags.get("http.status_code", "200")) >= 500
     return dict(traceId=span["traceId"], spanId=span["id"], parentId=span.get("parentId"),
                 timestampUs=span["timestamp"], durationUs=span["duration"], kind=kind, service=service,
-                remote=remote, region=tags.get("moduta.region", "unknown"), error=error,
+                remote=remote, region=scope(service, tags), error=error,
                 shared=span.get("shared", False))
 
 
@@ -187,9 +203,11 @@ def normalize(data, params, sampling):
     return traces, not direct and len(rows) == params["limit"]
 
 
-def summary(traces, meta):
-    lines = [f"# {meta['test']} · {meta['collectedKST']} KST", "",
-             f"판정 {meta['status']} · 샘플링 {meta['samplingPercent']}% · 추적 {len(traces)}건",
+def aggregate(traces, meta):
+    # Only closed categories and counters can enter the review copy.
+    condition = meta["test"].split("-")[0]
+    lines = [f"# {condition} · 샘플링 {meta['samplingPercent']}%", "",
+             f"판정 {meta['status']} · 누락 {meta['missing']} · 전체성 미확인",
              "처리 시간은 span 합계이며 중첩 구간을 포함한다. 전체 업무 건수는 별도 로그와 대조한다.", "",
              "| 서비스 | 지역 | span 수 | 합계(µs) | 오류 표시 |", "|---|---|---:|---:|---:|"]
     totals = defaultdict(list)
@@ -199,6 +217,12 @@ def summary(traces, meta):
     for (service, region), spans in sorted(totals.items()):
         lines.append(f"| {service} | {region} | {len(spans)} | {sum(s['durationUs'] for s in spans)} "
                      f"| {sum(s['error'] for s in spans)} |")
+    return "\n".join(lines) + "\n"
+
+
+def summary(traces, meta):
+    lines = [f"# 내부 대조 {meta['test']} · {meta['collectedKST']} KST · 추적 {len(traces)}건", "",
+             aggregate(traces, meta)]
     for trace in traces:
         lines.extend(["", "## " + trace[0]["traceId"], ""])
         for s in sorted(trace, key=lambda x: x["timestampUs"]):
@@ -211,12 +235,13 @@ def save(parent, traces, meta):
     parent = Path(parent)
     check(parent.is_absolute() and parent.resolve(strict=True) == parent, "unsafe-directory")
     st = parent.stat()
-    check(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and not st.st_mode & 0o077, "unsafe-directory")
+    check(stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and st.st_mode & 0o777 == 0o700, "unsafe-directory")
     for p in (parent, *parent.parents):
         check(not os.path.lexists(p / ".git") and not ((p / "HEAD").exists() and (p / "objects").exists()),
               "repository-output")
     payloads = {"traces.json": json.dumps(traces, indent=2) + "\n",
                 "summary.md": summary(traces, meta),
+                "aggregate.md": aggregate(traces, meta),
                 "metadata.json": json.dumps(meta, indent=2) + "\n"}
     payloads["SHA256SUMS"] = "".join(hashlib.sha256(v.encode()).hexdigest() + "  " + k + "\n"
                                     for k, v in payloads.items())
@@ -240,14 +265,21 @@ def export(args):
     check(re.fullmatch(r"(?:SYN|INT|LOAD|NET)-[0-9]{3,6}", args.test), "invalid-test")
     check(hex_id(args.commit, (40,)) and hex_id(args.version, (40, 64)), "invalid-version")
     check(type(args.sampling) is int and 1 <= args.sampling <= 100, "invalid-sampling")
+    expected = getattr(args, "expected_spans", None)
+    check(expected is None or type(expected) is int and expected > 0, "invalid-expected-spans")
     path, params = query(args.trace, args.start, args.end, args.service, args.limit)
     data = fetch(args.url, path)
     traces, capped = normalize(data, params, args.sampling)
     status = "limit-reached" if capped else "sampled" if args.sampling < 100 else "observed"
+    count = sum(map(len, traces))
+    if expected is not None and count != expected:
+        status = "count-mismatch"
     meta = dict(test=args.test, collectedKST=datetime.now(KST).isoformat(), query=params, status=status,
                 samplingPercent=args.sampling, gitCommit=args.commit, deployment=args.version,
-                traceCount=len(traces), queryLimitReached=capped, populationComplete="unverified",
-                missing="possible" if status != "observed" else "unknown")
+                traceCount=len(traces), spanCount=count, expectedSpans=expected,
+                queryLimitReached=capped, populationComplete="unverified",
+                missing="detected" if expected and count < expected else
+                "possible" if status != "observed" else "unknown")
     return status, save(args.out, traces, meta)
 
 
@@ -266,6 +298,7 @@ def main():
     parser.add_argument("--service")
     parser.add_argument("--start", type=int)
     parser.add_argument("--end", type=int)
+    parser.add_argument("--expected-spans", type=int, help="independent expected count for this query")
     parser.add_argument("--limit", type=int, default=50)
     try:
         args = parser.parse_args()

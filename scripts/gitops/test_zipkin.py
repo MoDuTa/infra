@@ -10,7 +10,8 @@ from pathlib import Path
 from jsonschema import ValidationError
 
 import zipkin as z
-from catalog import ROOT, UNITS, dump
+from catalog import ROOT, TENANTS, UNITS, dump
+import regions
 from manifests import documents, resources, schemas, validate_documents
 from monitoring.network_check import fixtures, PROGRAM, NAMESPACES
 
@@ -93,22 +94,67 @@ class ZipkinPlatform(unittest.TestCase):
             with self.subTest(key), self.assertRaises((ValueError, ValidationError)):
                 z.check_runtime(list(docs.values()))
 
-    def test_allowed_pairs(self):
-        policy = self.by["NetworkPolicy"]["spec"]
-        z.check_policy(policy)
-        rule, = policy["ingress"]
-        allowed = set()
+    def test_region_peer_uses_shared_scope(self):
+        rule, = self.by["NetworkPolicy"]["spec"]["ingress"]
+        peer = rule["from"][1]
+        self.assertEqual(peer["namespaceSelector"], {"matchLabels": {"moduta.io/scope": "region"}})
+
+    def services(self, labels):
+        rule, = self.by["NetworkPolicy"]["spec"]["ingress"]
+        result = set()
         for peer in rule["from"]:
-            sel = peer["namespaceSelector"]
-            namespaces = (list(sel["matchLabels"].values()) if "matchLabels" in sel
-                          else sel["matchExpressions"][0]["values"])
-            services = peer["podSelector"]["matchExpressions"][0]["values"]
-            allowed.update((ns, app) for ns in namespaces for app in services)
+            if peer["namespaceSelector"]["matchLabels"].items() <= labels.items():
+                expr, = peer["podSelector"]["matchExpressions"]
+                self.assertEqual((expr["key"], expr["operator"]), (z.LABEL, "In"))
+                result.update(expr["values"])
+        return result
+
+    def test_allowed_pairs(self):
+        z.check_policy(self.by["NetworkPolicy"]["spec"])
+        allowed = set()
+        for ns in [*NAMESPACES, "ai", "other"]:
+            labels = {z.NS_LABEL: ns}
+            if ns in regions.namespaces():
+                labels[regions.SCOPE] = "region"
+            allowed.update((ns, app) for app in self.services(labels))
+        self.assertEqual(len(allowed), 12 + 7 * 2)
         self.assertEqual(allowed, {(u.namespace, u.labels[z.LABEL]) for u in UNITS.values() if u.key != "admin-web"})
         self.assertIn(("central", "simulator"), allowed)
         for pair in [("central", "admin-web"), ("ai", "ai-inference"), ("region-002", "payment"),
                      ("central", "station"), ("central", "test"), ("other", "rental")]:
             self.assertNotIn(pair, allowed)
+
+    def test_additional_approved_region_without_policy_edit(self):
+        extra = dict(TENANTS, example="003")
+        ns = regions.candidates(extra)[-1]["metadata"]
+        self.assertEqual(ns["name"], "region-003")
+        labels = {z.NS_LABEL: ns["name"]}
+        self.assertFalse(self.services(labels))
+        self.assertEqual(self.services({**labels, **ns["labels"]}), z.REGIONAL)
+        self.assertNotIn(ns["name"], NAMESPACES)
+        self.assertNotIn(ns["name"], json.dumps(self.items))
+
+    def test_split_peer_and_extra_grant(self):
+        for split in (True, False):
+            spec = copy.deepcopy(self.by["NetworkPolicy"]["spec"])
+            rule, = spec["ingress"]
+            if split:
+                region = rule["from"][-1]
+                rule["from"].append(dict(podSelector=region.pop("podSelector")))
+            else:
+                rule["from"][-1]["namespaceSelector"] = {}
+            with self.assertRaises(ValueError):
+                z.check_policy(spec)
+
+    def test_other_monitoring_policies_cannot_select_zipkin(self):
+        docs = documents(subprocess.check_output(["kubectl", "kustomize", str(ROOT / "kubernetes/metrics/runtime")]))
+        z.check_neighbors(docs)
+        policy = next(d for d in docs if d["kind"] == "NetworkPolicy")
+        with self.assertRaises(ValueError):
+            z.check_neighbors(docs + [policy])
+        policy["spec"]["podSelector"] = {}
+        with self.assertRaises(ValueError):
+            z.check_neighbors(docs)
 
     def test_reject_broader_network(self):
         for mode in ("namespace", "pod", "cidr", "all", "udp", "port", "egress", "admin"):
@@ -138,7 +184,12 @@ class ZipkinPlatform(unittest.TestCase):
             deny, allow, policy = list(fixtures(ns, "123456789abc"))
             validate_documents([deny, allow, policy], schemas())
             peer, = policy["spec"]["ingress"][0]["from"]
-            self.assertEqual(peer["namespaceSelector"]["matchLabels"], {z.NS_LABEL: ns})
+            labels = {z.NS_LABEL: ns}
+            if ns != "central":
+                labels["moduta.io/scope"] = "region"
+            self.assertEqual(peer["namespaceSelector"], dict(matchLabels=labels))
+            self.assertEqual(set(peer), {"namespaceSelector", "podSelector"})
+            self.assertEqual(policy["spec"]["ingress"][0]["ports"], [{"protocol": "TCP", "port": 9411}])
             self.assertEqual(peer["podSelector"], allow["spec"]["selector"])
             self.assertNotEqual(peer["podSelector"], deny["spec"]["selector"])
             self.assertNotIn(z.LABEL, allow["spec"]["selector"]["matchLabels"])

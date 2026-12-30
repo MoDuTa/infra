@@ -7,7 +7,7 @@ from catalog import ARGO, AUTO, CLUSTER, KIND, REPO, ROOT, UNITS, dump, require
 from capacity import ZIPKIN
 from manifests import documents, schemas, validate_documents
 
-from monitoring.settings import IMAGE, OPTIONS
+from monitoring.settings import CENTRAL, IMAGE, NAMESPACES, OPTIONS, REGIONAL, SCOPE
 
 DIRECTORY = "kubernetes/monitoring/zipkin"
 APP = "moduta-zipkin"
@@ -22,20 +22,29 @@ KINDS = [("", "ServiceAccount"), ("", "Service"), ("apps", "Deployment"),
 
 def check_policy(spec):
     allowed = {(u.namespace, u.name) for u in UNITS.values() if u.key != "admin-web"}
-    central = sorted(name for ns, name in allowed if ns == "central")
-    regional = sorted(name for ns, name in allowed if ns == "region-001")
-    require(len(allowed) == 26 and "simulator" in central and
-            regional == sorted(name for ns, name in allowed if ns == "region-002"), "source inventory")
+    require(allowed == {(ns, service) for ns in NAMESPACES
+                        for service in (CENTRAL if ns == "central" else REGIONAL)}, "source inventory")
 
     def peer(namespace, names):
         selector = dict(matchExpressions=[dict(key=LABEL, operator="In", values=names)])
         return dict(namespaceSelector=namespace, podSelector=selector)
 
-    regions = dict(matchExpressions=[dict(key=NS_LABEL, operator="In", values=["region-001", "region-002"])])
-    sources = [peer(dict(matchLabels={NS_LABEL: "central"}), central), peer(regions, regional)]
+    sources = [peer(dict(matchLabels={NS_LABEL: "central"}), sorted(CENTRAL)),
+               peer(dict(matchLabels={SCOPE: "region"}), sorted(REGIONAL))]
     rule = {"ports": [dict(protocol="TCP", port=9411)], "from": sources}
     require(spec == dict(podSelector=dict(matchLabels=SELECT), policyTypes=["Ingress", "Egress"],
                          ingress=[rule], egress=[]), "incorrect namespace, port, identity or egress")
+
+
+def check_neighbors(items):
+    """No additional policy in the shared metrics bundle may select Zipkin."""
+    policies = [item for item in items if item["kind"] == "NetworkPolicy"]
+    require(len(policies) == 2 and {p["metadata"]["name"] for p in policies} == {"grafana", "prometheus"},
+            "unexpected monitoring policies")
+    for policy in policies:
+        name = policy["metadata"]["name"]
+        require(policy["metadata"]["namespace"] == NS and
+                policy["spec"]["podSelector"] == {"matchLabels": {LABEL: name}}, "overlapping policy")
 
 
 def check_runtime(items):
@@ -133,6 +142,8 @@ if __name__ == "__main__":
     parser.add_argument("approved_main_sha")
     sha = parser.parse_args().approved_main_sha
     app = review(sha)
+    check_neighbors(documents(subprocess.check_output(
+        ["kubectl", "kustomize", str(ROOT / "kubernetes/metrics/runtime")], timeout=30)))
     # A reviewer still confirms the approved SHA and source repo independently.
     subprocess.run(["git", "merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"],
                    cwd=ROOT, check=True)

@@ -5,13 +5,14 @@ from pathlib import Path
 
 import yaml
 
+from regions import TENANTS
+
 ROOT = Path(__file__).resolve().parents[2]
 REPO = "https://github.com/MoDuTa/infra.git"
 CLUSTER = "https://kubernetes.default.svc"
 CENTRAL = "gateway account tenant policy notification billing payment settlement mileage statistics simulator rental-central admin-web".split()
 REGIONAL = "rental-regional station bike integration field-ops report prediction".split()
 SUBSCRIBERS = set("billing mileage notification simulator statistics tenant rental-central".split())
-TENANTS = {"seoul": "001", "daejeon": "002"}
 ROLES = ("central", *TENANTS)
 KIND = "kustomize.config.k8s.io/v1beta1"
 ARGO = "argoproj.io/v1alpha1"

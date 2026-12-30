@@ -19,8 +19,7 @@ spec:
                 operator: In
                 values: [account, billing, gateway, mileage, notification, payment, policy, rental, settlement, simulator, statistics, tenant]
         - namespaceSelector:
-            matchExpressions:
-              - {key: kubernetes.io/metadata.name, operator: In, values: [region-001, region-002]}
+            matchLabels: {moduta.io/scope: region}
           podSelector:
             matchExpressions:
               - key: app.kubernetes.io/name
