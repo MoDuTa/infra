@@ -1,0 +1,31 @@
+name: Regional inventory integration
+on:
+  pull_request:
+    paths:
+      - 'tests/rental/**'
+      - 'tests/tenant-data/**'
+      - 'tests/integration/**'
+      - 'scripts/k6/**'
+      - 'scripts/kafka-outbox/compose.yaml'
+      - '.github/workflows/rental-inventory.yml'
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Synthetic checks
+        run: python3 -B -m unittest discover -s tests/rental -v
+      - name: Real Kafka and Station with synthetic Rental events
+        env:
+          TENANT_DATA_ENV: local-test
+        run: |
+          export BACKEND_REPO="$RUNNER_TEMP/backend"
+          ref=$(cd tests/rental && python3 -B -c 'from inventory import BACKEND; print(BACKEND)')
+          git init -q "$BACKEND_REPO"
+          git -C "$BACKEND_REPO" fetch --no-tags --depth=1 https://github.com/MoDuTa/backend.git "$ref"
+          python3 -B -u tests/rental/inventory.py

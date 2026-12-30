@@ -25,7 +25,7 @@ function get(url, tenant, simulated) {
   });
 }
 
-async function check(city, port) {
+async function check(city, port, stock, guide = "NORMAL") {
   const file = new URL('../../scripts/k6/' + city + '.json', import.meta.url);
   const {tenant, stationId:id, south, west, north, east, q} = JSON.parse(readFileSync(file));
   const base = port ? 'http://127.0.0.1:' + port + '/api' : 'http://' + city + ':8080';
@@ -57,7 +57,7 @@ async function check(city, port) {
     const rows = api === 'detail' ? [body.data] : body.data;
     const expected = {
       tenantName: tenant === '001' ? '서울' : '대전',
-      status: 'OPERATING', tenantGuide: 'NORMAL', returnAllowed: true
+      status: 'OPERATING', tenantGuide: guide, returnAllowed: true
     };
     for (const row of rows) {
       for (const [field, value] of Object.entries(expected)) {
@@ -66,14 +66,20 @@ async function check(city, port) {
     }
     if (rows.length !== 1 || rows[0].stationId !== id ||
         rows[0].stationName !== q + ' 시험소' ||
-        rows[0].inventory?.availableCount !== (tenant === '001' ? 4 : 2)) {
+        rows[0].inventory?.availableCount !== (stock ?? (tenant === '001' ? 4 : 2))) {
       throw Error(label + ' unexpected fixture');
     }
     console.log(label + ' OK');
   }
 }
 
-if (process.argv[2] === '--mock') {
+if (process.argv[2] === '--inventory') {
+  const phase = process.argv[3];
+  if (!['initial', 'decrease', 'restore', 'paused', 'active'].includes(phase)) throw Error('Unknown phase');
+  await check('seoul', undefined, phase === 'decrease' ? 4 : 5,
+    phase === 'paused' ? 'SUSPENDED_RETURN_ONLY' : 'NORMAL');
+  await check('daejeon', undefined, 5);
+} else if (process.argv[2] === '--mock') {
   const {mock} = await import('../../scripts/k6/mock.mjs');
   const server = mock(process.argv[3]);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
