@@ -35,6 +35,15 @@ flowchart LR
 - job·namespace·service·region·pod 외에 허용된 측정 차원만 저장한다. URI는 정규화한 경로 중 명시한 후보만 통과시킨다. 쿼리 문자열, 개인·업무 식별자, 세션, 헤더, traceId, 예외 원문 등을 보내지 않는다. 송신 전 정제가 선행 조건이다. 미등록 경로·예외 차원은 제외돼 전체 요청량이나 5xx가 과소 집계될 수 있다. 삭제한 차원으로 시계열이 충돌하거나 요청 로그와 차이가 나면 중단하고 백엔드에서 차원을 정규화한 뒤 승인표를 갱신한다. API 전체 건수로 간주하지 않는다.
 - Kubelet 경로는 파일시스템 전체를 제공하지 않는다. TSDB 블록 외 WAL·emptyDir·노드 디스크는 시험 전후 플랫폼 운영자가 사용량과 DiskPressure를 별도 대조한다. Node Exporter의 호스트 마운트, cAdvisor의 추가 차원과 권한, Operator 스택의 CRD와 관리 비용을 피했다. Node Exporter는 배치하지 않으며 수요 비교만 계산한다.
 
+### JVM GC 일시 정지 표본
+
+[백엔드 버전 목록](https://github.com/MoDuTa/backend/blob/3beae2245c0dddcadc2e2c52b685a10b270fb461/gradle/libs.versions.toml)의 Spring Boot 4.2.1 BOM은 Micrometer 1.18.1을 지정한다. JDK 21의 수집 알림에서 [JvmGcMetrics](https://docs.micrometer.io/micrometer/reference/reference/jvm.html)가 읽는 수집기 이름(gc), 동작(action), 원인(cause)을 jvm_gc_pause_seconds_count와 jvm_gc_pause_seconds_sum 양쪽에 보존한다. [metric relabeling](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#metric_relabel_configs)에서 라벨을 지워도 값이 합산되지 않는다.
+
+- [GC_LABELS](../scripts/monitoring/metrics/scrapes.py)는 G1·Serial·Parallel의 검토한 수집기 이름, minor·major 동작과 G1 Evacuation Pause, Allocation Failure, System.gc() 등 명시한 원인만 허용한다. 다른 업무 지표에서는 세 라벨을 제거한다. 요청 식별자와 임의 원문은 보관하지 않는다.
+- 일부 라벨이 없으면 나머지 식별 차원을 유지한다. 무라벨 단일 표본도 지원한다. 비어 있지 않은 미승인 값은 표본 자체를 제외한다. 송신 시점에 이미 식별자가 같으면 구분할 수 없으므로 원본에서 유일성을 확보한다. 같은 Pod에서 사전 합계와 상세 표본을 함께 내보내면 이중 집계되므로 수집 승인을 보류한다.
+- 활성화 전과 JVM·수집기 변경 후 한 Pod에서 같은 시점의 노출 원본과 저장 결과를 비교한다. 두 지표에 각각 `count by (namespace, service, region, pod, instance, gc, action, cause) (jvm_gc_pause_seconds_count)`와 동일한 sum 지표 조회를 실행한다. 각 키의 개수 1, 두 키 집합의 일치, 연속 표본 수와 증가량을 확인한다. up=1이거나 중복 경고가 없어도 누락될 수 있다. 미지원 값이나 누락이 있으면 해당 구간을 불완전으로 기록하고 수집 전후 표본 수, 대상 오류와 중복 로그, 송신기 버전을 확인한다. 비식별화한 제한된 값만 재검토·회귀 시험 후 승인한다.
+- GC 패널은 시계열별 [5분 증가량](https://prometheus.io/docs/prometheus/latest/querying/functions/#increase)을 계산한 뒤 namespace·서비스·지역별로 합산한다. 횟수와 초를 구분하고 정상 0은 유지한다. 결측·비유한 합계는 표시하지 않는다. 로컬 시험은 중앙·서울 두 Pod·대전의 4개 합성 대상에서 지표당 7개 시계열을 확인한다. 실제 업무 연동은 승인 후 시험한다.
+
 ## 플랫폼 자원
 
 [산정 코드](../scripts/gitops/capacity.py)의 `python3 scripts/gitops/capacity.py` 출력 중 monitoring을 사용한다. 단위는 m / Mi / Pod다. 플랫폼 t3.large 1대에서 시스템 400m·1,536Mi·6슬롯을 빼면 1,600 / 6,656 / 29다. CNI·kube-proxy·스토리지 DaemonSet과 CoreDNS 등의 실제 배치가 유보량을 넘는지 확인한다. 유보량과 시스템 Pod를 이중 차감하지 않는다.

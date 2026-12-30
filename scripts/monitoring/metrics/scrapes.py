@@ -11,9 +11,18 @@ STATE_METRICS = [
     "kube_deployment_spec_replicas", "kube_deployment_status_replicas",
     "kube_deployment_status_replicas_available"]
 TOKEN = "/var/run/secrets/kubernetes.io/serviceaccount/"
-BACKEND_NAMES = ("http_server_requests_seconds_(count|sum|bucket)|jvm_memory_used_bytes|"
-                 "jvm_gc_pause_seconds_(count|sum)|jvm_threads_live_threads|process_start_time_seconds|"
-                 "hikaricp_connections_(active|pending)")
+GC_NAMES = "jvm_gc_pause_seconds_(count|sum)"
+OTHER_NAMES = ("http_server_requests_seconds_(count|sum|bucket)|jvm_memory_used_bytes|"
+               "jvm_threads_live_threads|process_start_time_seconds|hikaricp_connections_(active|pending)")
+BACKEND_NAMES = OTHER_NAMES+"|"+GC_NAMES
+# Anchored RE2 alternatives for reviewed HotSpot 21 pause notifications.
+GC_LABELS = {
+    "gc": "G1 (Young|Old) Generation|Copy|MarkSweepCompact|PS Scavenge|PS MarkSweep",
+    "action": "end of (minor|major) GC",
+    "cause": (r"G1 Evacuation Pause|G1 Humongous Allocation|G1 Compaction Pause|G1 Preventive Collection|"
+              r"Allocation Failure|Metadata GC Threshold|Metadata GC Clear Soft References|System\.gc\(\)|"
+              r"GCLocker Initiated GC|Ergonomics|Heap Inspection Initiated GC|Heap Dump Initiated GC"),
+}
 USAGE = "(container|node)_(cpu_usage_seconds_total|memory_working_set_bytes)"
 COMMON = "__name__|instance|job|environment|namespace|region|service|pod"
 
@@ -71,8 +80,12 @@ def backend():
                     r"/me/report/reports|/admin/station/stations|NOT_FOUND|UNKNOWN|root"),
                keep("area", "|heap|nonheap"), keep("id", "|G1 Eden Space|G1 Old Gen|G1 Survivor Space|Metaspace|Compressed Class Space|CodeHeap '(non-nmethods|profiled nmethods|non-profiled nmethods)'"),
                keep("exception", "|none|None|UNKNOWN"), keep("error", "|none|None|UNKNOWN"),
-               keep("pool", "|HikariPool-[1-9]"), keep("le", "|[0-9.]{1,16}|[+]Inf"),
-               restrict("method|status|uri|area|id|pool|le")]
+               keep("pool", "|HikariPool-[1-9]"), keep("le", "|[0-9.]{1,16}|[+]Inf")]
+    # Drop these dimensions from other metrics. For GC, retain missing dimensions
+    # as absent, and reject unreviewed samples instead of merging their identities.
+    for label, allowed in GC_LABELS.items():
+        filters.extend([replace("__name__", label, OTHER_NAMES, ""), keep(label, "|"+allowed)])
+    filters.append(restrict("method|status|uri|area|id|pool|le|gc|action|cause"))
     return dict(job_name="backend", metrics_path="/actuator/prometheus", target_limit=78,
                 kubernetes_sd_configs=[dict(role="pod", namespaces=dict(names=list(REGIONS)[:3]))],
                 relabel_configs=selectors, metric_relabel_configs=filters)

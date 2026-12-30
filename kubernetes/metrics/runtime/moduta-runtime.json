@@ -403,7 +403,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace,service,region) (increase(jvm_gc_pause_seconds_count{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m]))",
+          "expr": "(sum by (namespace,service,region) (increase(jvm_gc_pause_seconds_count{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m])) >= 0) < +Inf",
           "legendFormat": "{{namespace}} · {{service}}",
           "datasource": {
             "type": "prometheus",
@@ -455,7 +455,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (namespace,service,region) (increase(jvm_gc_pause_seconds_sum{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m]))",
+          "expr": "(sum by (namespace,service,region) (increase(jvm_gc_pause_seconds_sum{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m])) >= 0) < +Inf",
           "legendFormat": "{{namespace}} · {{service}}",
           "datasource": {
             "type": "prometheus",

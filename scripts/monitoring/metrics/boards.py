@@ -24,6 +24,12 @@ def latency(q, group=GROUP):
             f"(rate({HTTP}bucket{{{FILTER}}}[5m])))")
 
 
+def gc_change(suffix):
+    total = f"sum by ({GROUP}) (increase(jvm_gc_pause_seconds_{suffix}{{{FILTER}}}[5m]))"
+    # Filter after aggregation so an invalid contributor cannot look like a partial total.
+    return f"({total} >= 0) < +Inf"
+
+
 def cpu(group):
     return f"sum by ({group}) (rate(container_cpu_usage_seconds_total{{{FILTER},container!=\"\"}}[5m]))"
 
@@ -142,8 +148,8 @@ def dashboards():
             ("Zipkin 수집 · 승인 대기", f'up{{{ENV},job="zipkin"}}', "bool", "기존 9411 정책 유지. 승인 전 자료 없음."),
             *[(label, f'sum by ({GROUP}) (jvm_memory_used_bytes{{{FILTER},area="{area}"}})', "bytes", scope)
               for label, area in [("힙", "heap"), ("힙 외 메모리", "nonheap")]],
-            ("GC 횟수 · 5분", change("jvm_gc_pause_seconds_count"), "short", scope),
-            ("GC 누적 시간 · 5분", change("jvm_gc_pause_seconds_sum"), "s", scope),
+            ("GC 횟수 · 5분", gc_change("count"), "short", scope),
+            ("GC 누적 시간 · 5분", gc_change("sum"), "s", scope),
             ("활성 스레드", jvm("jvm_threads_live_threads"), "short", scope),
             ("프로세스 재기동", f'changes(process_start_time_seconds{{{FILTER},job="backend"}}[30m])', "short", "동일 시계열의 30분 내 변경. 교체는 별도 확인."),
             ("사용 중인 DB 연결", jvm("hikaricp_connections_active"), "short", scope),

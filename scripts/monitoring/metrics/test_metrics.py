@@ -6,7 +6,8 @@ import unittest
 from pathlib import Path
 
 import bundle as b
-from boards import dashboards, UID, SOURCE
+from boards import dashboards, gc_change, UID, SOURCE
+from lab import synthetic
 from capacity import plan, ingestion
 from catalog import UNITS, workload
 from scrapes import zipkin_review, config, REGIONS, BACKENDS, STATE_METRICS
@@ -171,6 +172,53 @@ class Contract(unittest.TestCase):
                               ("status", "5999"), ("pool", "tenant-user")]:
             guard, = [r for r in rules if r.get("source_labels") == [field]]
             self.assertIsNone(re.fullmatch(guard["regex"], unsafe))
+
+    def test_gc_source_contract(self):
+        cfg = config(NODES)
+        backend = cfg["scrape_configs"][2]
+        self.assertEqual(synthetic()["scrape_configs"][2]["metric_relabel_configs"],
+                         backend["metric_relabel_configs"])
+        self.assertEqual(backend["target_limit"], 78)
+        for key, value in [("sample_limit", 5000), ("target_limit", 12), ("label_limit", 32),
+                           ("label_value_length_limit", 128)]:
+            self.assertEqual(cfg["global"][key], value)
+
+    def test_gc_identity_and_legacy(self):
+        rules = config(NODES)["scrape_configs"][2]["metric_relabel_configs"]
+        for field, labels in [("gc", ["G1 Young Generation", "Copy", "PS MarkSweep"]),
+                              ("cause", ["G1 Evacuation Pause", "System.gc()", "Allocation Failure"]),
+                              ("action", ["end of minor GC", "end of major GC"])]:
+            self.assertRegex(field, "^("+rules[-1]["regex"]+")$")
+            guard, = [r for r in rules if r.get("source_labels") == [field]]
+            self.assertEqual(guard["action"], "keep")
+            for label in ["", *labels]:
+                self.assertIsNotNone(re.fullmatch(guard["regex"], label))
+            for invalid in ["unknown", "event-123", "user@example.invalid", "SystemXgc()", "x"*160]:
+                self.assertIsNone(re.fullmatch(guard["regex"], invalid))
+
+    def test_gc_labels_confined_to_pause_metrics(self):
+        rules = config(NODES)["scrape_configs"][2]["metric_relabel_configs"]
+        for field in ["gc", "action", "cause"]:
+            clear, = [r for r in rules if r.get("target_label") == field]
+            self.assertEqual((clear["action"], clear["replacement"], clear["source_labels"]),
+                             ("replace", "", ["__name__"]))
+            for name in ["http_server_requests_seconds_bucket", "jvm_threads_live_threads",
+                         "jvm_memory_used_bytes", "hikaricp_connections_active"]:
+                self.assertIsNotNone(re.fullmatch(clear["regex"], name))
+            for suffix in ["count", "sum"]:
+                self.assertIsNone(re.fullmatch(clear["regex"], "jvm_gc_pause_seconds_"+suffix))
+
+    def test_gc_dashboard_units_and_filters(self):
+        panels = json.loads(dashboards()["moduta-runtime.json"])["panels"]
+        by_title = {p["title"]: p for p in panels}
+        for label, suffix, unit in [("횟수", "count", "short"), ("누적 시간", "sum", "s")]:
+            panel = by_title["GC "+label+" · 5분"]
+            self.assertEqual(panel["fieldConfig"]["defaults"]["unit"], unit)
+            expr = panel["targets"][0]["expr"]
+            self.assertEqual(expr, gc_change(suffix))
+            self.assertIn("sum by (namespace,service,region) (increase(jvm_gc_pause_seconds_"+suffix, expr)
+            for key in ("environment", "region", "namespace", "pod", "service"):
+                self.assertIn(key+'=~"$'+key+'"', expr)
 
     def test_board_contract(self):
         boards = [json.loads(v) for v in dashboards().values()]

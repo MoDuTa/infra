@@ -2,6 +2,7 @@
 import base64
 import http.client
 import json
+import math
 import os
 import secrets
 import sys
@@ -13,7 +14,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 
 from bundle import BASE, GRAFANA, GUARD, GF, IMAGES, OPTIONS, PROM, dump, require, verify
-from boards import UID, dashboards, latency, traffic, ratio
+from boards import UID, dashboards, gc_change, latency, traffic, ratio
 from scrapes import backend, config
 
 PYTHON = "python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f"
@@ -112,6 +113,65 @@ def expand(expr):
     return expr.replace("$__range", "5m")
 
 
+def gc_series(rows):
+    # Independent oracle for the exposed dimensions, including the legacy Pod.
+    minor, major = "end of minor GC", "end of major GC"
+    young = ("G1 Young Generation", minor, "G1 Evacuation Pause")
+    cases = {
+        "central": ("central", [young, (young[0], minor, "G1 Humongous Allocation")]),
+        "seoul": ("001", [("", minor, "System.gc()"), ("", major, "System.gc()")]),
+        "second": ("001", [young, ("G1 Old Generation", major, "System.gc()")]),
+        "daejeon": ("002", [("", "", "")]),
+    }
+    expected = {}
+    for pod, (region, identities) in cases.items():
+        for i, identity in enumerate(identities):
+            labels = dict(job="backend", instance="fixture:8000", service="rental", environment="lab",
+                          region=region, namespace="central" if region == "central" else "region-"+region,
+                          pod="rental-"+pod)
+            labels.update({k: v for k, v in zip(("gc", "action", "cause"), identity) if v})
+            expected[frozenset(labels.items())] = [(10, .12), (2, .08)][i] if len(identities) > 1 else (1, .001)
+    actual = {frozenset(row["metric"].items()): float(row["value"][1]) for row in rows}
+    require(len(rows) == len(expected) and actual.keys() == expected.keys(), "GC series missing or mislabeled")
+    return actual, expected
+
+
+def check_gc(query, proxy):
+    # Use a single evaluation time. All counters for a Pod advance with the same
+    # clock, so the 200 counter gives an independent reference even with jitter.
+    at = query("vector(time())")[0]["value"][1]
+    def increases(name):
+        return query(f"increase({name}[5m])", at)
+    samples = {r["metric"]["pod"]: float(r["value"][1]) for r in
+               query('count_over_time(http_server_requests_seconds_count{status="200"}[1m])', at)}
+    ticks = {r["metric"]["pod"]: float(r["value"][1])/9
+             for r in increases('http_server_requests_seconds_count{status="200"}')}
+    for i, suffix in enumerate(("count", "sum")):
+        name = "jvm_gc_pause_seconds_"+suffix
+        counts, factors = gc_series(query(f"count_over_time({name}[1m])", at))
+        actual, _ = gc_series(increases(name))
+        totals = {}
+        for key, delta in actual.items():
+            labels = dict(key)
+            require(counts[key] == samples[labels["pod"]] >= 3, "GC missing samples")
+            expected = ticks[labels["pod"]] * factors[key][i]
+            require(0 < delta < math.inf and math.isclose(delta, expected), "GC counter "+suffix)
+            group = tuple(labels[k] for k in ("namespace", "service", "region"))
+            totals[group] = totals.get(group, 0) + delta
+        expr = gc_change(suffix)
+        rows = query(expr, at)
+        require(len(rows) == len(totals) == 3, "GC regions")
+        for row in rows:
+            group = tuple(row["metric"][k] for k in ("namespace", "service", "region"))
+            require(math.isclose(float(row["value"][1]), totals.pop(group)), "GC aggregate "+suffix)
+        status, result = proxy(expand(expr))
+        data = result.get("results", {}).get("A", {})
+        frames = data.get("frames", [])
+        require(status == 200 and not data.get("error") and len(frames) == 3 and
+                all(0 < frame["data"]["values"][-1][-1] < math.inf for frame in frames), "Grafana GC "+suffix)
+        print("PASS GC", suffix, len(actual), "series, 4 Pods, 3 groups, increases and Grafana", flush=True)
+
+
 def exercise(root, cmd, ui=None):
     password = compose(root)
     require(os.getuid() != 0, "use an unprivileged local user")
@@ -132,8 +192,11 @@ def exercise(root, cmd, ui=None):
     require(request(g, "/api/user", "wrong")[0] == 401 and request(g, "/api/user")[0] == 401, "auth")
     def graf(path, body=None):
         return request(g, path, password, body)
-    def query(expr):
-        code, data = request(p, "/api/v1/query?"+urlencode(dict(query=expand(expr))))
+    def query(expr, at=None):
+        params = dict(query=expand(expr))
+        if at is not None:
+            params["time"] = at
+        code, data = request(p, "/api/v1/query?"+urlencode(params))
         require(code == 200 and data["status"] == "success", "PromQL "+expr)
         return data["data"]["result"]
     def value(expr):
@@ -148,14 +211,19 @@ def exercise(root, cmd, ui=None):
             if board.get("uid") != expected["uid"] or len(board.get("panels", [])) != len(expected["panels"]):
                 return False
         return True
-    def proxy():
+    def proxy(expr="up"):
         return graf("/api/ds/query", dict(queries=[dict(refId="A", datasource=dict(uid=UID, type="prometheus"),
-                    expr="up", instant=True, range=False, intervalMs=2000, maxDataPoints=100)],
+                    expr=expr, instant=True, range=False, intervalMs=2000, maxDataPoints=100)],
                     **{"from": "now-5m", "to": "now"}))
     def healthy():
         status, data = proxy()
         a = data.get("results", {}).get("A", {})
         return status == 200 and not a.get("error") and bool(a.get("frames"))
+    def gc_ready():
+        wait("GC scrape samples", lambda: value(
+            'count(count_over_time(http_server_requests_seconds_count{status="200"}[1m]) >= 3)') == 4)
+        check_gc(query, proxy)
+
     wait("datasource and four dashboards", provisioned)
     wait("all targets healthy", lambda: value("sum(up)") == 7)
     wait("Grafana queries Prometheus", healthy)
@@ -173,6 +241,11 @@ def exercise(root, cmd, ui=None):
             value("kube_pod_container_status_restarts_total") == 2 and
             abs(value("irate(container_cpu_usage_seconds_total[5m])") - .25) < .025, "units")
     require(not query('{uri=~".*unapproved.*"}') and not query('{email!=""}') and not query('{traceId!=""}'), "labels")
+    require(value('count(jvm_threads_live_threads{action="",cause="",gc=""})') == 4 and
+            value('sum(hikaricp_connections_active{pool="HikariPool-1"})') == 12 and
+            value('count(jvm_memory_used_bytes{area="heap"})') == 4 and
+            value('count(http_server_requests_seconds_bucket{le="+Inf"})') == 4, "non-GC contract")
+    gc_ready()
     for doc in dashboards().values():
         for panel in json.loads(doc)["panels"]:
             query(panel["targets"][0]["expr"])
@@ -208,6 +281,7 @@ def exercise(root, cmd, ui=None):
     ready()
     wait("dashboard recovery", provisioned)
     wait("restored datasource", healthy)
+    gc_ready()
 
 
 def main(ui=None):
