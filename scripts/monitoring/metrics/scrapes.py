@@ -1,4 +1,6 @@
 """Reviewed metrics contracts. Cluster jobs are opt-in review output only."""
+import re
+
 from catalog import UNITS
 from boards import UID
 
@@ -60,7 +62,11 @@ def zipkin_review():
     return job
 
 
-def backend():
+OUTBOX = "moduta_outbox_(pending|oldest_pending_seconds|failed_total)"
+MOVED = "moduta_event_moved_total"
+
+
+def backend(destinations=()):
     # Each scrape is a ready, non-init HTTP container. Never use a load-balanced Service.
     pairs = "|".join(f"{ns};{svc};{svc}" for ns, svc in BACKENDS)
     meta = "__meta_kubernetes_"
@@ -85,7 +91,16 @@ def backend():
     # as absent, and reject unreviewed samples instead of merging their identities.
     for label, allowed in GC_LABELS.items():
         filters.extend([replace("__name__", label, OTHER_NAMES, ""), keep(label, "|"+allowed)])
-    filters.append(restrict("method|status|uri|area|id|pool|le|gc|action|cause"))
+    labels = "method|status|uri|area|id|pool|le|gc|action|cause"
+    if destinations:
+        # Reject unknown destinations before labelkeep, not after different series collapse.
+        filters[0] = keep("__name__", "|".join([BACKEND_NAMES, OUTBOX, MOVED]))
+        pairs = "|".join(("dlt" if t.endswith(".dlt") else "retry")+";"+re.escape(t)
+                         for t in sorted(set(destinations)))
+        filters.extend([keep("__name__;to;topic", f"({BACKEND_NAMES}|{OUTBOX});;|{MOVED};({pairs})"),
+                        keep("__name__;gc;action;cause", f"({BACKEND_NAMES});.*|({OUTBOX}|{MOVED});;;")])
+        labels += "|topic|to"
+    filters.append(restrict(labels))
     return dict(job_name="backend", metrics_path="/actuator/prometheus", target_limit=78,
                 kubernetes_sd_configs=[dict(role="pod", namespaces=dict(names=list(REGIONS)[:3]))],
                 relabel_configs=selectors, metric_relabel_configs=filters)

@@ -8,9 +8,11 @@ configMapGenerator:
 - name: metrics-dashboards
   files:
   - moduta-api.json
+  - moduta-incidents.json
   - moduta-overview.json
   - moduta-regions.json
   - moduta-runtime.json
+  - moduta-stream.json
 - name: metrics-source
   files:
   - datasource.yml

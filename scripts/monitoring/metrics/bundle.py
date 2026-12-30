@@ -12,6 +12,7 @@ from catalog import ARGO, AUTO, CLUSTER, KIND, REPO, ROOT, dump, require
 from capacity import PLATFORM, STATE
 from manifests import documents, schemas, validate_documents
 from boards import dashboards
+from stream.views import views
 from scrapes import BACKENDS, DATASOURCE, PROVIDER, REGIONS, RULES, STATE_METRICS, config
 
 PATH = "kubernetes/metrics"
@@ -179,7 +180,7 @@ def files(api_ips=(), nodes=None):
             require(any(ipaddress.IPv4Address(ip) in ipaddress.IPv4Network(net)
                         for net in ("10.0.0.0/8", "192.168.0.0/16", "172.16.0.0/12")), "private IPv4 required")
         require(all(re.fullmatch("[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]", n) for n in nodes), "node name")
-    result = dashboards()
+    result = {**dashboards(), **views()}
     groups = {"metrics-dashboards": sorted(result), "metrics-source": ["datasource.yml"],
               "metrics-provider": ["provider.yml"], "metrics-config": ["prometheus.yml", "rules.yml"]}
     result.update({"datasource.yml": dump(DATASOURCE), "provider.yml": dump(PROVIDER),
