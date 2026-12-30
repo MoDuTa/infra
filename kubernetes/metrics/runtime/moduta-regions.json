@@ -1,0 +1,580 @@
+{
+  "uid": "moduta-regions",
+  "title": "모두타 · 서울·대전 부하 비교",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "timezone": "Asia/Seoul",
+  "refresh": "30s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "tags": [
+    "moduta",
+    "regions"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "title": "지역별 초당 요청",
+      "description": "수집 대상별 최근 5분 기준. 미승인·미수집 또는 분모가 없으면 자료 없음.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (rate(http_server_requests_seconds_count{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m]))",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "지역별 P95",
+      "description": "승인된 API 계측 기준. 히스토그램이 없으면 백분위수를 표시하지 않음.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (region,le) (rate(http_server_requests_seconds_bucket{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m])))",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "지역별 5xx 비율",
+      "description": "수집 대상별 최근 5분 기준. 미승인·미수집 또는 분모가 없으면 자료 없음.",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 8,
+        "h": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "values": false
+        },
+        "colorMode": "none",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum by (region) (rate(http_server_requests_seconds_count{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\",status=~\"5..\"}[5m]))) / ((sum by (region) (rate(http_server_requests_seconds_count{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m]))) > 0)",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": true,
+          "range": false
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "동시 부하 추이",
+      "description": "시간축을 맞춰 다른 지역의 영향과 함께 확인.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (rate(http_server_requests_seconds_count{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m]))",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "지역별 P99",
+      "description": "승인된 API 계측 기준. 히스토그램이 없으면 백분위수를 표시하지 않음.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 5,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (region,le) (rate(http_server_requests_seconds_bucket{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\"}[5m])))",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "지역별 Pod",
+      "description": "상태 수집기 승인 후 표시. 노드·클러스터 값은 환경 필터만 적용.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "자료 없음",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "count by (region) (kube_pod_status_ready{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\",condition=\"true\"})",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "지역별 CPU",
+      "description": "Kubelet 수집 승인 후 표시. 사용량은 CPU 코어 또는 작업 집합 바이트.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 13,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "cores",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (rate(container_cpu_usage_seconds_total{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\",container!=\"\"}[5m]))",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "지역별 메모리",
+      "description": "Kubelet 수집 승인 후 표시. 사용량은 CPU 코어 또는 작업 집합 바이트.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "noValue": "자료 없음",
+          "decimals": 2,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (container_memory_working_set_bytes{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\",container!=\"\"})",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "title": "지역별 수집 실패 수",
+      "description": "수집 대상별 최근 5분 기준. 미승인·미수집 또는 분모가 없으면 자료 없음.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "moduta-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 21,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "noValue": "자료 없음",
+          "decimals": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (region) (1-up{environment=~\"$environment\",namespace=~\"$namespace\",service=~\"$service\",region=~\"$region\",pod=~\"$pod\",job=\"backend\"})",
+          "legendFormat": "{{region}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "moduta-prometheus"
+          },
+          "instant": false,
+          "range": true
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "environment",
+        "label": "환경",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "moduta-prometheus"
+        },
+        "query": "label_values(environment)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "namespace",
+        "label": "네임스페이스",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "moduta-prometheus"
+        },
+        "query": "label_values(namespace)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "service",
+        "label": "서비스",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "moduta-prometheus"
+        },
+        "query": "label_values(service)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "region",
+        "label": "지자체",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "moduta-prometheus"
+        },
+        "query": "label_values(region)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      },
+      {
+        "name": "pod",
+        "label": "파드",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "moduta-prometheus"
+        },
+        "query": "label_values(pod)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  }
+}

@@ -166,7 +166,8 @@ HPA는 서비스 부하에 따라 Pod 복제본 수를 조절합니다. Cluster 
 | `kubernetes/common/` | 중앙 서비스·Next.js·Spring Cloud Gateway 배포와 Service 구성 |
 | `kubernetes/base/{rental-regional,station}/` | 지역별로 재사용할 Deployment와 Service 기본값 |
 | `kubernetes/overlays/{seoul,daejeon}/` | 지역별 서비스 선택, 네임스페이스, 워커 조건과 이미지 태그 |
-| `kubernetes/ai/`, `kubernetes/monitoring/` | 모델 버전 경로와 [Zipkin 분산 추적·시험 증빙](docs/monitoring-zipkin.md). 지표·대시보드는 후속 범위 |
+| `kubernetes/ai/`, `kubernetes/monitoring/` | 모델 버전 경로와 [Zipkin 분산 추적·시험 증빙](docs/monitoring-zipkin.md) |
+| `kubernetes/metrics/` | [Prometheus·Grafana 운영 절차와 지역별 대시보드](docs/monitoring-prometheus-grafana.md) |
 | `argocd/apps/`, `scripts/` | Git 경로와 배포 대상 연결, 배포 후 응답 확인 |
 | [docs/service-inventory.md](docs/service-inventory.md) | 서비스별 이미지·담당자·시연 범위와 이벤트 발행·수신 담당 |
 | [docs/deployment-decision.md](docs/deployment-decision.md) | 요청 경로, 지자체 배포·중단·철거 절차와 인수 시험 기준 |

@@ -140,7 +140,7 @@ def inventory():
         ns = "argocd" if name.startswith("argocd-") else "TBD"
         if name in ("aws-load-balancer-controller", "cluster-autoscaler"):
             ns = "kube-system"
-        if name == "zipkin":
+        if name in ("zipkin", "prometheus", "grafana"):
             ns = "monitoring"
         rows.append(row(name, "platform", ns, "platform", count, size))
     return rows
@@ -200,6 +200,49 @@ def platform_cases(rows):
                 simultaneous=evaluate(copies=2, surge=1), twoNodes=evaluate(nodes=2))
 
 
+STATE = Size(50, 128, 200, 256)
+# Sensitivity only. Kubelet resource metrics avoid a host-mounted DaemonSet.
+NODE_AGENT = Size(50, 64, 100, 128)
+
+
+def ingestion(targets, series, seconds=30, hours=6):
+    require(all(type(n) is int and n > 0 for n in (targets, series, seconds, hours)), "invalid sample budget")
+    samples = targets * series * ((hours * 3600 + seconds - 1) // seconds)
+    return dict(activeSeries=targets * series, samples=samples, estimatedBlockBytes=samples * 2)
+
+
+def monitoring_cases(rows):
+    baseline = [r for r in rows if r["name"] not in ("prometheus", "grafana")]
+    extra = rows + [row("kube-state-metrics", "platform", "monitoring", "platform", 1, STATE)]
+
+    def surge(*names):
+        return capacity(group("platform"), [dict(r, count=r["count"] + (r["name"] in names))
+                                            for r in extra], 1)
+
+    def cluster(workers, agents=False):
+        result = {}
+        for role, count in zip(ROLES, workers, strict=True):
+            data = extra.copy()
+            if agents:
+                data.append(row("node-exporter", role, "monitoring", "daemon", count, NODE_AGENT))
+            result[role] = capacity(group(role), data, count)
+        return result
+
+    return dict(before=capacity(group("platform"), baseline, 1),
+                planned=capacity(group("platform"), rows, 1),
+                core=capacity(group("platform"), rows, 1),
+                extended=surge(), prometheusOverlap=surge("prometheus"),
+                grafanaOverlap=surge("grafana"), zipkinOverlap=surge("zipkin"),
+                controllerOverlap=surge("aws-load-balancer-controller"),
+                simultaneous=surge("prometheus", "grafana", "kube-state-metrics"),
+                extendedClusters={k: cluster(v) for k, v in SCENARIOS.items()},
+                hypotheticalAgents={k: cluster(v, True) for k, v in SCENARIOS.items()},
+                samples=dict(initial=ingestion(65, 500), growth=ingestion(100, 2000)),
+                restartStressFreeMi=surge()["free"][0][1] - sum(
+                    r["memLimit"] - r["mem"] for r in extra
+                    if r["name"] in ("prometheus", "grafana", "kube-state-metrics")))
+
+
 def plan():
     require(all(len(counts) == len(ROLES) for counts in SCENARIOS.values()), "incomplete scenario")
     groups = [group(role) for role in ROLES]
@@ -207,7 +250,7 @@ def plan():
     scenarios = {name: {g["role"]: capacity(g, rows, workers) for g, workers in zip(groups, counts)}
                  for name, counts in SCENARIOS.items()}
     return dict(groups=groups, rows=rows, flyway=asdict(FLYWAY), scenarios=scenarios,
-                platformCases=platform_cases(rows))
+                platformCases=platform_cases(rows), monitoring=monitoring_cases(rows))
 
 
 if __name__ == "__main__":

@@ -1,0 +1,7 @@
+groups:
+- name: availability
+  rules:
+  - record: moduta:scrape_failed:count
+    expr: sum by (environment, job) (1 - up)
+  - record: moduta:scrape_seen:count
+    expr: count by (environment, job) (up)

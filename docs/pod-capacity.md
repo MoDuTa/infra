@@ -38,7 +38,7 @@
 
 ## Pod당 요청량과 한도
 
-단위는 CPU 밀리코어(m), 메모리 MiB(Mi)다. ALB Controller·Vault·VSO·Zipkin은 저장소 설정을 사용하고 나머지는 측정 시작점으로 제안한다. 플랫폼 항목별 값은 [산정 코드](../scripts/gitops/capacity.py)의 PLATFORM과 JSON의 rows에 있다.
+단위는 CPU 밀리코어(m), 메모리 MiB(Mi)다. ALB Controller·Vault·VSO·Zipkin·Prometheus·Grafana는 저장소 설정을 사용하고 나머지는 측정 시작점으로 제안한다. 플랫폼 항목별 값은 [산정 코드](../scripts/gitops/capacity.py)의 PLATFORM과 JSON의 rows에 있다.
 
 | 대상 | 요청 CPU | 요청 메모리 | CPU 한도 | 메모리 한도 |
 | --- | ---: | ---: | ---: | ---: |
@@ -50,8 +50,15 @@
 | AI 추론 | 500 | 2,048 | 1,000 | 2,560 |
 | ALB Controller | 100 | 200 | 200 | 500 |
 | Zipkin | 100 | 512 | 500 | 1,024 |
+| Prometheus | 250 | 1,024 | 750 | 2,048 |
+| Grafana | 100 | 256 | 500 | 512 |
+| kube-state-metrics (선택) | 50 | 128 | 200 | 256 |
 
 승인된 시험일에 JVM 힙 외 메모리·기동 피크, AI 모델 적재량, Prometheus 수집량도 측정한다. CPU 한도에 따른 throttling과 시작 프로브 실패, 메모리 한도에 따른 OOMKilled를 함께 본다. 예를 들어 중앙의 메모리 한도 합은 19,456Mi로, 2대의 가정 가용량 13,312Mi를 초과한다. 요청량 수용만으로 최대 사용 시 안정성을 보장할 수 없다.
+
+### 지표 수집기 선택
+
+[모니터링 산정표](monitoring-prometheus-grafana.md#플랫폼-자원)와 산정 JSON의 monitoring을 대조한다. 기존 가정 두 개를 그대로 구현해 기본 70개를 유지하며 상태 수집기를 추가하는 선택안은 71개다. 아래 표와 기존 교체 분석은 기본안이다. 상태 수집기 포함 시 플랫폼 1대에 100m·2,416Mi·13슬롯이 남아 Controller 또는 Zipkin 한 개만 더 겹쳐도 CPU 여유가 없다.
 
 ## 노드별 용량 계산
 

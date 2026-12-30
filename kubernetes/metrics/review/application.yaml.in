@@ -1,0 +1,20 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: moduta-metrics
+  namespace: argocd
+spec:
+  project: moduta-metrics
+  destination:
+    namespace: monitoring
+    server: https://kubernetes.default.svc
+  source:
+    repoURL: https://github.com/MoDuTa/infra.git
+    targetRevision: __APPROVED_MAIN_SHA__
+    path: kubernetes/metrics/runtime
+  syncPolicy:
+    automated:
+      enabled: false
+      prune: false
+      selfHeal: false
+      allowEmpty: false

@@ -1,0 +1,52 @@
+global:
+  scrape_interval: 30s
+  scrape_timeout: 8s
+  evaluation_interval: 30s
+  sample_limit: 5000
+  target_limit: 12
+  label_limit: 32
+  label_value_length_limit: 128
+  body_size_limit: 8MB
+rule_files:
+- /etc/prometheus/rules.yml
+scrape_configs:
+- job_name: prometheus
+  static_configs:
+  - targets:
+    - localhost:9090
+    labels:
+      namespace: monitoring
+      service: prometheus
+      region: platform
+  metric_relabel_configs:
+  - action: keep
+    source_labels:
+    - __name__
+    regex: prometheus_tsdb_(head_series|storage_blocks_bytes)|process_resident_memory_bytes
+  - action: labelkeep
+    regex: __name__|instance|job|environment|namespace|region|service|pod|version|revision|branch
+  follow_redirects: false
+  honor_labels: false
+  relabel_configs:
+  - target_label: environment
+    replacement: demo
+- job_name: grafana
+  static_configs:
+  - targets:
+    - grafana:3000
+    labels:
+      namespace: monitoring
+      service: grafana
+      region: platform
+  metric_relabel_configs:
+  - action: keep
+    source_labels:
+    - __name__
+    regex: process_resident_memory_bytes|process_start_time_seconds
+  - action: labelkeep
+    regex: __name__|instance|job|environment|namespace|region|service|pod|version|revision|branch
+  follow_redirects: false
+  honor_labels: false
+  relabel_configs:
+  - target_label: environment
+    replacement: demo
