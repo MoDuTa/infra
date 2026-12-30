@@ -98,7 +98,7 @@ MoDuTa/infra/
 
 ## Kubernetes 설정
 
-`kubernetes/`는 서비스가 실행될 위치, 이미지, 모델 버전 및 요청 경로를 관리합니다. 아래 표의 경로는 이 폴더를 기준으로 합니다. Controller·Ingress와 중앙·지역의 서비스별 설정을 구현했습니다. AI는 독립 버전 검사 단계이며 모니터링은 설계안입니다.
+`kubernetes/`는 서비스가 실행될 위치, 이미지, 모델 버전 및 요청 경로를 관리합니다. 아래 표의 경로는 이 폴더를 기준으로 합니다. Controller·Ingress와 중앙·지역의 서비스별 설정을 구현했습니다. AI는 독립 버전 검사 단계이며 Zipkin은 수동 승인 전 검토 단계입니다.
 
 | 경로 | 역할 |
 | --- | --- |
@@ -111,7 +111,7 @@ MoDuTa/infra/
 | [`ingress/api.yaml`](../kubernetes/ingress/api.yaml) | 우선순위 `10`으로 `/api`를 `Prefix`로 지정해 접두사를 유지한 채 `central/gateway:8080`에 전달합니다. |
 | [`ingress/web.yaml`](../kubernetes/ingress/web.yaml) | 같은 내부 ALB에서 우선순위 `900`으로 나머지 `/` 요청을 Next.js에 전달합니다. `central/admin-web:80` → Pod 3000은 [연동 제안](../kubernetes/ingress/README.md)입니다. |
 | `ai/` | 서울·대전 수요 예측과 공용 마일리지 추천의 실행 이미지와 S3 모델 경로를 각각 관리합니다. |
-| `monitoring/` | Prometheus의 지표 수집과 Grafana 대시보드를 관리합니다. 서비스별 오류율·응답 시간, Pod 수와 워커 수를 비교합니다. |
+| `monitoring/` | [Zipkin](monitoring-zipkin.md)은 `zipkin/runtime`과 별도 승인용 `zipkin/review`로 나눕니다. 후속으로 Prometheus의 지표 수집과 Grafana 대시보드를 관리합니다. 서비스별 오류율·응답 시간, Pod 수와 워커 수를 비교합니다. |
 
 ### 요청 경로와 접근 정책
 
@@ -160,7 +160,7 @@ MoDuTa/infra/
 
 [Infrastructure CI](../.github/workflows/infra-ci.yml)는 `develop` 또는 `main` 대상 PR에서 변경 경로와 관계없이 `opened`, `synchronize`, `reopened`, `ready_for_review` 때 네 검사를 실행합니다. `edited` 때는 `changes.base`가 있어야 실행합니다. 다른 브랜치에서 두 대상 중 하나로 바꾸거나 `develop`과 `main` 사이에서 대상을 바꾸면 제목을 함께 수정해도 새 병합 기준으로 검증합니다.
 
-새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 네 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
+새 커밋과 대상 변경은 같은 PR 번호의 실행 그룹을 사용해 이전 검증을 취소하고 새 검증을 시작합니다. 제목·본문만 수정한 경우에는 실행 ID별로 그룹을 분리하고 다섯 작업을 생략합니다. 이 편집은 진행 중인 검증을 취소하거나 대기 중인 검증을 교체하지 않습니다.
 
 GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 있습니다](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-jobs-with-conditions). 제목·본문 편집으로 생략하는 작업에는 `(metadata only)`를 붙입니다. 필수 검사 등록 시 아래의 실제 검증 이름만 검토하고, 등록 전에 같은 커밋에서 제목만 바꿔도 기존 검증의 실패나 대기 상태가 유지되는지 확인합니다.
 
@@ -170,8 +170,9 @@ GitHub는 [생략한 작업도 필수 검사에서 성공으로 처리할 수 �
 | `Kubernetes / ALB Validation` | kubectl 1.36.1과 내장 Kustomize 5.8.1로 Controller 3.8.0과 두 Ingress를 렌더링합니다. Kubernetes OpenAPI와 cert-manager 1.22.0 CRD, 권한·웹훅·라우팅을 검사합니다. | 10분 |
 | `GitOps / Validation` | 전체 Git 트리와 Application별 Kustomize 출력, Argo CD 3.6.7 CRD, 승인·승격·복구 회귀를 검사합니다. 필수 등록 여부는 별도 결정입니다. | 15분 |
 | `Kafka / Outbox Validation` | EV-RNT-03 계약을 검사하고 PostgreSQL 16.16과 Kafka 4.4.0 컨테이너로 트랜잭션, ACK, 소비자 중단과 적체 해소, 브로커 재기동 및 재발행 후 중복 적립 여부를 확인합니다. | 10분 |
+| `Monitoring / Zipkin Validation` | Python 증빙 검사와 격리 Docker 합성 추적·재기동 시험을 수행합니다. 매니페스트와 용량은 GitOps에서 검사합니다. | 10분 |
 
-네 작업은 Ubuntu 24.04 x64에서 독립적으로 실행하며 한 작업이 실패해도 나머지는 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. Kafka 시험은 호스트 포트를 열지 않고 Compose 내부 네트워크에서 실행합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
+다섯 작업은 Ubuntu 24.04 x64에서 독립적으로 실행하며 한 작업이 실패해도 나머지는 계속됩니다. 토큰 권한은 `contents: read`로 제한하고 체크아웃 후 인증 정보를 남기지 않습니다. AWS 자격 증명, 저장소 Secrets, OIDC 없이 `init -backend=false`와 모의 공급자, 클러스터 없는 로컬 렌더링을 사용합니다. Kafka 시험은 호스트 포트를 열지 않고 Compose 내부 네트워크에서 실행합니다. CI는 검증 결과만 제공합니다. 이미지 발행과 CD 배포, [승인 후 실환경 시험](#aws-사용-승인-후-확인할-항목)은 별도 절차입니다.
 
 **실패 시 확인 순서**
 
@@ -192,7 +193,7 @@ Python 3.11 이상과 Docker Compose v2 이상으로 `./scripts/check-kafka-outb
 
 `controller/`와 `ingress/`는 독립적으로 렌더링합니다. 로컬 시험용 값이나 원본의 자리표시자를 배포하지 않습니다. 승인된 demo 출력으로 두 구성을 각각 검증하고, 애플리케이션 Service와 검증용 계약이 중복 배포되지 않게 합니다.
 
-[GitOps 검사 준비](../argocd/README.md#로컬-검사) 후 전체와 개별 경로를 확인합니다. 서비스별 Application 경로만 렌더링하며 상위 디렉터리, 공통 base, AI 버전 파일과 모니터링 계획은 등록하지 않습니다.
+[GitOps 검사 준비](../argocd/README.md#로컬-검사) 후 전체와 개별 경로를 확인합니다. 서비스별 Application 경로만 렌더링하며 상위 디렉터리, 공통 base, AI 버전 파일과 독립 플랫폼 Zipkin은 등록하지 않습니다.
 
 ```sh
 ./scripts/check-gitops.sh
@@ -208,7 +209,7 @@ kubectl kustomize kubernetes/overlays/daejeon/rental-regional
 | 공통 기본값과 지역별 설정 | 네임스페이스, 이미지, 노드 조건, Service 선택자와 포트를 대조합니다. 기본값 변경은 모든 참조 지역을 확인하고 지역별 변경은 대상 밖의 YAML이 같은지 확인합니다. |
 | 서울 예측 모델만 교체 | 모의 시험에서는 `ai/versions.json`의 해당 경로만 검사합니다. 실제 AI 배포 연동 후에는 서울 예측 Deployment의 Pod 템플릿이 참조하는 S3 모델 경로가 지정한 새 버전으로 바뀌어야 합니다. 대전 예측·공용 추천 모델 경로와 모든 이미지, 다른 경로의 출력은 그대로여야 합니다. |
 | Controller와 Ingress | 클러스터·리전·VPC와 전용 SG·서브넷을 대조하고 웹·API 경로와 우선순위, 대상 Service와 준비 상태 확인 경로를 검증합니다. |
-| 모니터링 | `monitoring/`에서 수집 대상과 대시보드 설정을 대조합니다. |
+| 모니터링 | `monitoring/`에서 Zipkin 수신·격리, 증빙 추출과 복구를 확인합니다. 지표와 대시보드는 후속입니다. |
 
 ### AWS 사용 승인 후 확인할 항목
 

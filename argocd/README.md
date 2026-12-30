@@ -4,6 +4,10 @@
 
 [기준 아키텍처](../README.md) · [서비스 목록](../docs/service-inventory.md) · [지자체 수명 주기](../docs/deployment-decision.md) · [실환경 체크리스트](../docs/infra-implementation-checklist.md)
 
+## 독립 플랫폼 추적
+
+[Zipkin 검토본](../docs/monitoring-zipkin.md)은 별도 프로젝트와 monitoring 전용 경로를 사용한다. 플랫폼 담당자가 Namespace를 따로 준비하고 승인한 main SHA의 Application만 수동 검토한다. 업무 앱 27개, DB 25개, 최초 기동·FULL 판정, 승인 및 복구 JSON은 그대로 유지한다. 업무 릴리스 명령으로 Zipkin을 등록하거나 복구하지 않는다.
+
 ## 로컬 검사
 
 저장소 최상위에서 Python 3.11, Git, kubectl 1.36.1(내장 Kustomize 5.8.1), 공식 gh를 사용한다. 개인 인증을 확인한 뒤 공개 스키마만 준비한다. 검사 자체는 클러스터, AWS, GitHub 쓰기 권한, 토큰 발급과 무관하다. 기존 `origin/main`과 `origin/develop` 참조가 필요하다.

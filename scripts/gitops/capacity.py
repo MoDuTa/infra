@@ -36,6 +36,7 @@ PROFILES = {
 }
 FLYWAY = Size(200, 384, 500, 768)
 # The ALB controller already has upstream requests. Others are planning allowances.
+ZIPKIN = Size(100, 512, 500, 1024)
 PLATFORM = (
     ("aws-load-balancer-controller", 2, Size(100, 200, 200, 500)),
     ("argocd-application-controller", 1, Size(150, 384, 500, 768)),
@@ -50,6 +51,7 @@ PLATFORM = (
     ("cluster-autoscaler", 1, Size(50, 128, 250, 256)),
     ("vault", 1, Size(100, 256, 500, 512)),
     ("vault-secrets-operator", 1, Size(50, 128, 250, 256)),
+    ("zipkin", 1, ZIPKIN),
 )
 ROLES = (*APP_ROLES, "ai", "platform")
 SCENARIOS = {"base": (1, 1, 1, 1, 1), "central-two": (2, 1, 1, 1, 1), "expanded": (2, 2, 2, 2, 2)}
@@ -138,6 +140,8 @@ def inventory():
         ns = "argocd" if name.startswith("argocd-") else "TBD"
         if name in ("aws-load-balancer-controller", "cluster-autoscaler"):
             ns = "kube-system"
+        if name == "zipkin":
+            ns = "monitoring"
         rows.append(row(name, "platform", ns, "platform", count, size))
     return rows
 
@@ -183,13 +187,27 @@ def capacity(g, rows, workers):
     return out
 
 
+def platform_cases(rows):
+    """Keep the original inventory intact. Recreate should avoid the two overlap cases."""
+    def evaluate(*, copies=1, surge=0, nodes=1):
+        counts = {"zipkin": copies, "aws-load-balancer-controller": 2 + surge}
+        changed = [dict(r, count=counts.get(r["name"], r["count"])) for r in rows
+                   if copies or r["name"] != "zipkin"]
+        return capacity(group("platform"), changed, nodes)
+
+    return dict(withoutZipkin=evaluate(copies=0), steady=evaluate(),
+                controllerSurge=evaluate(surge=1), zipkinOverlap=evaluate(copies=2),
+                simultaneous=evaluate(copies=2, surge=1), twoNodes=evaluate(nodes=2))
+
+
 def plan():
     require(all(len(counts) == len(ROLES) for counts in SCENARIOS.values()), "incomplete scenario")
     groups = [group(role) for role in ROLES]
     rows = inventory()
     scenarios = {name: {g["role"]: capacity(g, rows, workers) for g, workers in zip(groups, counts)}
                  for name, counts in SCENARIOS.items()}
-    return dict(groups=groups, rows=rows, flyway=asdict(FLYWAY), scenarios=scenarios)
+    return dict(groups=groups, rows=rows, flyway=asdict(FLYWAY), scenarios=scenarios,
+                platformCases=platform_cases(rows))
 
 
 if __name__ == "__main__":

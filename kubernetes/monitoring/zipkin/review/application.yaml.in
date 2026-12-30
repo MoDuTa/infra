@@ -1,0 +1,12 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata: {name: moduta-zipkin, namespace: argocd}
+spec:
+  project: moduta-zipkin
+  source:
+    repoURL: https://github.com/MoDuTa/infra.git
+    targetRevision: "__APPROVED_MAIN_SHA__"
+    path: kubernetes/monitoring/zipkin/runtime
+  destination: {namespace: monitoring, server: https://kubernetes.default.svc}
+  syncPolicy:
+    automated: {enabled: false, prune: false, selfHeal: false, allowEmpty: false}

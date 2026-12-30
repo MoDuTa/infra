@@ -26,9 +26,9 @@
 | seoul | region-001 | rental-regional, station, bike, integration, field-ops, report, prediction | 7 × 2 = 14 |
 | daejeon | region-002 | 서울과 동일한 지역 이미지 7종, 대전 설정 | 7 × 2 = 14 |
 | ai | ai 예정 | ai-inference 1개 가정, 배포 단위와 복제본 수 미확정 | 1 |
-| platform | kube-system, argocd 등 | ALB Controller 2개, Argo CD 7개, Prometheus·Grafana·Autoscaler·Vault·VSO 각 1개 가정 | 14 |
+| platform | kube-system, argocd, monitoring 등 | ALB Controller 2개, Argo CD 7개, Prometheus·Grafana·Autoscaler·Vault·VSO·Zipkin 각 1개 가정 | 15 |
 
-상시 Pod는 **54 + 1 + 14 = 69개**로 가정했다. 일시적인 Flyway, 시스템용으로 남겨 둔 Pod 슬롯과 Kafka 전용 EC2 1대는 제외한다. [AI 검증용 이미지](../argocd/README.md) `average`·`models`와 카탈로그의 모델 키 `seoul`·`daejeon`·`recommendation`은 Pod 개수를 정하지 않는다. AI와 플랫폼에 포함한 도구는 일부가 향후 도입 후보이며 HA 구성·추가 수집기·사이드카가 생기면 다시 계산한다. 실제 등록된 지자체 번호가 바뀌면 네임스페이스와 구독, 승인 목록도 대조한다.
+상시 Pod는 **54 + 1 + 15 = 70개**로 가정했다. 일시적인 Flyway, 시스템용으로 남겨 둔 Pod 슬롯과 Kafka 전용 EC2 1대는 제외한다. [AI 검증용 이미지](../argocd/README.md) `average`·`models`와 카탈로그의 모델 키 `seoul`·`daejeon`·`recommendation`은 Pod 개수를 정하지 않는다. AI와 플랫폼에 포함한 도구는 일부가 향후 도입 후보이며 HA 구성·추가 수집기·사이드카가 생기면 다시 계산한다. 실제 등록된 지자체 번호가 바뀌면 네임스페이스와 구독, 승인 목록도 대조한다.
 
 - 배포 단위마다 `moduta.io/role`을 고정한다. 다른 그룹의 빈 용량으로 부족분을 상쇄하지 않는다. 서울·대전은 이미지가 같아도 배치와 데이터 경계를 각각 유지한다.
 - 두 복제본에는 호스트 이름 기준 `maxSkew=1`, `ScheduleAnyway`를 제안한다. Gateway의 기존 AZ 분산 선호도 유지한다. 두 설정 모두 분산을 보장하지 않는다. 실제 노드와 AZ를 확인한다.
@@ -38,7 +38,7 @@
 
 ## Pod당 요청량과 한도
 
-단위는 CPU 밀리코어(m), 메모리 MiB(Mi)다. ALB Controller는 기존 설정을 사용하고 나머지는 측정 시작점으로 제안한다. 플랫폼 항목별 값은 [산정 코드](../scripts/gitops/capacity.py)의 PLATFORM과 JSON의 rows에 있다.
+단위는 CPU 밀리코어(m), 메모리 MiB(Mi)다. ALB Controller·Vault·VSO·Zipkin은 저장소 설정을 사용하고 나머지는 측정 시작점으로 제안한다. 플랫폼 항목별 값은 [산정 코드](../scripts/gitops/capacity.py)의 PLATFORM과 JSON의 rows에 있다.
 
 | 대상 | 요청 CPU | 요청 메모리 | CPU 한도 | 메모리 한도 |
 | --- | ---: | ---: | ---: | ---: |
@@ -49,6 +49,7 @@
 | Flyway Job | 200 | 384 | 500 | 768 |
 | AI 추론 | 500 | 2,048 | 1,000 | 2,560 |
 | ALB Controller | 100 | 200 | 200 | 500 |
+| Zipkin | 100 | 512 | 500 | 1,024 |
 
 승인된 시험일에 JVM 힙 외 메모리·기동 피크, AI 모델 적재량, Prometheus 수집량도 측정한다. CPU 한도에 따른 throttling과 시작 프로브 실패, 메모리 한도에 따른 OOMKilled를 함께 본다. 예를 들어 중앙의 메모리 한도 합은 19,456Mi로, 2대의 가정 가용량 13,312Mi를 초과한다. 요청량 수용만으로 최대 사용 시 안정성을 보장할 수 없다.
 
@@ -71,7 +72,7 @@
 | 서울 | 1,400 / 5,632 / 14 | 200 / 1,024 / 15 | 각 900 / 3,840 / 22 |
 | 대전 | 1,400 / 5,632 / 14 | 200 / 1,024 / 15 | 각 900 / 3,840 / 22 |
 | AI | 500 / 2,048 / 1 | 1,100 / 1,024 / 10 | 첫째 1,100 / 1,024 / 10, 둘째 1,600 / 3,072 / 11 |
-| 플랫폼 | 1,350 / 3,600 / 14 | 250 / 3,056 / 15 | 첫째 975 / 5,144 / 22, 둘째 875 / 4,568 / 22 |
+| 플랫폼 | 1,450 / 4,112 / 15 | 150 / 2,544 / 14 | 첫째 875 / 4,632 / 21, 둘째 875 / 4,568 / 22 |
 
 코드는 복제본을 두 워커에 번갈아 배치한 예를 계산한다. 한 Pod의 자원을 여러 노드에 쪼개지 않는다. CPU, 메모리, 슬롯을 각각 만족해야 한다. AI 워커 두 대를 확보해도 단일 Pod의 메모리 한계는 그대로다.
 
@@ -82,7 +83,7 @@
 - **최대 10대**에서는 각 지역 배치 여유가 늘어난다. 중앙은 여전히 두 대다. Gateway 추가 Pod 1개는 150m가 필요해 250m씩 남은 두 노드에 최대 2개까지 들어간다. 총 500m만 보고 3개를 수용한다고 판단하면 안 된다.
 - JSON은 `job`(단일 PreSync), `surge`(+1), `overlapTwo`(+2 중첩), `stressThree`(+3 별도 스트레스)를 각각 계산한다. 모두 동일한 상시 상태를 출발점으로 한다. +3은 일반 롤링 업데이트의 필수 Pod 수가 아니다. [종료 중인 Pod](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)의 실제 점유 시간과 배치 편향을 측정한다.
 - 추가 Pod를 **한 대**에 배치한 뒤의 잔여량은 중앙 2대 중 해당 워커 기준 Flyway 50m / 1,408Mi / 15개, Gateway 100m / 1,408Mi / 15개다. 지역 1대의 경우 Flyway 0m / 640Mi / 14개, Rental 1개 추가 시 100m / 512Mi / 14개다. 지역 2대 중 한 대에 Flyway를 배치하면 해당 워커에 700m / 3,456Mi / 21개가 남는다.
-- JSON의 교체 판정은 27개 앱에 한정한다. 별도 민감도 시험에서 AI 추론 Pod가 2개로 겹치면 AI 워커 1대는 1,024Mi가 부족하고 2대에 나누면 들어간다. [ALB Controller](../kubernetes/controller/deployment.yaml)는 플랫폼에 2개를 두며 호스트 분산을 선호한다. `maxSurge=1`로 한 개가 추가되면 플랫폼 1대에 150m / 2,856Mi / 14개가 남는다. 이 결과로 다른 플랫폼 구성 요소의 동시 교체나 장애 복구를 보장할 수 없다.
+- JSON의 교체 판정은 27개 앱에 한정한다. 별도 민감도 시험에서 AI 추론 Pod가 2개로 겹치면 AI 워커 1대는 1,024Mi가 부족하고 2대에 나누면 들어간다. [ALB Controller](../kubernetes/controller/deployment.yaml)는 플랫폼에 2개를 두며 호스트 분산을 선호한다. `maxSurge=1`로 한 개가 추가되면 플랫폼 1대에 50m / 2,344Mi / 13개가 남는다. [Zipkin 교체](monitoring-zipkin.md)만 중첩하면 50m / 2,032Mi / 13개, 둘 다 겹치면 −50m / 1,832Mi / 12개다. Recreate를 사용하고 작업 시간을 분리한다. 플랫폼 요청·한도 합은 Zipkin 제외 시 1,350m·3,600Mi / 5,350m·7,784Mi, 포함 시 1,450m·4,112Mi / 5,850m·8,808Mi다. 이 결과로 다른 플랫폼 구성 요소의 동시 교체나 장애 복구를 보장할 수 없다.
 - Java Pod 모두가 512Mi를 요청하면 지역별 7,168Mi로 한 대당 512Mi가 부족하다. 중앙 2대에는 각 256Mi만 남아 384Mi Job 하나도 추가할 수 없다. 수치를 낮춰 판정을 맞추지 않는다.
 - [배포 운영 기준](../argocd/README.md)에 따라 DB 연결은 별도로 본다. 보수적 예시 250 + 17 × 동시 교체 단위 수 + 10에서 한 단위 277개, 두 단위 294개, 세 단위 311개다. 한도 300개와 승인 동시 수를 함께 적용한다. 실측과 승인 없이 동시 배포를 늘리지 않는다.
 
