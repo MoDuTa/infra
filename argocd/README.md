@@ -4,6 +4,10 @@
 
 [기준 아키텍처](../README.md) · [서비스 목록](../docs/service-inventory.md) · [지자체 수명 주기](../docs/deployment-decision.md) · [실환경 체크리스트](../docs/infra-implementation-checklist.md)
 
+## 플랫폼 시계열
+
+[Prometheus·Grafana](../docs/monitoring-prometheus-grafana.md)는 기존 monitoring을 공유하고 moduta-metrics 프로젝트만 사용한다. 업무 승격·최초 기동 대상에서 제외한다. 설치 전에 Secret, 네트워크, 이전 승인 SHA와 템플릿을 확인한다.
+
 ## 독립 플랫폼 추적
 
 [Zipkin 검토본](../docs/monitoring-zipkin.md)은 별도 프로젝트와 monitoring 전용 경로를 사용한다. 플랫폼 담당자가 Namespace를 따로 준비하고 승인한 main SHA의 Application만 수동 검토한다. 업무 앱 27개, DB 25개, 최초 기동·FULL 판정, 승인 및 복구 JSON은 그대로 유지한다. 업무 릴리스 명령으로 Zipkin을 등록하거나 복구하지 않는다.
