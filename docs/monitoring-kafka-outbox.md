@@ -76,14 +76,14 @@ application.yaml 기준 Outbox 활성 서비스는 account, bike, billing, field
 | --- | --- | --- | --- |
 | ObserverDown, GrafanaDown, AlertmanagerDown, PrometheusDown, StateDown, ResourceDown | Critical | 대상 실패 또는 job 전체 소실 | 2분 |
 | ObserverStale, MissingSnapshot, MetadataUnknown | Warning | 수집 응답 중 표본 만료·누락 또는 메타데이터 접근 이상 | 2분 |
-| KafkaUnavailable | Critical | 수집기는 응답하지만 클러스터 연결 불가 | 1분 |
+| KafkaUnavailable | Critical | 최신 표본에서 브로커 연결 실패 | 1분 |
 | OffsetUnknown | Warning | 부분 조회·커밋·보존 범위·리밸런스 등 오류 | 3분 |
 | PartitionMismatch | Critical | 원본과 파생 파티션 수 차이 존재 | 2분 |
 | Lag / LagCritical | Warning / Critical | 그룹별 100 / 1,000 이상 | 5분 / 2분 |
 | LagGrowing / ConsumerIdle | Warning | 5분 순증 및 잔량 / 잔량이 있는데 비활성 또는 5분 커밋 불변 | 5분 |
 | Skew | Warning | 토픽 최대 100 초과 및 평균의 2배 초과 | 5분 |
 | PendingGrowing / PendingOld | Warning / Critical | 5분 순증 및 잔량 / 최장 300초 초과 | 5분 / 2분 |
-| PendingResidual | Warning | 연결 가능 상태에서 15분 최솟값 양수 지속. 실제 발행 재개는 별도 확인 | 15분 |
+| PendingResidual | Warning | 최신 표본에서 브로커 연결 가능, 현재 PENDING과 최근 15분 최솟값 모두 양수 | 15분 |
 | Abandoned / DeadLetter | Critical | 5분 포기 증가 / DLT 증가 또는 양수 첫 관측 | 1분 |
 | RetryBurst | Warning | 5분 재시도 이동 20회 이상 | 2분 |
 | BackendDown / SeriesMissing / OutboxIncomplete | Warning | 대상 실패 / 승인 서비스 또는 필수 지표 소실 / 개별 Pod 지표 불완전 | 2분 / 3분 / 3분 |
@@ -94,6 +94,10 @@ application.yaml 기준 Outbox 활성 서비스는 account, bike, billing, field
 | CpuPressure / MemoryPressure | Warning | 노드 가용량 대비 85% 초과 | 10분 |
 | StoragePressure | Warning | TSDB 블록 400MB 초과. WAL·head 제외 | 5분 |
 | NotificationPath / ReceiverFailure | Critical | 발견된 Alertmanager 0 또는 송신 오류 증가 / 알림 실패 증가 | 2분 / 1분 |
+
+Prometheus가 수집기에 접근할 수 없으면 `ObserverDown`, HTTP는 응답해도 표본 시각이 누락되거나 만료되면 `ObserverStale`로 구분한다. 두 경우 모두 브로커 판정을 보류한다. `KafkaUnavailable`과 `PendingResidual`은 브로커 상태를 보고한 동일 수집기(`environment`, `job`, `instance`)가 응답하고 표본 나이가 운영 90초 미만(격리 시험 8초 미만)일 때만 판정한다.
+
+표본이 다시 유효해지면 `PendingResidual`의 지속 시간을 처음부터 센다. `PendingOld`와 `PendingGrowing`은 브로커 관측 여부와 무관하게 평가한다. 경보 해제 후에도 실제 Relay 발행 재개와 업무 원장 복구를 별도로 확인한다.
 
 배포 직후에는 프로브·기동 시간과 대조한다. 관리 포트나 경로가 미승인인 대상은 활성화하지 않는다. 정상 종료 전 승인 대상을 해제하고 감시 공백 시간을 기록한다. Prometheus 자체 중단, Alertmanager 전체 중단, 수신 채널 전면 장애는 같은 경로로 전파할 수 없어 별도 외부 가용성 점검이 필요하다. HTTP 경로 허용 목록·버킷 미노출로 일부 요청이 빠질 수 있다. 요청 로그와 대조한다.
 

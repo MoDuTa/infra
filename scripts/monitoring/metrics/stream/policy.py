@@ -125,7 +125,8 @@ def alerts(expected, lab=False):
     add("PendingOld", "moduta:oldest_seconds > "+("4" if lab else "300"), "2m",
         "장기 미발행", "이벤트 전파 지연", "최장 대기와 브로커 상태 대조", "critical", "backend")
     add("PendingResidual", "min_over_time(moduta:pending[15m]) > 0 and moduta:pending > 0 "
-        "and on(environment) (moduta_kafka_broker_up == 1)", "15m", "연결 후 적체 지속",
+        "and on(environment) ((moduta_kafka_broker_up == 1) "
+        "and on(environment,job,instance) moduta:observer_fresh)", "15m", "연결 후 적체 지속",
         "미발행 잔존", "실제 Relay 재개 여부와 병목 확인", team="backend")
     add("Abandoned", "moduta:failed > 0", "1m", "발행 포기 증가", "반영 누락 가능",
         "FAILED 원장 확인", "critical", "backend")
